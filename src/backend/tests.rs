@@ -64,4 +64,8 @@ fn detected_vector_features_match_std() {
             && std::arch::is_x86_feature_detected!("pclmulqdq")
             && std::arch::is_x86_feature_detected!("ssse3")
     );
+    assert_eq!(
+        has(SHA_NI),
+        std::arch::is_x86_feature_detected!("sha") && std::arch::is_x86_feature_detected!("ssse3")
+    );
 }

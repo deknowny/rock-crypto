@@ -11,11 +11,13 @@ no new construction should pick it.
 
 ## Backend
 
-Portable Rust only. AArch64 has SHA-1 instructions (`SHA1C`/`SHA1P`/`SHA1M`/
-`SHA1H`/`SHA1SU0`/`SHA1SU1`), but the MTProto callers hash short inputs
-(tens to a few hundred bytes per message), so a hardware path is not a
-priority. If one is added it must follow the asm-boundary rules in
-`AGENTS.md` and keep the portable compression as the oracle.
+The compression function is selected per call from public CPU features: the
+ARMv8 SHA-1 instructions (`armv8.rs`), the x86 SHA extensions (`shani.rs`), or
+portable Rust. The kernels are written from the instruction definitions and keep
+the four schedule vectors in registers. The portable compression stays the
+oracle: `hardware_matches_portable_compression` compares both on random and
+extreme states and blocks, and the NIST and ring tests run through the
+dispatcher.
 
 ## Constant-Time Notes
 

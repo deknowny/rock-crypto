@@ -32,6 +32,11 @@ features are in the target baseline and the checks fold to constants. Without
 the feature, the portable function runs. x86_64 currently has no SHA-NI
 backend (portable only).
 
+On x86_64 with `asm`, SHA-256 uses the SHA extensions (`src/sha2/shani.rs`)
+when CPUID reports `SHA` and `SSSE3`. The kernel follows the instruction
+definitions in the Intel SDM. `sha_extensions_match_portable_compression`
+checks it against the portable code; SHA-512 stays portable on x86_64.
+
 ## Unsafe boundary
 
 Unsafe appears only in `asm/mod.rs`: calls into the `#[target_feature]`

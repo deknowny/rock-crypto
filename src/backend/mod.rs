@@ -30,6 +30,9 @@ pub(crate) const IFMA: u8 = 1 << 3;
 /// beyond the baseline SSE state every x86_64 OS saves).
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub(crate) const AES_CLMUL: u8 = 1 << 4;
+/// The SHA extensions with `SSSE3`; XMM state only, like [`AES_CLMUL`].
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+pub(crate) const SHA_NI: u8 = 1 << 5;
 
 // The cache holds the complete decision, including an initialized portable
 // result. Relaxed ordering suffices because the bits publish no other data.
@@ -46,7 +49,7 @@ pub enum Backend {
     Portable,
     /// Permit baseline kernels (NEON when enabled for the AArch64 target,
     /// or SSE2 and scalar kernels on x86_64, plus the AES-NI/`PCLMULQDQ`
-    /// AES and AES-GCM kernels when CPUID reports them).
+    /// AES and AES-GCM and the SHA extension kernels when CPUID reports them).
     Baseline,
     /// Permit AVX2 and baseline kernels.
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -130,7 +133,7 @@ fn checked_features(required: u8, allowed: u8) -> Result<u8, ConfigureError> {
 /// Extensions every non-portable policy permits when the CPU has them.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 const fn always_allowed() -> u8 {
-    AES_CLMUL
+    AES_CLMUL | SHA_NI
 }
 
 #[cfg(target_arch = "aarch64")]

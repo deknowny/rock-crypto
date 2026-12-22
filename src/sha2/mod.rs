@@ -19,7 +19,8 @@
 //! uses the ARMv8 SHA-256 instructions (`SHA256H`, `SHA256H2`, `SHA256SU0`,
 //! `SHA256SU1`) when runtime detection reports `sha2`, and SHA-384/512 use the
 //! ARMv8.2 SHA-512 instructions when it reports `sha3` (Apple M-series and
-//! other cores with FEAT_SHA512). Every other target, and portable builds, use
+//! other cores with FEAT_SHA512). On x86_64, SHA-256 uses the SHA extensions
+//! (`SHA256RNDS2`, `SHA256MSG1`, `SHA256MSG2`) when the CPU has them. Every other target, and portable builds, use
 //! the safe Rust implementation. See `audit/sha2.md`.
 //!
 //! # Zeroization
@@ -34,6 +35,8 @@ mod portable;
 
 #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
 mod asm;
+#[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+mod shani;
 
 #[cfg(test)]
 mod tests;
@@ -470,7 +473,7 @@ pub fn sha512(data: &[u8]) -> [u8; SHA512_OUTPUT_LEN] {
 
 /// SHA-256 compression dispatch.
 ///
-/// The AArch64 path is selected by runtime CPU detection, which depends only
+/// The accelerated path is selected by runtime CPU detection, which depends only
 /// on the machine, never on data.
 #[inline]
 fn compress256(state: &mut [u32; 8], blocks: &[[u8; SHA256_BLOCK_LEN]]) {
@@ -480,6 +483,11 @@ fn compress256(state: &mut [u32; 8], blocks: &[[u8; SHA256_BLOCK_LEN]]) {
             asm::compress256(state, blocks);
             return;
         }
+    }
+    #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+    if shani::available() {
+        shani::compress256(state, blocks);
+        return;
     }
     portable::compress256(state, blocks);
 }

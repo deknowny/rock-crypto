@@ -86,3 +86,17 @@ pub(crate) fn aes_clmul() -> bool {
         crate::backend::has(crate::backend::AES_CLMUL)
     }
 }
+
+/// The x86 SHA extensions with `SSSE3` (byte reversal and word alignment).
+#[cfg(target_arch = "x86_64")]
+#[inline]
+pub(crate) fn sha_ni() -> bool {
+    #[cfg(feature = "std")]
+    {
+        std::arch::is_x86_feature_detected!("sha") && std::arch::is_x86_feature_detected!("ssse3")
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        crate::backend::has(crate::backend::SHA_NI)
+    }
+}
