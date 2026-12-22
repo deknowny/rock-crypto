@@ -13,7 +13,7 @@ on:
       what:
         description: Examples to run
         type: choice
-        options: [all, bench, dudect, constant-time]
+        options: [all, bench, dudect, timing]
         default: all
 
 permissions:
@@ -25,7 +25,7 @@ env:
 
 jobs:
   run:
-    if: inputs.what != 'constant-time'
+    if: inputs.what != 'timing'
     name: ${{ inputs.what }} on ${{ inputs.runner }}
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 90
@@ -36,7 +36,7 @@ jobs:
         run: sh scripts/bench-all.sh ${{ inputs.what }}
 
   timing:
-    if: inputs.what == 'constant-time'
+    if: inputs.what == 'timing'
     name: timing ${{ matrix.group }} on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
@@ -49,53 +49,4 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - run: cargo build --locked --release --example ct_timing
-      - run: target/release/examples/ct_timing ${{ matrix.group }}
-
-  machine-code:
-    if: inputs.what == 'constant-time'
-    name: machine code ${{ matrix.target }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, aarch64-linux-android, armv7-linux-androideabi, aarch64-apple-ios, aarch64-apple-darwin]
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-      - run: rustup target add ${{ matrix.target }}
-      - run: cargo rustc --locked --release --lib --target ${{ matrix.target }} -- --emit asm -C codegen-units=1
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: asm-${{ matrix.target }}
-          path: target/${{ matrix.target }}/release/deps/*.s
-
-  memcheck:
-    if: inputs.what == 'constant-time'
-    name: memcheck on ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm]
-    env:
-      CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - run: sudo apt-get update -q && sudo apt-get install -qy valgrind
-      - run: cargo build --locked --release --example ct_memcheck
-      # Findings are fixed before they are published (SECURITY.md), so the report is encrypted.
-      - run: |
-          valgrind --error-limit=no --num-callers=30 target/release/examples/ct_memcheck > report.txt 2>&1 || true
-          openssl cms -encrypt -aes-256-cbc -binary -in report.txt -outform DER -out report.cms scripts/report-cert.pem
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: memcheck-${{ matrix.os }}
-          path: report.cms
+      - run: cargo run --release --manifest-path ct-check/Cargo.toml --bin timing -- ${{ matrix.group }}

@@ -344,7 +344,7 @@ fn fully_reduce(h0: &mut u64, h1: &mut u64, h2: &mut u64, h3: &mut u64, h4: &mut
     // Select h + -p when it did not underflow; otherwise keep h. This avoids a
     // branch on the accumulator, which is a function of the secret one-time key.
     let sign = ((g4 >> 63) as u64) & 1;
-    let use_g_mask = sign.wrapping_sub(1);
+    let use_g_mask = core::hint::black_box(sign.wrapping_sub(1));
     *h0 = (*h0 & !use_g_mask) | (g0 & use_g_mask);
     *h1 = (*h1 & !use_g_mask) | (g1 & use_g_mask);
     *h2 = (*h2 & !use_g_mask) | (g2 & use_g_mask);

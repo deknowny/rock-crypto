@@ -3,11 +3,18 @@
 //! Secrets are marked as undefined memory, so memcheck reports every conditional jump and every
 //! memory address that depends on them, in the machine code that really runs. Linux only:
 //!
-//! `cargo build --release --example ct_memcheck && valgrind target/release/examples/ct_memcheck`
+//! ```sh
+//! cargo build --release --bin memcheck
+//! valgrind --suppressions=public-values.supp target/release/memcheck
+//! ```
 //!
-//! Without Valgrind the program only runs the operations.
+//! Some outcomes are public by design: a key is out of range, a tag is wrong, a shared secret is
+//! zero. Each operation states how many such jumps it makes, and any other number is a failure: a
+//! tag comparison that is one jump must not become a chain of them.
 
 use std::hint::black_box;
+use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rock::aead::{aes_gcm, chacha20poly1305 as aead};
 use rock::aes::Aes256;
@@ -53,78 +60,91 @@ fn errors() -> u64 {
     request(0x1201, std::ptr::null(), 0)
 }
 
-/// Runs one operation on `N` secret bytes and prints how many times it was reported.
-fn check<const N: usize, T>(name: &str, value: u8, operation: impl Fn(&[u8; N]) -> T) {
-    let secret = black_box([value; N]);
+static FAILED: AtomicBool = AtomicBool::new(false);
+
+/// Runs one operation on `N` secret bytes; `public` is its number of jumps on public outcomes.
+fn check<const N: usize, T>(name: &str, public: u64, operation: impl Fn(&[u8; N]) -> T) {
+    let secret = black_box([0x42; N]);
     let before = errors();
     hide(&secret);
     let result = operation(&secret);
     reveal(&result);
-    let found = errors() - before;
-    println!("{name}: {found}");
+    judge(name, public, errors() - before);
 }
 
-fn main() {
+fn judge(name: &str, public: u64, found: u64) {
+    let verdict = if found == public { "ok" } else { "FAILED" };
+    println!("{name}: {found} reported, {public} expected: {verdict}");
+    if found != public {
+        FAILED.store(true, Ordering::Relaxed);
+    }
+}
+
+fn main() -> ExitCode {
+    if request(0x1001, std::ptr::null(), 0) == 0 {
+        eprintln!("run this program under valgrind");
+        return ExitCode::FAILURE;
+    }
     // The check itself must work: a branch on a secret has to be reported.
     check("self-test", 1, |s: &[u8; 1]| {
-        if black_box(s[0]) == 1 {
+        if black_box(s[0]) == 0x42 {
             println!("branch taken");
         }
     });
 
-    check("constant_time_eq", 3, |s: &[u8; 32]| {
-        rock::constant_time_eq(s, black_box(&[3; 32]))
+    check("constant_time_eq", 0, |s: &[u8; 32]| {
+        rock::constant_time_eq(s, black_box(&[0x42; 32]))
     });
-    check("p256 agree", 0x42, |s| {
+    check("p256 agree", 2, |s| {
         let peer = ecdh::p256::PrivateKey::from_bytes(&[0x77; 32]).unwrap();
         let shared = ecdh::p256::PrivateKey::from_bytes(s)
             .unwrap()
             .agree(&peer.public_key());
         *shared.as_bytes()
     });
-    check("p256 public", 0x42, |s| {
+    check("p256 public", 2, |s| {
         ecdh::p256::PrivateKey::from_bytes(s).unwrap().public_key()
     });
-    check("p384 agree", 0x42, |s| {
+    check("p384 agree", 2, |s| {
         let peer = ecdh::p384::PrivateKey::from_bytes(&[0x77; 48]).unwrap();
         let shared = ecdh::p384::PrivateKey::from_bytes(s)
             .unwrap()
             .agree(&peer.public_key());
         *shared.as_bytes()
     });
-    check("p384 public", 0x42, |s| {
+    check("p384 public", 2, |s| {
         ecdh::p384::PrivateKey::from_bytes(s).unwrap().public_key()
     });
-    check("p256 sign", 0x42, |s: &[u8; 32]| {
+    check("p256 sign", 4, |s: &[u8; 32]| {
         let algorithm = &ecdsa::ECDSA_P256_SHA256_FIXED_SIGNING;
         ecdsa::SigningKey::from_private_key(algorithm, s)
             .unwrap()
             .sign(b"message")
     });
-    check("p384 sign", 0x42, |s: &[u8; 48]| {
+    check("p384 sign", 4, |s: &[u8; 48]| {
         let algorithm = &ecdsa::ECDSA_P384_SHA384_FIXED_SIGNING;
         ecdsa::SigningKey::from_private_key(algorithm, s)
             .unwrap()
             .sign(b"message")
     });
-    check("x25519 agree", 0x42, |s| {
+    check("x25519 agree", 1, |s| {
         let peer = x25519::PrivateKey::from_bytes([0x77; 32]).public_key();
         x25519::PrivateKey::from_bytes(*s)
             .agree(&peer)
             .map(|shared| *shared.as_bytes())
     });
-    check("x25519 public", 0x42, |s| {
+    check("x25519 public", 0, |s| {
         x25519::PrivateKey::from_bytes(*s).public_key()
     });
-    check("ed25519 sign", 0x42, |s| {
+    check("ed25519 sign", 0, |s| {
         ed25519::SigningKey::from_seed(s).sign(b"message")
     });
-    check("mlkem generate", 0x42, |s| {
+    check("mlkem generate", 0, |s| {
         let (dk, ek) = mlkem::generate(s);
         (*dk.as_bytes(), *ek.as_bytes())
     });
     let (dk, ek) = mlkem::generate(&[0x42; 64]);
-    check("mlkem encapsulate", 0x42, |s| {
+    check("mlkem encapsulate", 0, |s| {
         let (ciphertext, shared) = ek.encapsulate(s);
         (ciphertext, *shared.as_bytes())
     });
@@ -139,46 +159,46 @@ fn main() {
         .unwrap()
         .decapsulate(&ciphertext);
     reveal(&shared);
-    println!("mlkem decapsulate: {}", errors() - before);
+    judge("mlkem decapsulate", 0, errors() - before);
     black_box(shared.is_ok());
     let group = dh::Group::telegram(3).unwrap();
     let peer = group
         .public_value(&dh::PrivateExponent::from_bytes([0x77; 256]))
         .unwrap();
-    check("dh public", 0x42, |s| {
+    check("dh public", 1, |s| {
         group.public_value(&dh::PrivateExponent::from_bytes(*s))
     });
-    check("dh agree", 0x42, |s| {
+    check("dh agree", 0, |s| {
         group
             .agree(&dh::PrivateExponent::from_bytes(*s), &peer)
             .map(|shared| *shared.as_bytes())
     });
-    check("hmac sign", 0x42, |s: &[u8; 32]| {
+    check("hmac sign", 0, |s: &[u8; 32]| {
         hmac::sign(&hmac::Key::<Sha256>::new(s), b"message")
     });
-    check("hmac verify", 0x42, |s: &[u8; 32]| {
+    check("hmac verify", 0, |s: &[u8; 32]| {
         hmac::verify(&hmac::Key::<Sha256>::new(s), b"message", &[0; 32])
     });
-    check("hkdf", 0x42, |s: &[u8; 32]| {
+    check("hkdf", 0, |s: &[u8; 32]| {
         let mut out = [0u8; 64];
         let result = hkdf::extract::<Sha256>(b"salt", s).expand(&[b"info"], &mut out);
         (out, result)
     });
-    check("aes256 block", 0x42, |s| {
+    check("aes256 block", 0, |s| {
         let cipher = Aes256::new(s);
         let mut block = [7u8; 16];
         cipher.encrypt_block(&mut block);
         cipher.decrypt_block(&mut block);
         block
     });
-    check("aes256gcm", 0x42, |s| {
+    check("aes256gcm", 1, |s| {
         let key = aes_gcm::Aes256Gcm::new(s);
         let mut data = [7u8; 100];
         let tag = key.seal_in_place_detached(&[1; 12], b"aad", &mut data);
         let opened = key.open_in_place_detached(&[1; 12], b"aad", &mut data, &tag.unwrap());
         (data, opened)
     });
-    check("chacha20poly1305", 0x42, |s| {
+    check("chacha20poly1305", 1, |s| {
         let key = aead::Key::new(*s);
         let nonce = aead::Nonce::new([1; 12]);
         let mut data = [7u8; 300];
@@ -186,4 +206,9 @@ fn main() {
         let opened = key.open_in_place_detached(nonce, b"aad", &mut data, &tag.unwrap());
         (data, opened)
     });
+    if FAILED.load(Ordering::Relaxed) {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
 }

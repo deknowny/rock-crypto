@@ -14,8 +14,8 @@
 //! # Constant time
 //!
 //! No function branches on, or indexes memory by, element values. Carries
-//! and borrows become all-zero/all-one masks with arithmetic only, and
-//! conditional operations take a [`Mask`]. Inversion is Fermat's little
+//! and borrows become all-zero/all-one masks with arithmetic only, the masks
+//! pass through [`black_box`], and conditional operations take a [`Mask`]. Inversion is Fermat's little
 //! theorem with the public exponent `m - 2` (fixed 4-bit window: the window
 //! values come from the public exponent, never from the element). Decoding
 //! reports whether the input was canonical; that bit is the only output that
@@ -26,6 +26,7 @@
 //! curve constants) are computed by `const fn`s at compile time from the
 //! modulus limbs, so there are no hand-pasted derived values.
 
+use core::hint::black_box;
 use core::marker::PhantomData;
 
 use crate::curve25519::field::Mask;
@@ -71,7 +72,9 @@ const fn reduce_once<const N: usize>(t: &[u64; N], hi: u64, m: &[u64; N]) -> [u6
     }
     // The value is below m exactly when `t - m` borrows and there is no
     // carry word: then keep `t`, otherwise take `t - m`.
-    let keep = 0u64.wrapping_sub(borrow & (hi ^ 1));
+    // Without the barrier LLVM sees that the mask has two values and turns the
+    // loop below into a branch on it.
+    let keep = black_box(0u64.wrapping_sub(borrow & (hi ^ 1)));
     let mut out = [0u64; N];
     i = 0;
     while i < N {
@@ -109,7 +112,7 @@ const fn sub_mod<const N: usize>(a: &[u64; N], b: &[u64; N], m: &[u64; N]) -> [u
         borrow = b2;
         i += 1;
     }
-    let mask = 0u64.wrapping_sub(borrow);
+    let mask = black_box(0u64.wrapping_sub(borrow));
     let mut carry = 0;
     i = 0;
     while i < N {

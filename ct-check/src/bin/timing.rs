@@ -11,7 +11,7 @@
 //!
 //! For the tag checks the classes are the position of the wrong byte: first or last.
 //!
-//! `cargo run --release --example ct_timing -- [GROUP]`, where GROUP is `p256`, `p384`, `other` or
+//! `cargo run --release --bin timing -- [GROUP]`, where GROUP is `p256`, `p384`, `other` or
 //! absent for all. `ROCK_DUDECT_SAMPLES` scales the number of samples in percent (default 100).
 
 use std::hint::black_box;

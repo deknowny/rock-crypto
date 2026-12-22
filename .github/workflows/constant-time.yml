@@ -1,0 +1,57 @@
+name: Constant time
+
+# Valgrind reports every jump and memory address that depends on a secret, in the code the compiler
+# really produced. The compiler can bring back a branch that the source does not have, and it
+# decides differently for each setting, so the same check runs for several of them.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: constant-time-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  memcheck:
+    name: ${{ matrix.build }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+        build: [speed, size, smallest, one-unit, fat-lto, portable]
+        include:
+          - build: size
+            level: s
+          - build: smallest
+            level: z
+          - build: one-unit
+            units: 1
+          - build: fat-lto
+            units: 1
+            lto: fat
+          - build: portable
+            flags: --no-default-features --features portable
+          - build: x86-64-v3
+            os: ubuntu-latest
+            rustflags: -C target-cpu=x86-64-v3
+    env:
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: ${{ matrix.level || '3' }}
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ matrix.units || '16' }}
+      CARGO_PROFILE_RELEASE_LTO: ${{ matrix.lto || 'false' }}
+      RUSTFLAGS: ${{ matrix.rustflags }}
+    defaults:
+      run:
+        working-directory: ct-check
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update -q && sudo apt-get install -qy valgrind
+      - run: cargo build --release --bin memcheck ${{ matrix.flags }}
+      - run: valgrind --quiet --error-limit=no --suppressions=public-values.supp target/release/memcheck 2>/dev/null
