@@ -25,20 +25,31 @@ def git(*args):
     return subprocess.run(["git", *args], capture_output=True, check=True).stdout
 
 
+def blobs(ids):
+    """Contents of many blobs from one git process instead of one process each."""
+    out = subprocess.run(["git", "cat-file", "--batch"], input=b"\n".join(ids) + b"\n", capture_output=True, check=True).stdout
+    at = 0
+    for _ in ids:
+        end = out.index(b"\n", at)
+        size = int(out[at:end].split()[2])
+        yield out[end + 1:end + 1 + size]
+        at = end + 1 + size + 1
+
+
 def texts(tip):
     """(place, content) of everything a visitor can read."""
-    seen = set()
+    seen = {}
     for commit in git("rev-list", tip).decode().split():
         yield f"message of {commit[:12]}", git("show", "-s", "--format=%B", commit)
         for entry in git("ls-tree", "-rz", commit).split(b"\0"):
             if entry:
                 meta, path = entry.split(b"\t", 1)
                 _, kind, blob = meta.split()
-                if kind == b"blob" and (blob, path) not in seen:
-                    seen.add((blob, path))
-                    name = path.decode(errors="replace")
-                    yield f"a file name in {commit[:12]}", path
-                    yield f"{name} in {commit[:12]}", git("cat-file", "blob", blob.decode())
+                if kind == b"blob":
+                    seen.setdefault((blob, path), commit[:12])
+    for ((_, path), commit), content in zip(seen.items(), blobs([blob for blob, _ in seen])):
+        yield f"a file name in {commit}", path
+        yield f"{path.decode(errors='replace')} in {commit}", content
     if event := os.environ.get("GITHUB_EVENT_PATH"):
         with open(event, encoding="utf-8") as handle:
             pull = json.load(handle).get("pull_request") or {}
