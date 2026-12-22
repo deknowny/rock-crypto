@@ -144,10 +144,8 @@ fn matches_ring_and_rejects_tampering() {
             .unwrap();
 
         let mut buffer = plaintext.clone();
-        let (tag, open): (
-            Tag,
-            std::boxed::Box<dyn Fn(&mut [u8], &Tag) -> Result<(), Error>>,
-        ) = if wide {
+        type Open = std::boxed::Box<dyn Fn(&mut [u8], &Tag) -> Result<(), Error>>;
+        let (tag, open): (Tag, Open) = if wide {
             let gcm = Aes256Gcm::from_slice(&key).unwrap();
             let tag = gcm
                 .seal_in_place_detached(&nonce, &aad, &mut buffer)
