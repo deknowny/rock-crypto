@@ -31,7 +31,7 @@ pub(super) fn compress256(state: &mut [u32; 8], blocks: &[[u8; SHA256_BLOCK_LEN]
     debug_assert!(available());
     // SAFETY: the dispatcher calls this only after `available()` confirmed
     // both target features, the only requirement of the function.
-    unsafe { compress(state, blocks) }
+    unsafe { compress256_shani(state, blocks) }
 }
 
 /// Loads four big-endian message words; the first word goes to the low lane.
@@ -55,8 +55,9 @@ fn k256(quad: usize) -> __m128i {
     unsafe { _mm_loadu_si128(words.as_ptr().cast()) }
 }
 
+#[inline]
 #[target_feature(enable = "sha,ssse3")]
-fn compress(state: &mut [u32; 8], blocks: &[[u8; SHA256_BLOCK_LEN]]) {
+pub(crate) fn compress256_shani(state: &mut [u32; 8], blocks: &[[u8; SHA256_BLOCK_LEN]]) {
     let [a, b, c, d, e, f, g, h] = state.map(|word| word as i32);
     let mut abef = _mm_set_epi32(a, b, e, f);
     let mut cdgh = _mm_set_epi32(c, d, g, h);

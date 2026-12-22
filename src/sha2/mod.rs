@@ -34,9 +34,9 @@ use crate::zeroize;
 mod portable;
 
 #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
-mod asm;
+pub(crate) mod asm;
 #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
-mod shani;
+pub(crate) mod shani;
 
 #[cfg(test)]
 mod tests;
@@ -209,6 +209,35 @@ impl Sha256 {
         let state = &mut self.state;
         self.buffer
             .absorb(data, |blocks| compress256(state, blocks));
+    }
+
+    /// How many bytes complete the buffered block (0 when none is buffered).
+    pub(crate) fn bytes_to_block_boundary(&self) -> usize {
+        (SHA256_BLOCK_LEN - self.buffer.len) % SHA256_BLOCK_LEN
+    }
+
+    /// Accounts for `blocks` whole blocks that `compress` absorbs into the
+    /// chaining value itself. `compress` returns whether it did.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a partial block is buffered, or like [`Self::update`].
+    pub(crate) fn absorb_blocks_with(
+        &mut self,
+        blocks: usize,
+        compress: impl FnOnce(&mut [u32; 8]) -> bool,
+    ) -> bool {
+        assert_eq!(self.buffer.len, 0);
+        let total_len = self
+            .total_len
+            .checked_add((blocks * SHA256_BLOCK_LEN) as u64)
+            .filter(|&len| len < (1u64 << 61))
+            .expect("SHA-256 input exceeds 2^64 bits");
+        let done = compress(&mut self.state);
+        if done {
+            self.total_len = total_len;
+        }
+        done
     }
 
     /// Consumes the context and returns the 32-byte digest.

@@ -22,6 +22,7 @@ use core::arch::x86_64::{
 };
 
 use crate::aes::portable::{self, MAX_ROUNDS, RoundKeys};
+use crate::sha2::shani::compress256_shani;
 use crate::zeroize;
 
 const LANES: usize = 8;
@@ -95,6 +96,29 @@ impl Keys {
                 _ => ige::<14, false>(&self.dec, iv, blocks),
             }
         }
+    }
+
+    /// IGE decryption of whole 64-byte groups together with SHA-256 of the
+    /// plaintext. Returns `false`, with nothing done, when the CPU lacks the
+    /// SHA-256 instructions.
+    pub(crate) fn ige_decrypt_sha256(
+        &self,
+        iv: &[u8; 32],
+        groups: &mut [[u8; 64]],
+        state: &mut [u32; 8],
+    ) -> bool {
+        if !crate::cpu::sha_ni() {
+            return false;
+        }
+        // SAFETY: a `Keys` value proves the AES instructions and the check
+        // above the SHA-256 ones.
+        unsafe {
+            match self.rounds {
+                10 => ige_decrypt_sha256::<10>(&self.dec, iv, groups, state),
+                _ => ige_decrypt_sha256::<14>(&self.dec, iv, groups, state),
+            }
+        }
+        true
     }
 
     pub(crate) fn cbc_encrypt(&self, iv: &mut [u8; 16], blocks: &mut [[u8; 16]]) {
@@ -280,6 +304,40 @@ fn ige<const R: usize, const ENCRYPT: bool>(
         store(block, output);
         previous_out = output;
         previous_in = input;
+    }
+}
+
+/// IGE decryption with SHA-256 of the plaintext, one 64-byte group behind.
+///
+/// Both chains are sequential and limited by instruction latency, not by the
+/// number of execution units, so an out-of-order core overlaps the decryption
+/// of group `i` with the hashing of group `i - 1`: the pair costs little more
+/// than the slower of the two.
+#[target_feature(enable = "aes,sha,ssse3")]
+fn ige_decrypt_sha256<const R: usize>(
+    round_keys: &RoundKeys,
+    iv: &[u8; 32],
+    groups: &mut [[u8; 64]],
+    hash: &mut [u32; 8],
+) {
+    let keys = load_keys(round_keys);
+    let (c_iv, p_iv) = iv.split_at(16);
+    let mut previous_out = load(p_iv.try_into().expect("16 bytes"));
+    let mut previous_in = load(c_iv.try_into().expect("16 bytes"));
+    for index in 0..groups.len() {
+        for block in groups[index].as_chunks_mut::<16>().0 {
+            let input = load(block);
+            let y = decrypt1::<R>(&keys, _mm_xor_si128(input, previous_out));
+            previous_out = _mm_xor_si128(y, previous_in);
+            previous_in = input;
+            store(block, previous_out);
+        }
+        if index > 0 {
+            compress256_shani(hash, core::slice::from_ref(&groups[index - 1]));
+        }
+    }
+    if let Some(last) = groups.last() {
+        compress256_shani(hash, core::slice::from_ref(last));
     }
 }
 

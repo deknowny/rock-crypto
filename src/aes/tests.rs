@@ -1,6 +1,6 @@
 use std::{format, string::ToString, vec, vec::Vec};
 
-use super::modes::{Ctr, cbc_decrypt, cbc_encrypt, ige_decrypt, ige_encrypt};
+use super::modes::{Ctr, cbc_decrypt, cbc_encrypt, ige_decrypt, ige_decrypt_sha256, ige_encrypt};
 use super::portable::{self, testing};
 use super::{Aes128, Aes256, InvalidKeyLength, InvalidLength};
 
@@ -751,4 +751,58 @@ fn cloned_cipher_matches_original() {
     let mut expected = [0u8; 16];
     Aes256::new_portable(&[0x11; 32]).encrypt_block(&mut expected);
     assert_eq!(block, expected);
+}
+
+#[test]
+fn ige_decrypt_sha256_equals_the_two_steps() {
+    // Oracle: OpenSSL IGE and ring SHA-256. Every prefix that leaves the hash
+    // buffer at a different fill, including ones that rule the fused kernel
+    // out, and lengths around its 64-byte groups.
+    let mut rng = crate::test_util::TestRng::new(0x6967_6573_6861_3235);
+    for hardware in [true, false] {
+        for prefix_len in [0usize, 1, 16, 32, 40, 48, 63, 64, 96] {
+            for blocks in (0..=18).chain([63, 64, 65, 257]) {
+                let key: [u8; 32] = rng.bytes(32).try_into().unwrap();
+                let iv: [u8; 32] = rng.bytes(32).try_into().unwrap();
+                let prefix = rng.bytes(prefix_len);
+                let mut data = rng.bytes(16 * blocks);
+                let plain = openssl_ige(&key, &iv, &data, false);
+                let expected =
+                    ring::digest::digest(&ring::digest::SHA256, &[&prefix[..], &plain].concat());
+                let mut hash = crate::sha2::Sha256::new();
+                hash.update(&prefix);
+                let after = rng.bytes(5);
+                if hardware {
+                    let aes = Aes256::new(&key);
+                    ige_decrypt_sha256(&aes, &iv, &mut data, &mut hash).unwrap();
+                } else {
+                    let aes = Aes256::new_portable(&key);
+                    ige_decrypt_sha256(&aes, &iv, &mut data, &mut hash).unwrap();
+                }
+                assert_eq!(data, plain, "prefix={prefix_len} blocks={blocks}");
+                // The context continues normally: length and buffer are right.
+                let mut continued = hash.clone();
+                assert_eq!(hash.finish(), expected.as_ref());
+                continued.update(&after);
+                let all = [&prefix[..], &plain, &after].concat();
+                assert_eq!(continued.finish(), crate::sha2::sha256(&all));
+            }
+        }
+    }
+
+    // AES-128 takes the other round count; a partial block changes nothing.
+    let key: [u8; 16] = rng.bytes(16).try_into().unwrap();
+    let iv: [u8; 32] = rng.bytes(32).try_into().unwrap();
+    let mut data = rng.bytes(256);
+    let plain = openssl_ige(&key, &iv, &data, false);
+    let mut hash = crate::sha2::Sha256::new();
+    ige_decrypt_sha256(&Aes128::new(&key), &iv, &mut data, &mut hash).unwrap();
+    assert_eq!(data, plain);
+    assert_eq!(hash.finish(), crate::sha2::sha256(&plain));
+    let mut partial = rng.bytes(65);
+    let before = partial.clone();
+    let mut hash = crate::sha2::Sha256::new();
+    assert!(ige_decrypt_sha256(&Aes128::new(&key), &iv, &mut partial, &mut hash).is_err());
+    assert_eq!(partial, before);
+    assert_eq!(hash.finish(), crate::sha2::sha256(b""));
 }

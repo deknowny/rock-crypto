@@ -165,6 +165,26 @@ impl Schedule {
         }
     }
 
+    /// IGE decryption of 64-byte groups fused with SHA-256 of the plaintext.
+    /// Returns `false`, with nothing done, when there is no such kernel.
+    pub(crate) fn ige_decrypt_sha256(
+        &self,
+        iv: &[u8; 32],
+        groups: &mut [[u8; 64]],
+        state: &mut [u32; 8],
+    ) -> bool {
+        match &self.backend {
+            #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
+            Backend::Aarch64(keys) => keys.ige_decrypt_sha256(iv, groups, state),
+            #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+            Backend::X86(keys) => keys.ige_decrypt_sha256(iv, groups, state),
+            Backend::Portable(_) => {
+                let _ = (iv, groups, state);
+                false
+            }
+        }
+    }
+
     pub(crate) fn cbc_encrypt(&self, iv: &mut [u8; 16], blocks: &mut [[u8; 16]]) {
         match &self.backend {
             Backend::Portable(sliced) => {

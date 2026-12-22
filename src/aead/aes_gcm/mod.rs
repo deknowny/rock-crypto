@@ -5,7 +5,7 @@
 //!
 //! The block cipher is rock's AES (ARMv8 AES on aarch64, AES-NI on x86_64, bitsliced
 //! elsewhere). GHASH runs on `PMULL` (aarch64) or `PCLMULQDQ` (x86_64), eight blocks per
-//! reduction, and otherwise on BearSSL's "ctmul64" construction (see [`ghash`]): no table
+//! reduction, and otherwise on BearSSL's "ctmul64" construction (see `ghash.rs`): no table
 //! lookups and no branches on the hash key or data. Tags are compared in constant time and a
 //! failed open zeroes the buffer. Backends are chosen per key from public CPU features.
 

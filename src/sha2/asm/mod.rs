@@ -77,8 +77,9 @@ fn k256(quad: usize) -> uint32x4_t {
     unsafe { vld1q_u32(words.as_ptr()) }
 }
 
+#[inline]
 #[target_feature(enable = "sha2")]
-fn compress256_sha2(state: &mut [u32; 8], blocks: &[[u8; SHA256_BLOCK_LEN]]) {
+pub(crate) fn compress256_sha2(state: &mut [u32; 8], blocks: &[[u8; SHA256_BLOCK_LEN]]) {
     // ARM's SHA256H takes the working variables in natural order: one vector
     // holds (a, b, c, d) and the other (e, f, g, h).
     let (abcd_words, efgh_words) = state.split_at_mut(4);

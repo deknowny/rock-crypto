@@ -1,4 +1,4 @@
-//! Benchmark of the primitives on the browser-TLS hot path (TLS 1.3 record
+//! Benchmark of the primitives on the MTProto message path and the TLS hot path (TLS 1.3 record
 //! layer and handshake): AEADs, SHA-2/HMAC/HKDF, X25519, ML-KEM-768,
 //! SHA-3/SHAKE, ECDSA P-256 and RSA-2048 verification.
 //!
@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 
 use rock::aead::aes_gcm::{Aes128Gcm, Aes256Gcm};
 use rock::aead::chacha20poly1305;
+use rock::aes::Aes256;
+use rock::aes::modes::{Ctr, ige_decrypt, ige_decrypt_sha256, ige_encrypt};
 use rock::sha2::{Sha256, Sha384};
 use rock::{ecdsa, hkdf, hmac, mlkem, poly1305, rsa, sha2, sha3, x25519};
 
@@ -111,6 +113,42 @@ fn main() {
             black_box(sha3::sha3_256(black_box(&data)));
         });
     }
+    for &size in &[64usize, 1024, 16384] {
+        let data = vec![0x61u8; size];
+        bench("sha1", size, || {
+            black_box(rock::sha1::digest(black_box(&data)));
+        });
+    }
+
+    // MTProto: 256 B is a small message, 128 KiB a file part. "then" is what
+    // receiving costs without the fused kernel.
+    let aes = Aes256::new(&[0x42; 32]);
+    for &size in &[256usize, 16384, 131_072] {
+        let mut data = vec![0x61u8; size];
+        bench("aes256-ige-encrypt", size, || {
+            ige_encrypt(&aes, &[1; 32], black_box(&mut data)).expect("len");
+        });
+        bench("aes256-ige-decrypt", size, || {
+            ige_decrypt(&aes, &[1; 32], black_box(&mut data)).expect("len");
+        });
+        bench("aes256-ige-decrypt then sha256", size, || {
+            let mut hash = Sha256::new();
+            hash.update(&[7; 32]);
+            ige_decrypt(&aes, &[1; 32], black_box(&mut data)).expect("len");
+            hash.update(&data);
+            black_box(hash.finish());
+        });
+        bench("aes256-ige-decrypt with sha256", size, || {
+            let mut hash = Sha256::new();
+            hash.update(&[7; 32]);
+            ige_decrypt_sha256(&aes, &[1; 32], black_box(&mut data), &mut hash).expect("len");
+            black_box(hash.finish());
+        });
+        bench("aes256-ctr", size, || {
+            Ctr::new(&aes, &[1; 16]).apply_keystream(black_box(&mut data));
+        });
+    }
+
     let mut shake_out = [0u8; 1344];
     bench("shake128-squeeze", 1344, || {
         let mut xof = sha3::Shake128::new();
