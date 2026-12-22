@@ -45,6 +45,8 @@ Primary goals:
   must allow it and the notice goes to `THIRD_PARTY.md` in the same change.
 - The repository is public: no private hosts, addresses, names, paths or personal data in code,
   notes, benchmarks or commit messages.
+  A pushed branch is public at once: run `python3 -I scripts/check-public.py` before pushing. CI
+  requires it too, but only sees the branch when it is already published.
 
 ## Cryptography Rules
 
