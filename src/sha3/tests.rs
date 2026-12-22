@@ -102,3 +102,77 @@ fn incremental_matches_one_shot() {
         assert_eq!(out, whole.to_vec());
     }
 }
+
+/// FIPS 202 §3.3 step mappings written as loops over (x, y), independent of the unrolled
+/// production permutation.
+fn reference_keccak(state: &mut [u64; 25]) {
+    const R: [[u32; 5]; 5] = [
+        [0, 36, 3, 41, 18],
+        [1, 44, 10, 45, 2],
+        [62, 6, 43, 15, 61],
+        [28, 55, 25, 21, 56],
+        [27, 20, 39, 8, 14],
+    ];
+    for round in 0..24 {
+        let mut c = [0u64; 5];
+        for x in 0..5 {
+            for y in 0..5 {
+                c[x] ^= state[x + 5 * y];
+            }
+        }
+        for x in 0..5 {
+            let d = c[(x + 4) % 5] ^ c[(x + 1) % 5].rotate_left(1);
+            for y in 0..5 {
+                state[x + 5 * y] ^= d;
+            }
+        }
+        let mut b = [0u64; 25];
+        for x in 0..5 {
+            for y in 0..5 {
+                b[y + 5 * ((2 * x + 3 * y) % 5)] = state[x + 5 * y].rotate_left(R[x][y]);
+            }
+        }
+        for x in 0..5 {
+            for y in 0..5 {
+                state[x + 5 * y] =
+                    b[x + 5 * y] ^ (!b[(x + 1) % 5 + 5 * y] & b[(x + 2) % 5 + 5 * y]);
+            }
+        }
+        // iota: the round constant from the rc(t) LFSR (FIPS 202 Algorithm 5/6).
+        let mut rc = 0u64;
+        for j in 0..7 {
+            let t = j + 7 * round;
+            let mut r = 1u8;
+            for _ in 0..t % 255 {
+                let carry = r & 0x80 != 0;
+                r <<= 1;
+                if carry {
+                    r ^= 0x71;
+                }
+            }
+            if r & 1 != 0 {
+                rc |= 1 << ((1 << j) - 1);
+            }
+        }
+        state[0] ^= rc;
+    }
+}
+
+/// The unrolled permutation equals the loop-form definition on random states.
+#[test]
+fn permutation_matches_reference() {
+    let mut seed = 0x0bad_c0de_u64;
+    for _ in 0..64 {
+        let mut state = [0u64; 25];
+        for lane in &mut state {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            *lane = seed;
+        }
+        let mut expected = state;
+        reference_keccak(&mut expected);
+        super::keccak_f1600(&mut state);
+        assert_eq!(state, expected);
+    }
+}

@@ -1,6 +1,6 @@
 # Third-party code and data
 
-## GHASH multiplication (`src/aead/aes_gcm/mod.rs`)
+## GHASH multiplication (`src/aead/aes_gcm/ghash.rs`)
 
 `bmul64` and the block function are a Rust adaptation of the constant-time `ghash_ctmul64` from
 [BearSSL](https://bearssl.org/):
@@ -22,11 +22,13 @@
 > DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT
 > OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-## Poly1305 (`src/poly1305/portable.rs`)
+## Poly1305 (`src/poly1305/portable.rs`, `src/poly1305/wide.rs`)
 
 The five 26-bit limbs, the order of loads and the final reduction follow
 [poly1305-donna](https://github.com/floodyberry/poly1305-donna) by Andrew Moon, which its author
 placed in the public domain (or MIT, at the user's choice). `audit/poly1305.md` lists what is shared.
+The 44/44/42-bit limb split of `wide.rs` is the one of its 64-bit version; the two-block step with
+`r^2` is written for rock.
 
 ## ChaCha20 on AArch64 (`src/chacha20/asm/aarch64/block.s`)
 

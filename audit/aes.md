@@ -198,3 +198,16 @@ looks like a measurement or allocation-pattern artifact rather than a key
 dependence, but it is open. Re-run with a large sample count on an idle,
 pinned machine and inspect the produced assembly of `Keys::new` before
 treating it as cleared.
+
+## x86_64 backend (AES-NI, 2026-12-16)
+
+`src/aes/asm/x86_64.rs` mirrors the AArch64 backend with
+`AESENC`/`AESDEC`/`AESIMC` intrinsics: eight-block interleaving for ECB,
+CTR and CBC decryption, sequential IGE and CBC encryption. Selected when
+`aes`, `pclmulqdq` and `ssse3` are all present (one capability, since
+AES-GCM needs all three; `backend::AES_CLMUL` without std). The encryption
+schedule comes from the portable constant-time expansion, so no
+`AESKEYGENASSIST` immediates are needed; decryption keys are `AESIMC` of the
+inner keys. Every existing AES test runs on both backends
+(`aes128_all`/`aes256_all`), and `x86_64_selects_aes_ni_when_present`
+checks the selection against std detection.

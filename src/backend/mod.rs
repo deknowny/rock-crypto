@@ -26,6 +26,10 @@ pub(crate) const AVX2: u8 = 1 << 1;
 pub(crate) const AVX512: u8 = 1 << 2;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub(crate) const IFMA: u8 = 1 << 3;
+/// AES-NI with `PCLMULQDQ` and `SSSE3` (XMM state only, so no XCR0 check
+/// beyond the baseline SSE state every x86_64 OS saves).
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+pub(crate) const AES_CLMUL: u8 = 1 << 4;
 
 // The cache holds the complete decision, including an initialized portable
 // result. Relaxed ordering suffices because the bits publish no other data.
@@ -41,7 +45,8 @@ pub enum Backend {
     /// Use portable Rust implementations and skip runtime CPU detection.
     Portable,
     /// Permit baseline kernels (NEON when enabled for the AArch64 target,
-    /// or SSE2 and scalar kernels on x86_64).
+    /// or SSE2 and scalar kernels on x86_64, plus the AES-NI/`PCLMULQDQ`
+    /// AES and AES-GCM kernels when CPUID reports them).
     Baseline,
     /// Permit AVX2 and baseline kernels.
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -93,7 +98,7 @@ fn configure_inner(cache: &AtomicU8, backend: Backend) -> Result<(), ConfigureEr
 
     let features = match backend {
         Backend::Portable => 0,
-        Backend::Baseline => baseline(),
+        Backend::Baseline => baseline() | (detect() & always_allowed()),
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         Backend::Avx2 => checked_features(AVX2, AVX2)?,
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -119,7 +124,18 @@ fn checked_features(required: u8, allowed: u8) -> Result<u8, ConfigureError> {
     if available & required != required {
         return Err(ConfigureError::Unsupported);
     }
-    Ok(available & (BASELINE | allowed))
+    Ok(available & (BASELINE | always_allowed() | allowed))
+}
+
+/// Extensions every non-portable policy permits when the CPU has them.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+const fn always_allowed() -> u8 {
+    AES_CLMUL
+}
+
+#[cfg(target_arch = "aarch64")]
+const fn always_allowed() -> u8 {
+    0
 }
 
 #[inline]

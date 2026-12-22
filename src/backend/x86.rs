@@ -5,8 +5,10 @@ use core::arch::x86::{__cpuid, __cpuid_count, _xgetbv};
 #[cfg(target_arch = "x86_64")]
 use core::arch::x86_64::{__cpuid, __cpuid_count, _xgetbv};
 
-use super::{AVX2, AVX512, IFMA};
+use super::{AES_CLMUL, AVX2, AVX512, IFMA};
 
+// Leaf 1 ECX: PCLMULQDQ, SSSE3, AES-NI.
+pub(super) const AES_CLMUL_BITS: u32 = (1 << 1) | (1 << 9) | (1 << 25);
 // Leaf 1 ECX: XSAVE, OSXSAVE, AVX.
 pub(super) const AVX_PREREQUISITES: u32 = (1 << 26) | (1 << 27) | (1 << 28);
 // Leaf 7 subleaf 0 EBX: AVX2, AVX-512 F/DQ/VL, AVX-512 IFMA.
@@ -23,11 +25,18 @@ pub(super) fn detect() -> u8 {
     // bounds the requested leaves, and the OSXSAVE bit confirms that XGETBV
     // can read XCR0 (index 0). CPUID intrinsics require unsafe on our MSRV.
     unsafe {
-        if __cpuid(0).eax < 7 || __cpuid(1).ecx & AVX_PREREQUISITES != AVX_PREREQUISITES {
-            return 0;
+        let max_leaf = __cpuid(0).eax;
+        let ecx = __cpuid(1).ecx;
+        let aes = if ecx & AES_CLMUL_BITS == AES_CLMUL_BITS {
+            AES_CLMUL
+        } else {
+            0
+        };
+        if max_leaf < 7 || ecx & AVX_PREREQUISITES != AVX_PREREQUISITES {
+            return aes;
         }
         let xcr0 = _xgetbv(0);
-        vector_features(__cpuid_count(7, 0).ebx, xcr0)
+        aes | vector_features(__cpuid_count(7, 0).ebx, xcr0)
     }
 }
 

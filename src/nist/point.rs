@@ -307,35 +307,34 @@ impl<C: Curve<N>, const N: usize> Point<C, N> {
         Self::generator().mul_ct(scalar)
     }
 
-    /// `u1 G + u2 q` for public scalars (ECDSA verification). Variable time:
-    /// interleaved fixed 4-bit windows that skip zero windows and index the
-    /// tables directly. The complete formulas make intermediate identities
-    /// or equal operands harmless.
+    /// `u1 G + u2 q` for public scalars (ECDSA verification). Variable time
+    /// and for public inputs only: interleaved width-5 wNAF over Jacobian
+    /// coordinates (see [`Jacobian`]), which branch on point values.
     pub(crate) fn double_mul_vartime(u1: &[u64; N], u2: &[u64; N], q: &Self) -> Self {
-        let g_table = Self::generator().window_table();
-        let q_table = q.window_table();
-        let mut acc = Self::IDENTITY;
-        let mut started = false;
-        for (limb1, limb2) in u1.iter().zip(u2.iter()).rev() {
-            for shift in (0..16).rev() {
-                if started {
-                    for _ in 0..4 {
-                        acc = acc.double();
-                    }
-                }
-                let n1 = ((limb1 >> (4 * shift)) & 0xf) as usize;
-                let n2 = ((limb2 >> (4 * shift)) & 0xf) as usize;
-                if n1 != 0 {
-                    acc = acc.add(&g_table[n1]);
-                    started = true;
-                }
-                if n2 != 0 {
-                    acc = acc.add(&q_table[n2]);
-                    started = true;
+        let g_table = Jacobian::<C, N>::odd_multiples(&Jacobian::from_point(&Self::generator()));
+        let q_table = Jacobian::<C, N>::odd_multiples(&Jacobian::from_point(q));
+        let d1 = wnaf::<N>(u1);
+        let d2 = wnaf::<N>(u2);
+        let mut acc = Jacobian::<C, N>::IDENTITY;
+        let top = d1.len().max(d2.len());
+        for index in (0..top).rev() {
+            acc = acc.double();
+            for (digits, table) in [(&d1, &g_table), (&d2, &q_table)] {
+                let digit = digits.get(index);
+                if digit > 0 {
+                    acc = acc.add(&table[(digit as usize) / 2]);
+                } else if digit < 0 {
+                    acc = acc.add(&table[(-digit) as usize / 2].neg());
                 }
             }
         }
-        acc
+        acc.to_point()
+    }
+
+    /// Whether the affine `x` of `self` equals `x` (`X == x Z`), without an
+    /// inversion. Variable time; public inputs only. False for the identity.
+    pub(crate) fn x_equals_vartime(&self, x: &Fe<C, N>) -> bool {
+        self.z.is_zero().bit() == 0 && self.x.ct_eq(&x.mul(&self.z)).bit() == 1
     }
 
     /// Best-effort wipe of all three coordinates.
@@ -343,5 +342,203 @@ impl<C: Curve<N>, const N: usize> Point<C, N> {
         self.x.zeroize();
         self.y.zeroize();
         self.z.zeroize();
+    }
+}
+
+/// Signed width-5 NAF digits of a public scalar, least significant first.
+struct Wnaf {
+    digits: [i8; 6 * 64 + 1],
+    len: usize,
+}
+
+impl Wnaf {
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn get(&self, index: usize) -> i8 {
+        if index < self.len {
+            self.digits[index]
+        } else {
+            0
+        }
+    }
+}
+
+/// Width-5 NAF: every non-zero digit is odd in `[-15, 15]` and followed by at
+/// least four zeros. Variable time (public scalars only).
+fn wnaf<const N: usize>(scalar: &[u64; N]) -> Wnaf {
+    const WIDTH: u32 = 5;
+    // One spare limb absorbs the carry when a negative digit is subtracted.
+    let mut k = [0u64; 7];
+    k[..N].copy_from_slice(scalar);
+    let mut out = Wnaf {
+        digits: [0; 6 * 64 + 1],
+        len: 0,
+    };
+    let mut index = 0;
+    while k.iter().any(|&limb| limb != 0) {
+        let mut digit = 0i64;
+        if k[0] & 1 == 1 {
+            digit = (k[0] & ((1 << WIDTH) - 1)) as i64;
+            if digit >= 1 << (WIDTH - 1) {
+                digit -= 1 << WIDTH;
+            }
+            // k -= digit, as a multi-limb add or subtract of a small value.
+            if digit > 0 {
+                let mut borrow = digit as u64;
+                for limb in k.iter_mut() {
+                    let (value, under) = limb.overflowing_sub(borrow);
+                    *limb = value;
+                    borrow = u64::from(under);
+                }
+            } else {
+                let mut carry = (-digit) as u64;
+                for limb in k.iter_mut() {
+                    let (value, over) = limb.overflowing_add(carry);
+                    *limb = value;
+                    carry = u64::from(over);
+                }
+            }
+        }
+        out.digits[index] = digit as i8;
+        index += 1;
+        // k >>= 1
+        k = core::array::from_fn(|i| (k[i] >> 1) | k.get(i + 1).map_or(0, |next| next << 63));
+    }
+    out.len = index;
+    out
+}
+
+/// A point in Jacobian coordinates `(X : Y : Z)`, `x = X / Z^2`,
+/// `y = Y / Z^3`, for the variable-time verification path only: its
+/// formulas (dbl-2001-b and add-2007-bl from the Explicit-Formulas Database,
+/// `a = -3`) are cheaper than the complete projective ones but have
+/// exceptional cases (identity, equal and opposite operands), which are
+/// handled by branching on point values. Never use it with secret data.
+#[derive(Clone, Copy)]
+struct Jacobian<C: Curve<N>, const N: usize> {
+    x: Fe<C, N>,
+    y: Fe<C, N>,
+    /// Zero for the identity.
+    z: Fe<C, N>,
+}
+
+impl<C: Curve<N>, const N: usize> Jacobian<C, N> {
+    const IDENTITY: Self = Self {
+        x: Elem::ONE,
+        y: Elem::ONE,
+        z: Elem::ZERO,
+    };
+
+    fn is_identity(&self) -> bool {
+        self.z.is_zero().bit() == 1
+    }
+
+    /// From homogeneous `(X : Y : Z)`: `(X Z : Y Z^2 : Z)`.
+    fn from_point(point: &Point<C, N>) -> Self {
+        if point.z.is_zero().bit() == 1 {
+            return Self::IDENTITY;
+        }
+        let zz = point.z.square();
+        Self {
+            x: point.x.mul(&point.z),
+            y: point.y.mul(&zz),
+            z: point.z,
+        }
+    }
+
+    /// To homogeneous `(X Z : Y : Z^3)`.
+    fn to_point(self) -> Point<C, N> {
+        if self.is_identity() {
+            return Point::IDENTITY;
+        }
+        let zz = self.z.square();
+        Point {
+            x: self.x.mul(&self.z),
+            y: self.y,
+            z: zz.mul(&self.z),
+        }
+    }
+
+    fn neg(&self) -> Self {
+        Self {
+            x: self.x,
+            y: Elem::ZERO.sub(&self.y),
+            z: self.z,
+        }
+    }
+
+    /// `P, 3P, 5P, ..., 15P`.
+    fn odd_multiples(point: &Self) -> [Self; 8] {
+        let twice = point.double();
+        let mut table = [*point; 8];
+        let mut current = *point;
+        for entry in table.iter_mut().skip(1) {
+            current = current.add(&twice);
+            *entry = current;
+        }
+        table
+    }
+
+    /// dbl-2001-b (`a = -3`): 3M + 5S.
+    fn double(&self) -> Self {
+        if self.is_identity() {
+            return *self;
+        }
+        let delta = self.z.square();
+        let gamma = self.y.square();
+        let beta = self.x.mul(&gamma);
+        let t = self.x.sub(&delta).mul(&self.x.add(&delta));
+        let alpha = t.double().add(&t);
+        let beta4 = beta.double().double();
+        let x3 = alpha.square().sub(&beta4.double());
+        let z3 = self.y.add(&self.z).square().sub(&gamma).sub(&delta);
+        let gamma2 = gamma.square();
+        let y3 = alpha
+            .mul(&beta4.sub(&x3))
+            .sub(&gamma2.double().double().double());
+        Self {
+            x: x3,
+            y: y3,
+            z: z3,
+        }
+    }
+
+    /// add-2007-bl: 11M + 5S, with the exceptional cases branched out.
+    fn add(&self, rhs: &Self) -> Self {
+        if self.is_identity() {
+            return *rhs;
+        }
+        if rhs.is_identity() {
+            return *self;
+        }
+        let z1z1 = self.z.square();
+        let z2z2 = rhs.z.square();
+        let u1 = self.x.mul(&z2z2);
+        let u2 = rhs.x.mul(&z1z1);
+        let s1 = self.y.mul(&rhs.z).mul(&z2z2);
+        let s2 = rhs.y.mul(&self.z).mul(&z1z1);
+        let h = u2.sub(&u1);
+        let r = s2.sub(&s1).double();
+        if h.is_zero().bit() == 1 {
+            // Same x: either the same point (double) or opposite points.
+            return if r.is_zero().bit() == 1 {
+                self.double()
+            } else {
+                Self::IDENTITY
+            };
+        }
+        let i = h.double().square();
+        let j = h.mul(&i);
+        let v = u1.mul(&i);
+        let x3 = r.square().sub(&j).sub(&v.double());
+        let y3 = r.mul(&v.sub(&x3)).sub(&s1.mul(&j).double());
+        let z3 = self.z.add(&rhs.z).square().sub(&z1z1).sub(&z2z2).mul(&h);
+        Self {
+            x: x3,
+            y: y3,
+            z: z3,
+        }
     }
 }

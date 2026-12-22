@@ -169,6 +169,23 @@ fn apple_arm64_selects_hardware_backend() {
     assert!(!Aes256::new_portable(&[0; 32]).is_hardware_accelerated());
 }
 
+/// On x86_64 the default constructor uses AES-NI exactly when the CPU has
+/// AES-NI, PCLMULQDQ and SSSE3 (checked through std as an independent oracle).
+#[cfg(all(
+    feature = "asm",
+    feature = "std",
+    not(feature = "portable"),
+    target_arch = "x86_64"
+))]
+#[test]
+fn x86_64_selects_aes_ni_when_present() {
+    let present = std::arch::is_x86_feature_detected!("aes")
+        && std::arch::is_x86_feature_detected!("pclmulqdq")
+        && std::arch::is_x86_feature_detected!("ssse3");
+    assert_eq!(Aes256::new(&[0; 32]).is_hardware_accelerated(), present);
+    assert!(!Aes256::new_portable(&[0; 32]).is_hardware_accelerated());
+}
+
 #[test]
 fn fips_197_block_vectors() {
     // Appendix B (worked example) and Appendix C.1/C.3 example vectors, on

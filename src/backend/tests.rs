@@ -58,4 +58,10 @@ fn detected_vector_features_match_std() {
         has(IFMA),
         avx512 && std::arch::is_x86_feature_detected!("avx512ifma")
     );
+    assert_eq!(
+        has(AES_CLMUL),
+        std::arch::is_x86_feature_detected!("aes")
+            && std::arch::is_x86_feature_detected!("pclmulqdq")
+            && std::arch::is_x86_feature_detected!("ssse3")
+    );
 }
