@@ -1,0 +1,192 @@
+//! Legacy AES modes: IGE (MTProto), CTR with a 128-bit big-endian counter,
+//! and CBC without padding.
+//!
+//! None of these modes authenticate. MTProto authenticates IGE through
+//! `msg_key`; obfuscated2 and CDN CTR streams rely on outer checks. Callers
+//! must verify integrity separately, and never reuse a CTR `(key, iv)` range.
+//!
+//! All functions work in place. Block modes reject inputs that are not a
+//! whole number of 16-byte blocks with [`InvalidLength`] and leave the buffer
+//! untouched; they never panic on caller-controlled lengths.
+
+use super::{BLOCK_LEN, BlockCipher, InvalidLength, whole_blocks};
+use crate::zeroize;
+
+/// Length in bytes of an IGE IV (`C_{-1} || P_{-1}`).
+pub const IGE_IV_LEN: usize = 32;
+
+/// AES-IGE encryption in place.
+///
+/// `C_i = E(P_i ^ C_{i-1}) ^ P_{i-1}` with `iv = C_{-1} || P_{-1}`, the
+/// MTProto and OpenSSL `AES_ige_encrypt` convention. An empty buffer is
+/// accepted and left empty. Returns [`InvalidLength`] if `data.len()` is not a
+/// multiple of 16.
+pub fn ige_encrypt<C: BlockCipher>(
+    cipher: &C,
+    iv: &[u8; IGE_IV_LEN],
+    data: &mut [u8],
+) -> Result<(), InvalidLength> {
+    let blocks = whole_blocks(data)?;
+    cipher.schedule().ige_encrypt(iv, blocks);
+    Ok(())
+}
+
+/// AES-IGE decryption in place; the inverse of [`ige_encrypt`] with the same
+/// IV and length rules. `P_i = D(C_i ^ P_{i-1}) ^ C_{i-1}`.
+///
+/// IGE has no integrity: a wrong key or tampered ciphertext decrypts to
+/// garbage without error.
+pub fn ige_decrypt<C: BlockCipher>(
+    cipher: &C,
+    iv: &[u8; IGE_IV_LEN],
+    data: &mut [u8],
+) -> Result<(), InvalidLength> {
+    let blocks = whole_blocks(data)?;
+    cipher.schedule().ige_decrypt(iv, blocks);
+    Ok(())
+}
+
+/// AES-CBC encryption in place, without padding.
+///
+/// `C_i = E(P_i ^ C_{i-1})` with `C_{-1} = *iv`. On success `*iv` is set to
+/// the last ciphertext block (unchanged for an empty buffer), so consecutive
+/// calls continue one CBC stream. Returns [`InvalidLength`] if `data.len()` is
+/// not a multiple of 16; neither `data` nor `iv` change then.
+pub fn cbc_encrypt<C: BlockCipher>(
+    cipher: &C,
+    iv: &mut [u8; BLOCK_LEN],
+    data: &mut [u8],
+) -> Result<(), InvalidLength> {
+    let blocks = whole_blocks(data)?;
+    cipher.schedule().cbc_encrypt(iv, blocks);
+    Ok(())
+}
+
+/// AES-CBC decryption in place, without padding; inverse of [`cbc_encrypt`].
+///
+/// On success `*iv` is set to the last ciphertext block of the input, so
+/// consecutive calls continue one stream. Same length rules as
+/// [`cbc_encrypt`]. No padding is checked or removed.
+pub fn cbc_decrypt<C: BlockCipher>(
+    cipher: &C,
+    iv: &mut [u8; BLOCK_LEN],
+    data: &mut [u8],
+) -> Result<(), InvalidLength> {
+    let blocks = whole_blocks(data)?;
+    cipher.schedule().cbc_decrypt(iv, blocks);
+    Ok(())
+}
+
+/// AES-CTR stream with a 128-bit big-endian counter (`Ctr128BE`, OpenSSL
+/// `aes-*-ctr`).
+///
+/// Block `i` of the keystream is `E(iv + i mod 2^128)`. The stream can be
+/// applied in pieces of any length and repositioned with [`Ctr::seek`] to an
+/// arbitrary byte offset, which is what CDN file parts need. Encryption and
+/// decryption are the same operation. The counter wraps modulo 2^128, which
+/// no realistic stream reaches.
+///
+/// The partial keystream block is wiped on drop and on seek; the cipher's own
+/// schedule is wiped by its own `Drop`. Pass `&Aes256` instead of `Aes256`
+/// to keep using the key elsewhere. `Debug` is not implemented.
+pub struct Ctr<C: BlockCipher> {
+    cipher: C,
+    /// Initial counter block as a big-endian integer.
+    iv: u128,
+    /// Counter of the next keystream block to generate.
+    counter: u128,
+    /// Keystream of the block before `counter`; bytes from `used` on are
+    /// still unused. `used == BLOCK_LEN` means none are buffered.
+    stream: [u8; BLOCK_LEN],
+    used: usize,
+    /// Bytes of keystream consumed since `iv`, modulo 2^64.
+    position: u64,
+}
+
+impl<C: BlockCipher> Ctr<C> {
+    /// Starts a stream at byte offset 0 of counter block `iv`.
+    pub fn new(cipher: C, iv: &[u8; BLOCK_LEN]) -> Self {
+        let iv = u128::from_be_bytes(*iv);
+        Self {
+            cipher,
+            iv,
+            counter: iv,
+            stream: [0; BLOCK_LEN],
+            used: BLOCK_LEN,
+            position: 0,
+        }
+    }
+
+    /// Starts a stream at byte `offset` of the keystream for `iv`.
+    ///
+    /// Equivalent to [`Ctr::new`] followed by [`Ctr::seek`].
+    pub fn new_at(cipher: C, iv: &[u8; BLOCK_LEN], offset: u64) -> Self {
+        let mut ctr = Self::new(cipher, iv);
+        ctr.seek(offset);
+        ctr
+    }
+
+    /// Moves to byte `offset` of the keystream (relative to the initial IV).
+    ///
+    /// Any offset is valid: the block counter becomes `iv + offset / 16`
+    /// (mod 2^128) and the first `offset % 16` bytes of that block are
+    /// skipped. Seeking backwards is allowed.
+    pub fn seek(&mut self, offset: u64) {
+        zeroize::bytes(&mut self.stream);
+        self.counter = self.iv.wrapping_add(u128::from(offset / BLOCK_LEN as u64));
+        self.position = offset;
+        self.used = BLOCK_LEN;
+        let skip = (offset % BLOCK_LEN as u64) as usize;
+        if skip != 0 {
+            self.refill();
+            self.used = skip;
+        }
+    }
+
+    /// Current byte offset in the keystream, modulo 2^64.
+    #[must_use]
+    pub fn position(&self) -> u64 {
+        self.position
+    }
+
+    /// XORs the next `data.len()` keystream bytes into `data`. Never fails.
+    pub fn apply_keystream(&mut self, data: &mut [u8]) {
+        self.position = self.position.wrapping_add(data.len() as u64);
+
+        let buffered = (BLOCK_LEN - self.used).min(data.len());
+        let (head, data) = data.split_at_mut(buffered);
+        for (byte, &key_byte) in head.iter_mut().zip(&self.stream[self.used..]) {
+            *byte ^= key_byte;
+        }
+        self.used += buffered;
+        if data.is_empty() {
+            return;
+        }
+
+        let (blocks, tail) = data.as_chunks_mut::<BLOCK_LEN>();
+        self.cipher.schedule().ctr_xor(&mut self.counter, blocks);
+        if !tail.is_empty() {
+            self.refill();
+            for (byte, &key_byte) in tail.iter_mut().zip(&self.stream) {
+                *byte ^= key_byte;
+            }
+            self.used = tail.len();
+        }
+    }
+
+    /// Generates keystream block `counter` into `stream` and advances.
+    fn refill(&mut self) {
+        self.stream = [0; BLOCK_LEN];
+        self.cipher
+            .schedule()
+            .ctr_xor(&mut self.counter, core::slice::from_mut(&mut self.stream));
+        self.used = 0;
+    }
+}
+
+impl<C: BlockCipher> Drop for Ctr<C> {
+    fn drop(&mut self) {
+        zeroize::bytes(&mut self.stream);
+        zeroize::usize(&mut self.used);
+    }
+}

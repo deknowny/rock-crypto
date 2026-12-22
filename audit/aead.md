@@ -1,0 +1,76 @@
+# AEAD audit notes
+
+Covers `src/aead/`.
+
+## ChaCha20-Poly1305 (`src/aead/chacha20poly1305/`)
+
+RFC 8439 §2.8 composed from `crate::chacha20` and `crate::poly1305`; no new
+arithmetic.
+
+- Poly1305 one-time key: first 32 bytes of ChaCha20 block 0. The 64-byte
+  block is wiped with `zeroize::bytes`; the 32-byte key array is moved into
+  `poly1305::Key` (wiped on drop). The stack slot left by the move is the
+  usual best-effort gap documented in `src/zeroize`.
+- Payload: ChaCha20 from counter 1. `MAX_IN_OUT_LEN = (2^32 - 1) * 64`; the
+  length check runs before anything is written, and `chacha20::apply_keystream`
+  independently enforces the counter range.
+- MAC data: `aad || pad16 || ct || pad16 || le64(len(aad)) || le64(len(ct))`
+  streamed through `poly1305::Context` (no concatenation buffer).
+- `open_in_place_detached` computes the tag over the ciphertext **before**
+  decrypting, compares with `crate::constant_time_eq`, and on mismatch zeroes
+  the entire buffer and returns `Error::AuthenticationFailed`. No plaintext is
+  ever produced for a forged message, and the caller cannot accidentally use
+  the unauthenticated ciphertext either. The success/failure outcome itself is
+  public.
+- `Key` has no `Clone`/`Debug` and wipes on drop. `Tag` has no `PartialEq`.
+
+### Tests
+
+- RFC 8439 §2.8.2 explicit vector.
+- ring `aead_chacha20_poly1305_tests.txt` (66 usable records: AD/IN padding
+  edge cases, maximal nonce, BoringSSL regressions; the one 64-bit-nonce
+  record is an expected failure that the `[u8; 12]` nonce type rules out).
+- Wycheproof `chacha20_poly1305_test.json` (C2SP testvectors_v1, Apache-2.0):
+  all 325 cases. 256 valid cases seal and open exactly; invalid 96-bit-nonce
+  cases are rejected with a zeroed buffer; the remaining invalid cases use
+  nonce sizes other than 96 bits and are unrepresentable in the API.
+- ring oracle (`ring::aead::CHACHA20_POLY1305`): rock seal -> ring open and
+  ring seal -> rock open on 300 random inputs.
+- Tampering: every bit of ciphertext, tag, AAD and nonce; wrong key;
+  truncated/extended AAD and ciphertext; bytes moved between AAD and
+  ciphertext; all-zero tag. Every case fails and leaves a zeroed buffer.
+- Length limit via `check_len_value` (a 256 GiB buffer cannot be allocated).
+
+### Performance (Apple M-series, aarch64-apple-darwin, default `asm`)
+
+`ROCK_BENCH_SIZES=64,1024,16384 cargo run --release --example
+chacha20poly1305_bench`, 13-byte AAD, 2026-12-13, machine shared with other
+jobs (heavy lane, not idle):
+
+| size | rock ns/call | ring ns/call | rock / ring |
+| ---: | ---: | ---: | ---: |
+| 64 B | 410 | 234 | 1.75x |
+| 1 KiB | 2063 | 1505 | 1.37x |
+| 16 KiB | 29216 | 21893 | 1.33x |
+
+The gap is Poly1305: on AArch64 rock has only the portable Poly1305 backend
+(asm exists for x86_64 only), while ring uses a fused ChaCha20-Poly1305 NEON
+kernel. A 16 KiB seal is ~1.78 ns/byte for rock; ChaCha20 alone is well below
+that. Next steps, in order of payoff: an AArch64 Poly1305 kernel, then a
+fused single-pass seal/open that interleaves keystream and MAC.
+
+## Constant-time check (dudect)
+
+`cargo run --release --example tag_compare_dudect`: both classes present an
+invalid tag; class A differs in the first byte, class B in the last byte, so a
+short-circuiting compare would make class A faster. 200 000 interleaved
+samples, top 5% cropped, same machine/conditions as above:
+
+| harness | mean A (ns) | mean B (ns) | Welch t |
+| --- | ---: | ---: | ---: |
+| `hmac::verify` (HMAC-SHA256, 64 B) | 249.43 | 249.33 | 0.343 |
+| `chacha20poly1305` open (64 B) | 268.79 | 268.73 | 0.628 |
+
+|t| is far below the 4.5 threshold. This is triage, not proof: rerun on an
+idle, frequency-stable machine before relying on it, and inspect release
+assembly of `constant_time_eq` for early exits when the compiler changes.

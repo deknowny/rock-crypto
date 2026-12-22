@@ -1,0 +1,152 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  # Warnings are errors everywhere (code, docs).
+  RUSTFLAGS: -D warnings
+  RUSTDOCFLAGS: -D warnings
+
+jobs:
+  fmt:
+    name: rustfmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      # rust-toolchain.toml pins the stable release; rustup installs it on first use.
+      - run: rustup show active-toolchain
+      - run: cargo fmt --all --check
+
+  test:
+    # Tests include the NIST CAVP, RFC, Wycheproof and ring vector files in
+    # tests/data plus the ring/OpenSSL/RustCrypto oracle tests.
+    name: test ${{ matrix.os }} ${{ matrix.mode }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON((github.event.repository.private && github.event_name != 'workflow_dispatch') && '["ubuntu-latest", "ubuntu-24.04-arm"]' || '["ubuntu-latest", "ubuntu-24.04-arm", "macos-latest"]') }}
+        mode: [default, no-default-features, portable, no-std-asm]
+        include:
+          - mode: default
+            flags: ""
+          - mode: no-default-features
+            flags: --no-default-features
+          - mode: portable
+            flags: --features portable
+          - mode: no-std-asm
+            flags: --no-default-features --features asm
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: ${{ matrix.mode }}
+      - name: CPU features
+        if: runner.os == 'Linux'
+        run: grep -m1 -E '^(flags|Features)' /proc/cpuinfo || true
+      - name: cargo test
+        run: cargo test --locked ${{ matrix.flags }}
+
+  clippy:
+    name: clippy ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON((github.event.repository.private && github.event_name != 'workflow_dispatch') && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest"]') }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo clippy --locked --all-targets --no-default-features -- -D warnings
+      - run: cargo clippy --locked --all-targets --features portable -- -D warnings
+      - run: cargo clippy --locked --all-targets --no-default-features --features asm -- -D warnings
+
+  cross-check:
+    # The library itself has no dependencies, so it can be checked for targets
+    # the dev-dependency oracles (C code in ring/OpenSSL/AWS-LC) cannot be
+    # cross-built for: big-endian s390x, 32-bit x86 and wasm32 (portable mode,
+    # as used by browser MTProto). Unit tests need those oracles, so these
+    # targets are compile-checked only.
+    name: check ${{ matrix.target }} ${{ matrix.flags }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: s390x-unknown-linux-gnu
+            flags: ""
+          - target: s390x-unknown-linux-gnu
+            flags: --features portable
+          - target: i686-unknown-linux-gnu
+            flags: ""
+          - target: wasm32-unknown-unknown
+            flags: --features portable
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - run: rustup target add ${{ matrix.target }}
+      - run: cargo check --locked --lib --target ${{ matrix.target }} ${{ matrix.flags }}
+
+  no-std:
+    name: no_std build ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - thumbv7em-none-eabi
+          - wasm32-unknown-unknown
+          - i686-unknown-linux-gnu
+          - x86_64-unknown-linux-gnu
+          - aarch64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - run: rustup target add ${{ matrix.target }}
+      - run: cargo build --locked --lib --target ${{ matrix.target }} --no-default-features --features asm
+
+  msrv:
+    name: MSRV (rust-version) library build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Read rust-version
+        id: msrv
+        run: echo "version=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)" >> "$GITHUB_OUTPUT"
+      - run: rustup toolchain install ${{ steps.msrv.outputs.version }} --profile minimal
+      - run: cargo +${{ steps.msrv.outputs.version }} check --lib
+      - run: cargo +${{ steps.msrv.outputs.version }} check --lib --features portable
+      - run: cargo +${{ steps.msrv.outputs.version }} check --lib --no-default-features --features asm
+
+  docs:
+    name: docs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: cargo doc --locked --no-deps --lib
+      - run: cargo doc --locked --no-deps --lib --features portable
+      - run: cargo doc --locked --no-deps --lib --no-default-features --features asm
+
+  deny:
+    name: cargo-deny (advisories, bans, licenses, sources)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+        with:
+          command: check advisories bans licenses sources

@@ -1,0 +1,18 @@
+//! Shared NIST P-256 / P-384 arithmetic for [`crate::ecdh`] and
+//! [`crate::ecdsa`].
+//!
+//! Internal only. One const-generic implementation serves both curves:
+//! `field` is Montgomery arithmetic over `N` 64-bit limbs (`N = 4` for
+//! P-256, `N = 6` for P-384) used for both the base field and the scalar
+//! field, `point` is the complete-formula group law over the [`point::Curve`]
+//! trait, and `p256` / `p384` hold the curve constants. Portable Rust with
+//! `u64 x u64 -> u128` products; no secret-dependent branches or memory
+//! indexing in constant-time paths. See `audit/nist.md`.
+
+pub(crate) mod field;
+pub(crate) mod p256;
+pub(crate) mod p384;
+pub(crate) mod point;
+
+#[cfg(test)]
+mod tests;

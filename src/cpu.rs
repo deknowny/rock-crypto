@@ -1,0 +1,66 @@
+//! Public CPU capabilities used to enter architecture-specific kernels.
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+pub(crate) fn neon() -> bool {
+    #[cfg(feature = "std")]
+    {
+        true // NEON is enabled by the supported hosted AArch64 ABIs.
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        crate::backend::has(crate::backend::BASELINE)
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+pub(crate) fn avx2() -> bool {
+    #[cfg(feature = "std")]
+    {
+        std::arch::is_x86_feature_detected!("avx2")
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        crate::backend::has(crate::backend::AVX2)
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+pub(crate) fn aes() -> bool {
+    #[cfg(feature = "std")]
+    {
+        cfg!(target_feature = "aes") || std::arch::is_aarch64_feature_detected!("aes")
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        crate::backend::has(crate::backend::AES)
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+pub(crate) fn sha2() -> bool {
+    #[cfg(feature = "std")]
+    {
+        std::arch::is_aarch64_feature_detected!("sha2")
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        crate::backend::has(crate::backend::SHA2)
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+pub(crate) fn sha3() -> bool {
+    #[cfg(feature = "std")]
+    {
+        std::arch::is_aarch64_feature_detected!("sha3")
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        crate::backend::has(crate::backend::SHA3)
+    }
+}

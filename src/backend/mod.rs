@@ -1,0 +1,178 @@
+//! Manual backend selection for builds with `asm` and without `std` or `portable`.
+//!
+//! Call [`configure`] during platform startup, before using cryptographic
+//! primitives. Every option uses public CPU capabilities and buffer lengths.
+//! The choice applies to the whole crate instance. See `audit/backend.md`
+//! for the detection and assembly review.
+
+use core::sync::atomic::{AtomicU8, Ordering::Relaxed};
+
+#[cfg(test)]
+mod tests;
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+mod x86;
+
+const INITIALIZED: u8 = 1 << 7;
+pub(crate) const BASELINE: u8 = 1;
+#[cfg(target_arch = "aarch64")]
+pub(crate) const AES: u8 = 1 << 1;
+#[cfg(target_arch = "aarch64")]
+pub(crate) const SHA2: u8 = 1 << 2;
+#[cfg(target_arch = "aarch64")]
+pub(crate) const SHA3: u8 = 1 << 3;
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+pub(crate) const AVX2: u8 = 1 << 1;
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+pub(crate) const AVX512: u8 = 1 << 2;
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+pub(crate) const IFMA: u8 = 1 << 3;
+
+// The cache holds the complete decision, including an initialized portable
+// result. Relaxed ordering suffices because the bits publish no other data.
+static FEATURES: AtomicU8 = AtomicU8::new(0);
+
+/// Instruction sets to permit when dispatching cryptographic operations.
+///
+/// The crate also checks whether the primitive has a kernel for the target
+/// and whether the public input length meets the kernel's minimum.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum Backend {
+    /// Use portable Rust implementations and skip runtime CPU detection.
+    Portable,
+    /// Permit baseline kernels (NEON when enabled for the AArch64 target,
+    /// or SSE2 and scalar kernels on x86_64).
+    Baseline,
+    /// Permit AVX2 and baseline kernels.
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    Avx2,
+    /// Permit AVX-512 (F, DQ and VL), AVX2 when present, and baseline kernels.
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    Avx512,
+    /// Also permit kernels that require AVX-512 IFMA (none in this version).
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    Avx512Ifma,
+    /// Permit NEON and selected cryptographic extensions guaranteed by the target.
+    #[cfg(target_arch = "aarch64")]
+    Aarch64 {
+        /// Permit ARMv8 AES instructions.
+        aes: bool,
+        /// Permit ARMv8 SHA-256 instructions.
+        sha2: bool,
+        /// Permit ARMv8.2 SHA-512 instructions (Rust's `sha3` target feature).
+        sha3: bool,
+    },
+}
+
+/// Failure to configure the crate's backend policy.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum ConfigureError {
+    /// Automatic dispatch or another call already initialized the policy.
+    AlreadyConfigured,
+    /// The target, CPU or execution environment lacks a requested feature.
+    Unsupported,
+}
+
+/// Sets the dispatch policy once for the crate instance.
+///
+/// Returns [`ConfigureError::Unsupported`] if any requested capability is
+/// unavailable, leaving initialization open. AArch64 checks compile-time
+/// target features. On x86, optional vector backends check CPUID and XCR0.
+/// Returns [`ConfigureError::AlreadyConfigured`] if dispatch has already
+/// initialized the policy or another call has configured it. Call during
+/// startup to avoid racing the first use of a backend.
+pub fn configure(backend: Backend) -> Result<(), ConfigureError> {
+    configure_inner(&FEATURES, backend)
+}
+
+fn configure_inner(cache: &AtomicU8, backend: Backend) -> Result<(), ConfigureError> {
+    if cache.load(Relaxed) != 0 {
+        return Err(ConfigureError::AlreadyConfigured);
+    }
+
+    let features = match backend {
+        Backend::Portable => 0,
+        Backend::Baseline => baseline(),
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        Backend::Avx2 => checked_features(AVX2, AVX2)?,
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        Backend::Avx512 => checked_features(AVX512, AVX512 | AVX2)?,
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        Backend::Avx512Ifma => checked_features(AVX512 | IFMA, AVX512 | IFMA | AVX2)?,
+        #[cfg(target_arch = "aarch64")]
+        Backend::Aarch64 { aes, sha2, sha3 } => {
+            let requested =
+                (u8::from(aes) * AES) | (u8::from(sha2) * SHA2) | (u8::from(sha3) * SHA3);
+            checked_features(requested, requested)?
+        }
+    };
+
+    cache
+        .compare_exchange(0, INITIALIZED | features, Relaxed, Relaxed)
+        .map(|_| ())
+        .map_err(|_| ConfigureError::AlreadyConfigured)
+}
+
+fn checked_features(required: u8, allowed: u8) -> Result<u8, ConfigureError> {
+    let available = detect();
+    if available & required != required {
+        return Err(ConfigureError::Unsupported);
+    }
+    Ok(available & (BASELINE | allowed))
+}
+
+#[inline]
+#[cfg(any(test, target_arch = "aarch64", target_arch = "x86_64"))]
+pub(crate) fn has(feature: u8) -> bool {
+    features(&FEATURES) & feature != 0
+}
+
+#[inline]
+#[cfg(any(test, target_arch = "aarch64", target_arch = "x86_64"))]
+fn features(cache: &AtomicU8) -> u8 {
+    let cached = cache.load(Relaxed);
+    if cached != 0 {
+        cached
+    } else {
+        initialize(cache)
+    }
+}
+
+#[cold]
+#[cfg(any(test, target_arch = "aarch64", target_arch = "x86_64"))]
+fn initialize(cache: &AtomicU8) -> u8 {
+    let detected = INITIALIZED | detect();
+    // If initialization races, all callers use the installed decision.
+    match cache.compare_exchange(0, detected, Relaxed, Relaxed) {
+        Ok(_) => detected,
+        Err(installed) => installed,
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+const fn baseline() -> u8 {
+    (cfg!(target_feature = "neon") as u8) * BASELINE
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+const fn baseline() -> u8 {
+    BASELINE
+}
+
+#[cfg(target_arch = "aarch64")]
+fn detect() -> u8 {
+    let extensions = ((cfg!(target_feature = "aes") as u8) * AES)
+        | ((cfg!(target_feature = "sha2") as u8) * SHA2)
+        | ((cfg!(target_feature = "sha3") as u8) * SHA3);
+    if baseline() != 0 {
+        BASELINE | extensions
+    } else {
+        0
+    }
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+fn detect() -> u8 {
+    baseline() | x86::detect()
+}

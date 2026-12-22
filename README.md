@@ -1,0 +1,324 @@
+# rock
+
+[![CI](https://github.com/deknowny/rock-crypto/actions/workflows/ci.yml/badge.svg)](https://github.com/deknowny/rock-crypto/actions/workflows/ci.yml)
+
+`rock` is a cryptography crate in the role `ring` plays in Rust, with a stricter
+implementation boundary:
+
+- **`no_std`, zero dependencies**: the library has no Cargo dependencies and
+  uses no heap allocation. Test oracles and benchmarks are dev-only.
+- **no C**: portable code paths are Rust; hot kernels are Rust `global_asm!` or
+  intrinsics, each with a portable fallback (`--features portable` builds safe
+  Rust only, with `forbid(unsafe_code)`);
+- constant-time handling of secrets by default, checked with dudect-style
+  harnesses;
+- first-class AArch64 (Apple Silicon) and x86_64 backends;
+- every primitive is tested against standard vectors (NIST CAVP, RFCs,
+  Wycheproof), negative cases, and `ring` (or OpenSSL/RustCrypto where `ring`
+  has no equivalent) as an oracle.
+
+## Why no C
+
+C crypto (ring's C and perlasm, OpenSSL, AWS-LC) needs a C toolchain for every
+target, makes cross-compilation and reproducible builds harder, and puts code
+outside Rust's checks into the trusted base. `rock` keeps the trusted base to
+Rust plus small, documented assembly kernels that can be read next to their
+portable twin. C libraries are used only as **test oracles** (dev-dependencies). One routine, the
+GHASH multiplication, is a Rust adaptation of BearSSL code: see [THIRD_PARTY.md](THIRD_PARTY.md).
+
+## Status
+
+> **Not audited. Do not use in production, and never for money or keys of
+> value, until an external audit is done.** APIs may change without notice.
+
+Known open items: P-256/P-384 secret-scalar paths show a timing signal in
+dudect on Linux runners (see «Performance»); no AES-NI/SHA-NI backends
+on x86_64 yet; per-primitive notes in `audit/*.md`.
+
+## Primitives
+
+| Module | Primitive | Backends | Notes |
+| --- | --- | --- | --- |
+| `sha1` | SHA-1, HMAC-SHA1 | portable | legacy (MTProto, TURN) |
+| `sha2` | SHA-256, SHA-384, SHA-512 | portable, AArch64 SHA2/SHA512 instructions | |
+| `hmac`, `hkdf` | HMAC, HKDF (RFC 2104, RFC 5869) | generic over `hash::Hash` | constant-time tag check |
+| `chacha20` | ChaCha20 (RFC 8439) | portable, AArch64 NEON, x86_64 SIMD | |
+| `poly1305` | Poly1305 (RFC 8439) | portable | |
+| `aead` | ChaCha20-Poly1305, AES-128/256-GCM | composes the above; GHASH constant-time (BearSSL ctmul64 construction) | zeroes output on failure |
+| `aes` | AES-128/256 block, IGE, CTR (seekable), CBC | bitsliced constant-time portable, AArch64 AES instructions | |
+| `x25519` | X25519 (RFC 7748) | portable | rejects all-zero shared secret |
+| `ed25519` | Ed25519 sign/verify (RFC 8032) | portable | verification accepts exactly what ring 0.17 accepts |
+| `ecdh` | ECDH P-256, P-384 | portable | complete formulas, constant-time scalar mult |
+| `ecdsa` | ECDSA P-256/P-384 verify (fixed and DER), RFC 6979 signing | portable | |
+| `bignum` | fixed-width integers (2048/4096), constant-time Montgomery modexp | portable | |
+| `sha3` | SHA3-256, SHA3-512, SHAKE128, SHAKE256 (FIPS 202) | portable | incremental absorb/squeeze |
+| `mlkem` | ML-KEM-768 (FIPS 203): key generation, encapsulation, decapsulation with implicit rejection, key checks | portable, on `sha3` | no division on secrets (KyberSlash); NIST ACVP vectors |
+| `rsa` | RSA signature verification, PKCS#1 v1.5 and PSS (SHA-256/384/512), 2048–4096-bit keys | on `bignum` | for X.509 and TLS 1.3 CertificateVerify |
+| `rsa_raw`, `dh`, `srp` | MTProto RSA public op, DH-2048 with checks, SRP 2FA | on `bignum` | |
+
+Not yet: a system RNG and the `rustls` `CryptoProvider`.
+
+## Features
+
+| Feature | Default | Meaning |
+| --- | --- | --- |
+| `asm` | yes | architecture backends with portable fallbacks |
+| `std` | yes | use `std::arch` for runtime CPU detection with `asm` |
+| `portable` | no | safe Rust only; overrides `asm`; `forbid(unsafe_code)` |
+| `nightly-bench` | no | nightly-only libtest benches in `benches/` |
+
+For a `no_std` application with architecture backends, disable default features
+and enable `asm` in your dependency declaration.
+
+```toml
+rock = { git = "https://github.com/deknowny/rock-crypto.git", default-features = false, features = ["asm"] }
+```
+
+With `asm` alone, x86 dispatch caches CPUID and XCR0 results. The 32-bit x86
+target currently uses portable kernels. AArch64 dispatch uses compile-time
+target features (`neon`, `aes`, `sha2`, `sha3`). Choose a target CPU or
+set target features only when the deployment environment guarantees them and
+enables the needed SIMD state. Targets such as `thumbv7em-none-eabi` and
+`wasm32-unknown-unknown` use the portable kernels.
+
+On x86 and AArch64, applications can call
+`rock::backend::configure(rock::backend::Backend::Portable)` during startup to
+select portable kernels. The same API can restrict dispatch to baseline or
+specific supported hardware capabilities. Call it before any dispatch in
+`rock`. On x86, use `Portable` or `Baseline` in environments where CPUID
+probing or use of extended registers is unavailable. See `audit/backend.md`.
+
+To enable standard-library CPU detection, keep the default features or
+explicitly enable both `asm` and `std`. To compile without assembly backends,
+omit `asm` or enable `portable`.
+
+## Layout
+
+- `src/<primitive>/` — public module: `mod.rs` (API), `portable.rs`, `asm/<arch>`, `tests.rs`
+- `tests/data/` — third-party vectors with sources and licences (`tests/data/README.md`)
+- `examples/` — benchmarks and dudect harnesses (run manually; noisy on shared machines)
+- `audit/` — per-primitive engineering notes: assembly review, constant-time and benchmark results
+- `scripts/` — generators and checkers for constants and vectors
+
+## Performance
+
+Measured on 2026-12-13 by the `bench.yml` workflow on GitHub runners (Rust 1.100.1, `--release`): x86_64 — `ubuntu-latest` (Ubuntu 26.04,
+Azure), AArch64 Linux — `ubuntu-24.04-arm`, Apple Silicon — `macos-latest`
+(macos-26-arm64).
+
+Each number is **rock time / reference time** (below 1 — rock is faster, above
+1 — slower). Reference: `ring` 0.17.14 where it has the primitive; OpenSSL (the
+`openssl` crate) for AES-IGE/CTR and modexp, which `ring` lacks. HMAC is not
+measured separately: its cost is the cost of SHA-256 over the same length. Raw
+CSVs are in the `bench.yml` run logs.
+
+| Primitive | vs | x86_64 (ubuntu-latest) | AArch64 Linux (ubuntu-24.04-arm) | Apple Silicon (macos-latest) |
+| --- | --- | ---: | ---: | ---: |
+| SHA-256, 16 KiB | ring | 7.37× | 1.30× | 1.14× |
+| SHA-512, 16 KiB | ring | 1.49× | 1.02× | 0.99× |
+| ChaCha20-Poly1305 seal, 64 B | ring | 1.78× | 1.74× | 1.78× |
+| ChaCha20-Poly1305 seal, 16 KiB | ring | 1.45× | 1.30× | 1.44× |
+| AES-256-CTR, 16 KiB | OpenSSL | 44.06× | 0.73× | 0.72× |
+| AES-256-IGE decrypt, 16 KiB | OpenSSL | 3.19× | 0.16× | 0.18× |
+| AES-256-IGE encrypt, 16 KiB | OpenSSL | 4.02× | 0.15× | 0.20× |
+| X25519 agree | ring | 1.12× | 1.26× | 0.98× |
+| Ed25519 sign | ring | 1.01× | 0.86× | 1.01× |
+| Ed25519 verify | ring | 1.25× | 1.26× | 1.11× |
+| P-256 ECDH agree | ring | 2.49× | 2.47× | 2.34× |
+| P-256 public key (base mult) | ring | 10.01× | 9.05× | 8.67× |
+| ECDSA P-256 sign | ring | 7.47× | 6.42× | 6.36× |
+| ECDSA P-256 verify | ring | 2.69× | 2.61× | 2.65× |
+| P-384 ECDH agree | ring | 1.17× | 1.18× | 1.26× |
+| ECDSA P-384 verify | ring | 0.74× | 0.76× | 0.82× |
+| modexp 2048, secret exponent (DH/SRP) | OpenSSL | 2.46× | 2.08× | 2.16× |
+| modexp 2048, e=65537 (RSA public) | OpenSSL | 1.72× | 1.32× | 1.47× |
+
+The x86_64 ChaCha20-Poly1305 rows were measured with a Poly1305 assembly backend that is no longer in
+this crate; the portable Poly1305 used now is slower there.
+
+Takeaways:
+
+- On AArch64 (Linux and macOS) rock is close to ring or faster: SHA-512 ≈ ring,
+  X25519/Ed25519 ≈ ring, AES-CTR faster than OpenSSL, AES-IGE 5–6× faster than
+  OpenSSL, P-384 verify faster than ring. The IGE gap says more about OpenSSL
+  than about rock: OpenSSL's `AES_ige_encrypt` is generic C over software AES,
+  while rock runs IGE on the AArch64 AES instructions. Against another
+  hardware-backed implementation (the `aes` crate) rock IGE is at parity.
+- On x86_64 there are no hardware backends for AES (AES-NI) or SHA-256
+  (SHA-NI) yet: the portable code runs there, hence 44× on AES-CTR and 7× on
+  SHA-256. This is the next priority.
+- P-256 is 2.5–10× slower than ring: no precomputed generator table and no
+  dedicated P-256 prime reduction.
+- ChaCha20-Poly1305 is 1.3–1.8× slower than ring: no AArch64 Poly1305 asm and
+  no fused AEAD kernel.
+
+### dudect (constant time)
+
+Welch t between the «fixed secret» and «random secret» classes, ~10–100k
+samples; |t| > 4.5 is a signal to investigate. Runners are shared, so this is
+triage, not proof.
+
+| dudect test | x86_64 (ubuntu-latest) | AArch64 Linux (ubuntu-24.04-arm) | Apple Silicon (macos-latest) |
+| --- | ---: | ---: | ---: |
+| bignum | 0.2 | 0.2 | 2.2 |
+| block | -0.5 | -1.6 | -2.0 |
+| block-zero | -1.4 | -2.3 | -0.9 |
+| chacha20poly1305-open | 1.1 | 7.4 | 0.7 |
+| ed25519-from-seed | -2.6 | -1.2 | 0.7 |
+| ed25519-sign | -2.2 | -1.5 | -1.5 |
+| hmac-sha256-verify | 3.5 | -5.8 | 0.2 |
+| key | -2.3 | 0.1 | -0.9 |
+| p256-agree | -2.8 | -13.4 | -2.1 |
+| p256-public-key | -3.6 | -3.9 | 0.2 |
+| p256-sign | -8.2 | -17.0 | 0.1 |
+| p384-agree | -23.9 | -47.7 | 1.4 |
+| p384-public-key | -29.1 | -54.0 | 0.4 |
+| poly1305 | 1.1 | 0.4 | 1.8 |
+| x25519-agree | 0.6 | -0.2 | -0.3 |
+| x25519-public-key | -7.0 | 2.1 | -0.1 |
+
+Summary: ChaCha20/Poly1305, AES (portable and hardware), X25519, Ed25519 and
+bignum show no signal. **P-256/P-384 secret-scalar paths (agree, public key,
+sign) reach |t| up to 54 on Linux x86_64 and AArch64 while macOS is clean — we
+treat this as a possible timing leak and an open issue until fixed.** Single
+outliers in `x25519-public-key` (x86_64), `hmac-sha256-verify` and
+`chacha20poly1305-open` (AArch64 Linux) need a rerun.
+
+## Backends
+
+### Poly1305
+
+Portable safe Rust on every target (`src/poly1305/portable.rs`). There is no assembly backend.
+
+See `audit/poly1305.md`.
+
+### ChaCha20 Backend Policy
+
+ChaCha20 currently provides an RFC 8439 portable implementation and an AArch64
+`global_asm!` NEON backend when default `asm` is enabled. Rust owns counter
+overflow checks, tail handling, and key zeroization; the AArch64 backend
+processes complete 4-block groups in assembly and falls back to the portable
+block function for the public-length tail. Portable-only builds use the safe
+Rust backend.
+
+See `audit/chacha20.md`.
+
+### SHA-2, HMAC, HKDF, ChaCha20-Poly1305
+
+`sha2` provides SHA-256/384/512 with a portable backend and, on AArch64 with
+default `asm`, kernels using the ARMv8 SHA-256 and SHA-512 instructions.
+Dispatch uses runtime detection with `std` and target features without it.
+`hmac` and `hkdf` are generic over the
+sealed `hash::Hash` trait. `aead::chacha20poly1305` composes the existing
+ChaCha20 and Poly1305 primitives (RFC 8439), verifies tags in constant time
+before decrypting, and zeroes the buffer on authentication failure.
+
+See `audit/sha2.md`, `audit/hmac.md`, and `audit/aead.md`. Third-party test
+vectors and their licences are listed in `tests/data/README.md`.
+
+### X25519 and Ed25519
+
+`x25519` (RFC 7748) and `ed25519` (RFC 8032) share portable GF(2^255 - 19),
+scalar-mod-L and edwards25519 arithmetic in `src/curve25519/`. Secret-key
+paths (Montgomery ladder, fixed-base multiplication, signing) are constant
+time; Ed25519 verification is variable time and accepts exactly what ring
+0.17 accepts (documented in `src/ed25519/mod.rs`). Constants and the
+fixed-base table are generated by `scripts/gen_curve25519_tables.py`.
+
+See `audit/curve25519.md`.
+
+### NIST P-256 / P-384: ECDH and ECDSA
+
+`ecdh::{p256, p384}` (SP 800-56A ECC CDH, shared secret = affine `x`) and
+`ecdsa` (verification for P-256/P-384 with SHA-256/SHA-384 in fixed `r || s`
+and strict DER form; RFC 6979 deterministic signing) share one const-generic
+implementation in `src/nist/`: Montgomery field and scalar arithmetic over
+`N` 64-bit limbs (`N = 4` / `6`), and the complete Renes-Costello-Batina
+group law. Secret-scalar paths (ECDH, public-key derivation, signing) use a
+fixed-window multiplication with masked table scans; verification is
+variable time. Accepted inputs match ring 0.17 on ring's, NIST CAVP's and
+Wycheproof's vectors. Constants are checked by `scripts/gen_nist_vectors.py`.
+
+See `audit/nist.md`.
+
+### SHA-1 and AES
+
+`sha1` is SHA-1 (FIPS 180-4) and HMAC-SHA1, kept for legacy protocols. `aes`
+provides AES-128/256 with a bitsliced portable backend (no secret-indexed
+tables) and, on AArch64 with `asm`, the ARMv8 AES instructions; on top of the
+block cipher: IGE (MTProto), CTR with a 128-bit big-endian counter and seek to
+any byte offset, and CBC without padding.
+
+See `audit/sha1.md` and `audit/aes.md`.
+
+### MTProto Public-Key Set
+
+`bignum` provides fixed-width integers (`U2048`, `U4096`) with constant-time
+Montgomery arithmetic and a fixed-window constant-time modexp; a separately
+named variable-time path exists only for public exponents. On top of it:
+`rsa_raw` (textbook RSA public operation for the MTProto handshake), `dh`
+(MTProto DH-2048 with the documented parameter and range checks) and `srp`
+(MTProto 2FA proof; hashes come from a pluggable `SrpHash` backend until rock
+has SHA-2). These modules are portable safe Rust in every build mode.
+
+See `audit/bignum.md`.
+
+## Development
+
+MSRV is Rust 1.88. The current choice is driven by Edition 2024 plus
+`slice::as_chunks::<N>()` in the Poly1305 full-block loop. `core::error::Error`
+is used for error types and is compatible with this MSRV.
+
+The toolchain is pinned in `rust-toolchain.toml` (latest stable); `rustup`
+installs it on first use.
+
+Checks that CI runs (`.github/workflows/ci.yml`):
+
+```sh
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+cargo test --no-default-features
+cargo test --features portable
+cargo doc --no-deps
+```
+
+Benchmarks and dudect (also available as the manual `bench.yml` workflow):
+
+```sh
+cargo run --release --example chacha20_bench
+cargo run --release --example poly1305_matrix_bench
+cargo run --release --example poly1305_dudect
+cargo run --release --example sha2_bench
+cargo run --release --example tag_compare_dudect
+cargo run --release --example curve25519_bench
+cargo run --release --example curve25519_dudect
+cargo run --release --example nist_bench
+cargo run --release --example nist_dudect
+cargo run --release --example bignum_bench
+cargo run --release --example bignum_dudect
+cargo run --release --example aes_bench
+cargo run --release --example aes_dudect
+```
+
+For focused ChaCha20 runs, tune the benchmark matrix with environment
+variables:
+
+```sh
+ROCK_BENCH_SIZES=64,1024,16384 ROCK_BENCH_MIN_MS=500 cargo run --release --example chacha20_bench
+```
+
+Assembly backends must also include architecture-specific tests and should be
+reviewed for constant-time behavior before becoming default paths.
+
+## Licence
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT licence](LICENSE-MIT) at your option. Unless you explicitly state
+otherwise, any contribution intentionally submitted for inclusion in this crate
+shall be dual licensed as above, without any additional terms or conditions.
+
+`THIRD_PARTY.md` lists code adapted from other projects. Test vectors in `tests/data/` are third-party data and keep their own licences
+(Wycheproof: Apache-2.0; ring/BoringSSL files: ISC-style; NIST: public domain;
+RFC excerpts: IETF Trust), listed per file in `tests/data/README.md`. They are
+used by tests only; the dual licence above does not cover them.

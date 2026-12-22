@@ -1,0 +1,39 @@
+# Changelog
+
+All notable changes to this crate. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
+semantic versioning once a release is made.
+
+## Unreleased
+
+Not audited; not published. Licensed under MIT OR Apache-2.0.
+
+### Added
+
+- SHA-256/384/512 with AArch64 SHA-2/SHA-512 instruction kernels; HMAC and HKDF
+  over a sealed `hash::Hash` trait.
+- ChaCha20-Poly1305 AEAD (RFC 8439) composed from the existing ChaCha20 and
+  Poly1305 backends.
+- X25519 (RFC 7748) and Ed25519 (RFC 8032) on shared curve25519 arithmetic.
+- ECDH on P-256/P-384, ECDSA verification (fixed and strict DER) and RFC 6979
+  signing, on a const-generic Montgomery implementation with complete formulas.
+- SHA-1 and HMAC-SHA1 (legacy).
+- AES-128/256: bitsliced constant-time portable backend and AArch64 AES
+  instruction backend; IGE, seekable CTR and CBC modes.
+- Constant-time fixed-width bignum (2048/4096-bit) with Montgomery modexp; raw
+  RSA public operation, MTProto DH-2048 with parameter checks, MTProto SRP.
+- Wycheproof, NIST CAVP, RFC and ring vectors in `tests/data/`; oracle tests
+  against ring, OpenSSL and RustCrypto.
+- dudect-style harnesses and benchmarks for every primitive (`examples/`).
+- GitHub Actions: rustfmt, clippy, tests in default / no-default-features /
+  portable modes on x86_64 Linux, AArch64 Linux and AArch64 macOS (macos-latest); compile
+  checks for s390x (big-endian), i686 and wasm32; MSRV build; docs;
+  cargo-deny (advisories, bans, licences, sources); manual bench/dudect
+  workflow.
+- Dual licence MIT OR Apache-2.0 (LICENSE-MIT, LICENSE-APACHE).
+- `rust-toolchain.toml` pinned to the latest stable Rust.
+
+### Earlier work (before the changelog)
+
+- ChaCha20 (portable, AArch64 NEON, x86_64 SIMD) and Poly1305 (portable) with audit notes.
+- Volatile-store zeroization helpers.

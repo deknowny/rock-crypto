@@ -1,0 +1,200 @@
+# AES Audit Notes
+
+## Scope
+
+`src/aes` implements the AES-128 and AES-256 block cipher (FIPS-197) and, in
+`src/aes/modes.rs`, the unauthenticated legacy modes needed by MTProto and its
+neighbours:
+
+- IGE (MTProto 2.0 messages, the auth-key handshake, RSA_PAD), with the
+  MTProto/OpenSSL IV order `iv = C_{-1} || P_{-1}`;
+- CTR with a 128-bit big-endian counter (`Ctr128BE`, OpenSSL `aes-*-ctr`),
+  streaming at any byte granularity plus `seek`/`new_at` to an arbitrary byte
+  offset (obfuscated2 transport, CDN file parts);
+- CBC without padding, with the IV updated to the last ciphertext block so a
+  stream can continue across calls (MTProxy middle-proxy framing);
+- ECB over whole blocks (`encrypt_blocks`/`decrypt_blocks`) and single blocks.
+
+AES-192 is not exposed; no current user needs it (the portable key expansion
+supports it internally).
+
+ring has no public IGE, CTR or CBC API (only AES-GCM and the QUIC header mask),
+so ring comparisons are N/A for this module. Oracles are RustCrypto `aes`
+(block cipher) and OpenSSL via the `openssl` crate (IGE, CTR, CBC).
+
+## Portable backend
+
+`src/aes/portable.rs` is an independent bitsliced design (not the
+BearSSL/RustCrypto fixslice layout): four blocks in eight `u64` bit planes, byte
+(row `r`, column `c`, block `k`) at bit `k + 4 (c + 4 r)`. Each AES row is a
+16-bit field, so `ShiftRows` is a per-field rotation by `4 r` bits (seven masked
+shifts per plane) and `MixColumns` gets "next row" as a 16-bit rotation of the
+whole plane. Packing gathers bytes from public offsets into eight 64-bit words
+and transposes each as an 8x8 bit matrix (three delta swaps).
+
+`SubBytes` is the 113-gate Boyar-Peralta circuit, transcribed from the
+published gate list (top linear layer, shared GF(2^4) nonlinear middle, bottom
+linear layer with the 0x63 constant as XNORs). It is checked exhaustively
+against an S-box computed by GF(2^8) exponentiation (`x^254`) plus the affine
+map in the tests, and indirectly by every vector. `InvSubBytes` is
+`A^-1 . SubBytes . A^-1` where `A^-1(x) = L^-1 x ^ 0x05`, which reuses the one
+audited nonlinear circuit at the cost of 48 XORs. `InvMixColumns` is
+`MixColumns` after the `circ(05, 00, 04, 00)` pre-multiplication.
+
+Decryption uses the direct inverse cipher with the same round keys, so there is
+no separate decryption schedule in portable mode.
+
+Key expansion (FIPS-197 section 5.2) runs on bytes with `SubWord` through the
+same bitsliced circuit, so it has no table either. The byte schedule is wiped
+after bitslicing; the bitsliced schedule (`Sliced`) is wiped on drop.
+
+Cost model: one bitsliced pass always processes four blocks. Sequential modes
+(IGE both directions, CBC encryption, single blocks) use one lane and pay the
+full four-block cost per block; CTR, CBC decryption and ECB fill all lanes.
+
+### Constant-time notes (portable)
+
+- All secret-data operations are `u64` AND/XOR/NOT/shift/rotate with constant
+  shift amounts. No table lookups, no secret-indexed memory, no secret-dependent
+  branches.
+- Loops and `chunks_mut(4)` branch on public block counts only; the
+  `group.len()` slicing for a partial final group depends on public length.
+- `source_of` computes byte offsets from public loop indices only.
+- CTR counters are public.
+
+## AArch64 backend
+
+`src/aes/asm/aarch64.rs` uses `core::arch::aarch64` intrinsics
+(`vaeseq_u8`, `vaesmcq_u8`, `vaesdq_u8`, `vaesimcq_u8`) inside
+`#[target_feature(enable = "aes")]` functions. Intrinsics were chosen over
+`global_asm!` because LLVM already schedules `AESE`+`AESMC` pairs adjacently
+(so Apple/Cortex cores fuse them) and keeps all round keys in `v` registers
+once the kernel is monomorphised on the round count; there is no
+sequence here LLVM gets wrong that hand assembly would fix.
+
+Dispatch: `Keys::new` returns `None` unless
+`cfg!(target_feature = "aes") || is_aarch64_feature_detected!("aes")`. A `Keys`
+value is therefore a proof of availability and every `unsafe` call into a
+`target_feature` function relies on that (one SAFETY comment per call site).
+Selection happens once per key from public CPU features. Portable-only builds
+(`--no-default-features`, `--features portable`) do not compile the module.
+
+Kernels:
+
+- key expansion with `AESE(dup(w3), 0)` as `SubWord` (four equal columns make
+  `ShiftRows` the identity), cross-checked against the portable expansion;
+- equivalent-inverse-cipher keys via `AESIMC` for `AESD`;
+- ECB, CTR and CBC decryption: 8 blocks interleaved round-major
+  (`LANES = 8`), single-block tail;
+- IGE (both directions) and CBC encryption: sequential and latency bound. The
+  chaining XORs are folded into the first round key (`k0 ^ input ^ pending`),
+  so the dependency chain per block is only the `R` AES instructions and
+  `R - 1` mix steps. IGE decryption cannot be pipelined across blocks
+  (`P_i` depends on `P_{i-1}` before the cipher), so the "multi-block IGE
+  decrypt" idea does not apply; the only parallelism available is across
+  independent messages, which is a caller-level concern.
+
+Constant time: AES instructions are data-independent in latency on ARMv8
+cores; everything else is vector XOR, fixed lane moves and loads/stores at
+public offsets.
+
+## Zeroization
+
+- `Sliced` (portable) and `asm::aarch64::Keys` wipe their schedules on drop
+  with `zeroize::u64s` / `zeroize::bytes`.
+- The portable key expansion wipes its word buffer, `SubWord` temporaries and
+  the intermediate byte schedule.
+- Portable block processing wipes the bitsliced state and lane copies after
+  each four-block group; portable CTR wipes its keystream group; IGE wipes the
+  previous-plaintext copy.
+- `modes::Ctr` wipes its buffered keystream on drop and on `seek`.
+- Not wiped: vector registers and stack spills in the AArch64 kernels, values
+  moved by the compiler, and caller-owned keys/IVs/data.
+
+## Tests
+
+`src/aes/tests.rs`, run against both the default backend and the forced
+portable backend (`new_portable`), so on AArch64 asm builds every vector is a
+hardware-vs-bitsliced differential test as well.
+
+- S-box and inverse S-box exhaustively against GF(2^8) inversion; bitslice
+  pack/unpack round trip.
+- FIPS-197 Appendix A.1/A.3 key expansion words; hardware expansion equals
+  portable expansion for 200 random keys of each size.
+- FIPS-197 Appendix B and C.1/C.3 block vectors (both directions).
+- SP 800-38A F.1.1/F.1.5 (ECB), F.2.1/F.2.5 (CBC, incl. IV hand-off),
+  F.5.1/F.5.5 (CTR, carry into byte 14).
+- RustCrypto `aes` oracle: random keys, 0..=19 blocks (all lane/tail shapes),
+  single-block decryption.
+- OpenSSL `igetest.c` vector 1 (as carried in the `openssl` crate) and
+  an `openssl::aes::aes_ige` oracle for random keys/IVs, 0..=40 blocks,
+  AES-128/256, both directions; IGE error propagation property.
+- OpenSSL CTR oracle with random lengths and random chunking; `seek` and
+  `new_at` against slices of a 4 KiB keystream; 128-bit counter wrap
+  (vs OpenSSL); offsets near `u64::MAX`.
+- OpenSSL CBC (no padding) oracle with a random split into two calls.
+- Negative: partial-block lengths return `InvalidLength { len }` and leave data
+  and IV untouched in every block mode; wrong key-slice lengths return
+  `InvalidKeyLength`; empty inputs are accepted; `Debug` is redacted.
+
+AESAVS KAT/MCT files are not in this repository, so the
+NIST coverage is FIPS-197 plus SP 800-38A; the oracles cover the rest.
+
+## Benchmarks (2026-12-13, Apple Silicon Mac under heavy shared load)
+
+`cargo run --release --example aes_bench` with `ROCK_BENCH_MIN_MS=60`,
+AES-256, ns per byte (lower is better). The Mac was running other build jobs,
+so treat the numbers as rough; re-run on an idle machine before quoting them.
+The `aes` rows build the modes over RustCrypto `aes` 0.9's block API (which
+uses ARMv8 AES via its own detection in both builds). The `openssl` rows go
+through the `openssl` crate and include `Crypter`/`AesKey` setup plus one
+buffer copy per call, which dominates at 64 B. ring: N/A (no IGE/CTR/CBC API).
+
+Hardware backend (default build):
+
+| op | 1 KiB rock | 1 KiB aes | 1 KiB openssl | 16 KiB rock | 16 KiB aes | 16 KiB openssl |
+| --- | --- | --- | --- | --- | --- | --- |
+| IGE encrypt | 0.540 | 0.613 | 3.554 | 0.630 | 0.697 | 3.402 |
+| IGE decrypt | 0.556 | 0.609 | 3.734 | 0.712 | 0.708 | 3.591 |
+| CTR | 0.094 | 0.502 | 0.372 | 0.089 | 0.485 | 0.127 |
+| CBC encrypt | 0.547 | 0.572 | 0.922 | 0.596 | 0.650 | 0.660 |
+| CBC decrypt | 0.071 | 0.306 | 0.358 | 0.068 | 0.285 | 0.159 |
+
+Key setup (AES-256): rock hardware 179 ns, `aes` 104 ns. The hardware
+expansion stores both encryption and `AESIMC` decryption schedules as bytes
+for wiping, which costs more than `aes`'s. This is a follow-up if per-message
+MTProto key setup shows up in profiles.
+
+IGE and CBC encryption are latency bound (about 0.6 ns/B means about 9.6 ns per
+14-round block). That is at parity with the `aes` crate and about 5x faster
+than OpenSSL's generic C IGE. CTR and CBC decryption use the 8-block
+interleave and run at about 11-15 GB/s, ahead of OpenSSL's assembly CTR at
+16 KiB on this loaded machine.
+
+Portable backend (`--no-default-features`), rock rows only (16 KiB):
+IGE encrypt 22.9, IGE decrypt 26.0, CBC encrypt 23.0, CTR 5.73, CBC decrypt
+6.80 ns/B. Key setup is 1006 ns. Sequential modes pay for four lanes per
+block. A fixsliced 2-block layout, or an x86_64 AES-NI backend, would be the
+next step if portable throughput matters on servers.
+
+## dudect-style results (2026-12-13, same loaded Mac, 60k samples)
+
+`ROCK_DUDECT_SAMPLES=60000 cargo run --release --example aes_dudect`:
+
+| backend | experiment | mean fixed ns | mean random ns | Welch t |
+| --- | --- | --- | --- | --- |
+| portable | block (fixed vs random plaintext) | 366.73 | 367.60 | -2.35 |
+| portable | block-zero (zero vs random plaintext) | 368.61 | 368.78 | -0.56 |
+| portable | key (expansion + block, fixed vs random key) | 1367.31 | 1366.03 | 1.38 |
+| hardware | block | 16.65 | 16.50 | 0.90 |
+| hardware | block-zero | 16.60 | 16.48 | 0.71 |
+| hardware | key | 49.17 | 47.39 | 7.12 |
+
+The portable backend stays under the 4.5 threshold in all three experiments.
+The hardware key-setup experiment exceeds it: the fixed key is about 1.8 ns
+*slower*. The expansion is `AESE`/XOR/shift only, with no data-dependent
+branch or address. A fixed-class slowdown of that size on a loaded machine
+looks like a measurement or allocation-pattern artifact rather than a key
+dependence, but it is open. Re-run with a large sample count on an idle,
+pinned machine and inspect the produced assembly of `Keys::new` before
+treating it as cleared.

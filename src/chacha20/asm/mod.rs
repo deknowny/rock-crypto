@@ -1,0 +1,67 @@
+//! Architecture-specific ChaCha20 backend boundary.
+
+#[cfg(target_arch = "aarch64")]
+mod aarch64;
+
+#[cfg(target_arch = "x86_64")]
+mod x86_64;
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+pub(super) fn block(
+    key: &[u8; super::KEY_LEN],
+    counter: u32,
+    nonce: &[u8; super::NONCE_LEN],
+) -> [u8; super::BLOCK_LEN] {
+    aarch64::block(key, counter, nonce)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+pub(super) fn is_available(buffer: &[u8]) -> bool {
+    x86_64::is_available(buffer)
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+pub(super) fn apply_keystream(
+    key: &[u8; super::KEY_LEN],
+    nonce: &[u8; super::NONCE_LEN],
+    counter: u32,
+    buffer: &mut [u8],
+) {
+    aarch64::apply_keystream(key, nonce, counter, buffer);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+pub(super) fn apply_keystream(
+    key: &[u8; super::KEY_LEN],
+    nonce: &[u8; super::NONCE_LEN],
+    counter: u32,
+    buffer: &mut [u8],
+) {
+    x86_64::apply_keystream(key, nonce, counter, buffer);
+}
+
+#[cfg(all(test, target_arch = "aarch64"))]
+#[inline]
+pub(super) fn apply_keystream_xor8_for_tests(
+    key: &[u8; super::KEY_LEN],
+    nonce: &[u8; super::NONCE_LEN],
+    counter: u32,
+    buffer: &mut [u8],
+) {
+    aarch64::apply_keystream_xor8_for_tests(key, nonce, counter, buffer);
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+#[inline]
+pub(super) fn apply_keystream_xor4_for_tests(
+    key: &[u8; super::KEY_LEN],
+    nonce: &[u8; super::NONCE_LEN],
+    counter: u32,
+    buffer: &mut [u8],
+) {
+    x86_64::apply_keystream_xor4_for_tests(key, nonce, counter, buffer);
+}

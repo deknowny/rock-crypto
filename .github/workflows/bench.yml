@@ -1,0 +1,35 @@
+name: Bench and dudect (manual)
+
+# Timing results on shared CI runners are noisy: run on demand only and read
+# them as rough indicators. Idle dedicated hardware is the reference.
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: Runner label
+        type: choice
+        options: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+        default: ubuntu-latest
+      what:
+        description: Examples to run
+        type: choice
+        options: [all, bench, dudect]
+        default: all
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  ROCK_BENCH_MIN_MS: "200"
+
+jobs:
+  run:
+    name: ${{ inputs.what }} on ${{ inputs.runner }}
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Benchmarks and dudect
+        run: sh scripts/bench-all.sh ${{ inputs.what }}

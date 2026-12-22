@@ -1,0 +1,46 @@
+//! CPUID/XCR0 dispatch for x86 targets without the standard library.
+
+#[cfg(target_arch = "x86")]
+use core::arch::x86::{__cpuid, __cpuid_count, _xgetbv};
+#[cfg(target_arch = "x86_64")]
+use core::arch::x86_64::{__cpuid, __cpuid_count, _xgetbv};
+
+use super::{AVX2, AVX512, IFMA};
+
+// Leaf 1 ECX: XSAVE, OSXSAVE, AVX.
+pub(super) const AVX_PREREQUISITES: u32 = (1 << 26) | (1 << 27) | (1 << 28);
+// Leaf 7 subleaf 0 EBX: AVX2, AVX-512 F/DQ/VL, AVX-512 IFMA.
+pub(super) const AVX2_BIT: u32 = 1 << 5;
+pub(super) const AVX512_BITS: u32 = (1 << 16) | (1 << 17) | (1 << 31);
+pub(super) const IFMA_BIT: u32 = 1 << 21;
+// XCR0 enables saving XMM/YMM, then opmask and the full ZMM register file.
+pub(super) const AVX_STATE: u64 = (1 << 1) | (1 << 2);
+pub(super) const AVX512_STATE: u64 = AVX_STATE | (1 << 5) | (1 << 6) | (1 << 7);
+
+/// Probes only leaves the CPU implements and reads XCR0 only with OSXSAVE.
+pub(super) fn detect() -> u8 {
+    // SAFETY: Rust's supported x86 and x86_64 CPUs implement CPUID. Leaf 0
+    // bounds the requested leaves, and the OSXSAVE bit confirms that XGETBV
+    // can read XCR0 (index 0). CPUID intrinsics require unsafe on our MSRV.
+    unsafe {
+        if __cpuid(0).eax < 7 || __cpuid(1).ecx & AVX_PREREQUISITES != AVX_PREREQUISITES {
+            return 0;
+        }
+        let xcr0 = _xgetbv(0);
+        vector_features(__cpuid_count(7, 0).ebx, xcr0)
+    }
+}
+
+pub(super) fn vector_features(ebx: u32, xcr0: u64) -> u8 {
+    let mut features = 0;
+    if xcr0 & AVX_STATE == AVX_STATE && ebx & AVX2_BIT != 0 {
+        features |= AVX2;
+    }
+    if xcr0 & AVX512_STATE == AVX512_STATE && ebx & AVX512_BITS == AVX512_BITS {
+        features |= AVX512;
+        if ebx & IFMA_BIT != 0 {
+            features |= IFMA;
+        }
+    }
+    features
+}

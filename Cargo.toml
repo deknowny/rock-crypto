@@ -1,0 +1,60 @@
+[package]
+name = "rock"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT OR Apache-2.0"
+description = "Pure Rust cryptographic primitives with architecture-specific assembly backends."
+repository = "https://github.com/deknowny/rock-crypto"
+readme = "README.md"
+keywords = ["cryptography", "crypto", "aead", "ecdsa", "x25519"]
+categories = ["cryptography", "no-std", "no-std::no-alloc"]
+# Not audited yet: no crates.io release.
+publish = false
+exclude = ["/target", "/.github"]
+
+# Standalone crate: keep it out of any enclosing Cargo workspace (the checkout
+# lives under another repository's workspace root).
+[workspace]
+
+[features]
+# Architecture backends (global_asm!/intrinsics) selected by target and CPU
+# detection; every backend has a portable fallback.
+default = ["asm", "std"]
+asm = []
+# Use the standard library's runtime CPU detection on supported architectures.
+std = []
+# Safe Rust only: disables every asm backend and forbids `unsafe`.
+portable = []
+# Nightly-only libtest comparison benches in `benches/` (not built on stable).
+nightly-bench = []
+
+[dev-dependencies]
+aes = "0.9"
+aws-lc-rs = "1.17.0"
+aws-lc-sys = "0.41.0"
+cbc = "0.2.1"
+chacha20 = "0.9.1"
+chacha20poly1305 = "0.10.1"
+cipher = { version = "0.5.2", features = ["dev"] }
+num-bigint = "0.4"
+num-traits = "0.2"
+openssl = "0.10.80"
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+ring = "=0.17.14"
+sha2 = "0.10"
+
+[[bench]]
+name = "aes128_cbc_bindings"
+required-features = ["nightly-bench"]
+
+# Test-only oracles (SHA-2/PBKDF2 with 100000 iterations, num-bigint modpow)
+# are far too slow unoptimised; this only affects dev/test builds.
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.pbkdf2]
+opt-level = 3
+
+[profile.dev.package.num-bigint]
+opt-level = 3
