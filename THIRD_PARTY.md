@@ -30,6 +30,12 @@ placed in the public domain (or MIT, at the user's choice). `audit/poly1305.md` 
 The 44/44/42-bit limb split of `wide.rs` is the one of its 64-bit version; the two-block step with
 `r^2` is written for rock.
 
+## ML-KEM number-theoretic transform (`src/mlkem/mod.rs`)
+
+`montgomery_reduce`, `fqmul`, `barrett_reduce` and the lazy reduction plan of the two transforms
+follow the Kyber reference implementation, [pq-crystals/kyber](https://github.com/pq-crystals/kyber),
+which its authors offer under CC0 1.0 or Apache-2.0, at the user's choice. rock uses it under CC0.
+
 ## ChaCha20 on AArch64 (`src/chacha20/asm/aarch64/block.s`)
 
 The code is written for rock. The plan of its 512-byte loop, six NEON blocks interleaved with two
