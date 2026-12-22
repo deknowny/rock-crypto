@@ -237,7 +237,8 @@ impl Context {
         let c = g1 >> 44;
         g1 &= MASK_44;
         let g2 = (h2 + c).wrapping_sub(1 << 42);
-        let use_g = (g2 >> 63).wrapping_sub(1);
+        // The barrier keeps the mask a mask in the compiled code.
+        let use_g = core::hint::black_box((g2 >> 63).wrapping_sub(1));
         h0 = (h0 & !use_g) | (g0 & use_g);
         h1 = (h1 & !use_g) | (g1 & use_g);
         h2 = (h2 & !use_g) | (g2 & use_g);
