@@ -214,11 +214,12 @@ impl Blake3 {
 
     /// Key derivation: feed the key material with [`Self::update`].
     ///
-    /// `context` must be a constant of the application, never input.
+    /// `context` must be a constant of the application, never input. The paper asks for text;
+    /// any bytes are taken, for protocols that put something else there.
     #[must_use]
-    pub fn new_derive_key(context: &str) -> Self {
+    pub fn new_derive_key(context: impl AsRef<[u8]>) -> Self {
         let mut hasher = Self::with(IV, DERIVE_KEY_CONTEXT);
-        hasher.update(context.as_bytes());
+        hasher.update(context.as_ref());
         let mut key = [0; KEY_LEN];
         hasher.finish_into(&mut key);
         let out = Self::with(words(&key), DERIVE_KEY_MATERIAL);
@@ -317,7 +318,7 @@ pub fn hash(data: &[u8]) -> [u8; OUTPUT_LEN] {
 }
 
 /// Fills `out` with a key derived from `material` for `context`.
-pub fn derive_key(context: &str, material: &[u8], out: &mut [u8]) {
+pub fn derive_key(context: impl AsRef<[u8]>, material: &[u8], out: &mut [u8]) {
     let mut hasher = Blake3::new_derive_key(context);
     hasher.update(material);
     hasher.finish_into(out);
