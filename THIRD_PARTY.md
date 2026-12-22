@@ -22,6 +22,12 @@
 > DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT
 > OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
+## Poly1305 (`src/poly1305/portable.rs`)
+
+The five 26-bit limbs, the order of loads and the final reduction follow
+[poly1305-donna](https://github.com/floodyberry/poly1305-donna) by Andrew Moon, which its author
+placed in the public domain (or MIT, at the user's choice). `audit/poly1305.md` lists what is shared.
+
 ## ChaCha20 on AArch64 (`src/chacha20/asm/aarch64/block.s`)
 
 The code is written for rock. The plan of its 512-byte loop, six NEON blocks interleaved with two
