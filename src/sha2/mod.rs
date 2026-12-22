@@ -38,6 +38,8 @@ mod asm;
 #[cfg(test)]
 mod tests;
 
+/// SHA-224 digest length in bytes.
+pub const SHA224_OUTPUT_LEN: usize = 28;
 /// SHA-256 digest length in bytes.
 pub const SHA256_OUTPUT_LEN: usize = 32;
 /// SHA-384 digest length in bytes.
@@ -58,6 +60,17 @@ const SHA256_IV: [u32; 8] = [
     0x9b05_688c,
     0x1f83_d9ab,
     0x5be0_cd19,
+];
+
+const SHA224_IV: [u32; 8] = [
+    0xc105_9ed8,
+    0x367c_d507,
+    0x3070_dd17,
+    0xf70e_5939,
+    0xffc0_0b31,
+    0x6858_1511,
+    0x64f9_8fa7,
+    0xbefa_4fa4,
 ];
 
 const SHA384_IV: [u64; 8] = [
@@ -423,6 +436,20 @@ pub fn sha256(data: &[u8]) -> [u8; SHA256_OUTPUT_LEN] {
     let mut context = Sha256::new();
     context.update(data);
     context.finish()
+}
+
+/// One-shot SHA-224 of `data`: SHA-256 with another initial value, the last
+/// word of the output dropped (FIPS 180-4 section 5.3.2).
+#[must_use]
+pub fn sha224(data: &[u8]) -> [u8; SHA224_OUTPUT_LEN] {
+    let mut context = Sha256::new();
+    context.state = SHA224_IV;
+    context.update(data);
+    let mut full = context.finish();
+    let mut out = [0; SHA224_OUTPUT_LEN];
+    out.copy_from_slice(&full[..SHA224_OUTPUT_LEN]);
+    zeroize::bytes(&mut full);
+    out
 }
 
 /// One-shot SHA-384 of `data`.

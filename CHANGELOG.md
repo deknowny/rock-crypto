@@ -17,7 +17,9 @@ Not audited; not published. Licensed under MIT OR Apache-2.0.
 - X25519 (RFC 7748) and Ed25519 (RFC 8032) on shared curve25519 arithmetic.
 - ECDH on P-256/P-384, ECDSA verification (fixed and strict DER) and RFC 6979
   signing, on a const-generic Montgomery implementation with complete formulas.
-- SHA-1 and HMAC-SHA1 (legacy).
+- SHA-1 and HMAC-SHA1 (legacy); SHA-1 implements `hash::Hash`, so HKDF works over it.
+- MD5 (legacy), SHA-224, BLAKE3 (hash, keyed hash, key derivation),
+  XChaCha20-Poly1305 and HChaCha20.
 - AES-128/256: bitsliced constant-time portable backend and AArch64 AES
   instruction backend; IGE, seekable CTR and CBC modes.
 - Constant-time fixed-width bignum (2048/4096-bit) with Montgomery modexp; raw

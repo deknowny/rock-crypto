@@ -286,3 +286,28 @@ fn portable_compression_matches_ring_via_padding() {
         );
     }
 }
+
+#[test]
+fn sha224_fips_examples() {
+    // FIPS 180-2 change notice 1: one block, two blocks; plus the empty message.
+    for (message, digest) in [
+        (
+            "",
+            "d14a028c2a3a2bc9476102bb288234c415a2b01f828ea62ac5b3e42f",
+        ),
+        (
+            "abc",
+            "23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7",
+        ),
+        (
+            "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
+            "75388b16512776cc5dba5da1fd890150b0c6455cb4f58b1952522525",
+        ),
+    ] {
+        assert_eq!(
+            super::sha224(message.as_bytes()).to_vec(),
+            crate::test_util::hex(digest),
+            "{message}"
+        );
+    }
+}

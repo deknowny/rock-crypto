@@ -167,3 +167,17 @@ fn different_info_or_ikm_changes_output() {
         rock_expand::<Sha256>(b"t", b"ikm", &[b"a".as_slice()], 42).unwrap()
     );
 }
+
+#[test]
+fn rfc_5869_sha1() {
+    // RFC 5869, test case 4.
+    let hex = crate::test_util::hex;
+    let prk = super::extract::<crate::sha1::Sha1>(&hex("000102030405060708090a0b0c"), &[0x0b; 11]);
+    let mut okm = [0; 42];
+    prk.expand(&[&hex("f0f1f2f3f4f5f6f7f8f9")], &mut okm)
+        .unwrap();
+    assert_eq!(
+        okm.to_vec(),
+        hex("085a01ea1b10f36933068b56efa5ad81a4f14b822f5b091568a9cdd4f155fda2c22e422478d305f3f896")
+    );
+}

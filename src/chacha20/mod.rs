@@ -209,6 +209,13 @@ fn apply_keystream_portable(
     }
 }
 
+/// HChaCha20 (draft-irtf-cfrg-xchacha section 2.2): a new key from `key` and
+/// 16 bytes of a long nonce. The output is secret.
+#[must_use]
+pub fn hchacha20(key: &[u8; KEY_LEN], input: &[u8; 16]) -> [u8; KEY_LEN] {
+    portable::hchacha20(key, input)
+}
+
 #[inline]
 fn block(key: &[u8; KEY_LEN], counter: u32, nonce: &[u8; NONCE_LEN]) -> [u8; BLOCK_LEN] {
     #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]

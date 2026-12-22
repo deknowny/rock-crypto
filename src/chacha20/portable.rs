@@ -18,24 +18,43 @@ const CONSTANTS: [u32; 4] = [
 pub(super) fn block(key: &[u8; KEY_LEN], counter: u32, nonce: &[u8; NONCE_LEN]) -> [u8; BLOCK_LEN] {
     let state = initial_state(key, counter, nonce);
     let mut working = state;
-
-    for _ in 0..10 {
-        quarter_round(&mut working, 0, 4, 8, 12);
-        quarter_round(&mut working, 1, 5, 9, 13);
-        quarter_round(&mut working, 2, 6, 10, 14);
-        quarter_round(&mut working, 3, 7, 11, 15);
-
-        quarter_round(&mut working, 0, 5, 10, 15);
-        quarter_round(&mut working, 1, 6, 11, 12);
-        quarter_round(&mut working, 2, 7, 8, 13);
-        quarter_round(&mut working, 3, 4, 9, 14);
-    }
+    rounds(&mut working);
 
     for (word, original) in working.iter_mut().zip(state) {
         *word = word.wrapping_add(original);
     }
 
     serialize(working)
+}
+
+/// HChaCha20: the rounds without the feed-forward, and only the words an
+/// attacker could not undo them with: the first and the last row.
+pub(super) fn hchacha20(key: &[u8; KEY_LEN], input: &[u8; 16]) -> [u8; KEY_LEN] {
+    let mut nonce = [0; NONCE_LEN];
+    nonce.copy_from_slice(&input[4..]);
+    let mut state = initial_state(key, load32::<0>(input), &nonce);
+    rounds(&mut state);
+    let mut out = [0; KEY_LEN];
+    let words = state[..4].iter().chain(&state[12..]);
+    for (bytes, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(words) {
+        *bytes = word.to_le_bytes();
+    }
+    crate::zeroize::u32s(&mut state);
+    out
+}
+
+fn rounds(state: &mut [u32; 16]) {
+    for _ in 0..10 {
+        quarter_round(state, 0, 4, 8, 12);
+        quarter_round(state, 1, 5, 9, 13);
+        quarter_round(state, 2, 6, 10, 14);
+        quarter_round(state, 3, 7, 11, 15);
+
+        quarter_round(state, 0, 5, 10, 15);
+        quarter_round(state, 1, 6, 11, 12);
+        quarter_round(state, 2, 7, 8, 13);
+        quarter_round(state, 3, 4, 9, 14);
+    }
 }
 
 pub(super) fn initial_state(
