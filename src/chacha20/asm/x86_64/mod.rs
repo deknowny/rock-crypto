@@ -6,250 +6,51 @@
 //! public counter-range check, tail handling, and key ownership; the unsafe
 //! boundary is limited to fixed-width SIMD operations over complete blocks.
 
+pub(crate) mod wide;
+
+use crate::chacha20::{BLOCK_LEN, KEY_LEN, NONCE_LEN, portable};
 use core::arch::x86_64::{
     __m128i, _mm_add_epi32, _mm_loadu_si128, _mm_set_epi32, _mm_set1_epi32, _mm_slli_epi32,
     _mm_srli_epi32, _mm_storeu_si128, _mm_unpackhi_epi32, _mm_unpackhi_epi64, _mm_unpacklo_epi32,
     _mm_unpacklo_epi64, _mm_xor_si128,
 };
-#[cfg(target_arch = "x86_64")]
-use core::arch::x86_64::{
-    __m256i, _mm256_add_epi32, _mm256_set_epi32, _mm256_set1_epi32, _mm256_slli_epi32,
-    _mm256_srli_epi32, _mm256_storeu_si256, _mm256_xor_si256,
-};
-
-use crate::chacha20::{BLOCK_LEN, KEY_LEN, NONCE_LEN, portable};
 
 const CONSTANTS: [u32; 4] = [0x6170_7865, 0x3320_646e, 0x7962_2d32, 0x6b20_6574];
 const X4_BLOCKS: usize = 4;
 const X4_BYTES: usize = X4_BLOCKS * BLOCK_LEN;
-const X8_BLOCKS: usize = 8;
-const X8_BYTES: usize = X8_BLOCKS * BLOCK_LEN;
 
 pub(super) fn is_available(buffer: &[u8]) -> bool {
-    buffer.len() >= X8_BYTES && crate::cpu::avx2()
+    buffer.len() >= X4_BYTES
 }
 
 pub(super) fn apply_keystream(
     key: &[u8; KEY_LEN],
     nonce: &[u8; NONCE_LEN],
-    counter: u32,
-    buffer: &mut [u8],
+    mut counter: u32,
+    mut buffer: &mut [u8],
 ) {
-    if is_available(buffer) {
-        let groups8 = buffer.len() / X8_BYTES;
-        // SAFETY: runtime feature detection confirms AVX2. The buffer covers
-        // `groups8 * 512` bytes, and the public wrapper has already checked
-        // counter-space overflow for the whole stream.
-        unsafe {
-            xor8_groups_avx2(buffer.as_mut_ptr(), key, counter, nonce, groups8);
-        }
-
-        let processed_blocks = groups8 * X8_BLOCKS;
-        for (block_index, chunk) in buffer[processed_blocks * BLOCK_LEN..]
-            .chunks_mut(BLOCK_LEN)
-            .enumerate()
-        {
-            let counter = counter.wrapping_add((processed_blocks + block_index) as u32);
-            let mut keystream = portable::block(key, counter, nonce);
-            for (byte, &key_byte) in chunk.iter_mut().zip(keystream.iter()) {
-                *byte ^= key_byte;
-            }
-            crate::zeroize::bytes(&mut keystream);
-        }
-        return;
+    if buffer.len() >= wide::GROUP_LEN && crate::cpu::avx2() {
+        let (groups, rest) = buffer.as_chunks_mut::<{ wide::GROUP_LEN }>();
+        // SAFETY: AVX2 was checked above.
+        unsafe { wide::xor_groups(key, nonce, counter, groups) };
+        counter = counter.wrapping_add((groups.len() * (wide::GROUP_LEN / BLOCK_LEN)) as u32);
+        buffer = rest;
     }
 
-    if buffer.len() >= X4_BYTES {
-        let groups4 = buffer.len() / X4_BYTES;
-        // SAFETY: x86_64 guarantees SSE2. This shorter path exists only for
-        // 256..511 byte messages, where AVX2 cannot fill one eight-block group
-        // and the portable per-block loop has high fixed overhead.
-        unsafe {
-            xor4_groups_sse2(buffer.as_mut_ptr(), key, counter, nonce, groups4);
-        }
-
-        let processed_blocks = groups4 * X4_BLOCKS;
-        for (block_index, chunk) in buffer[processed_blocks * BLOCK_LEN..]
-            .chunks_mut(BLOCK_LEN)
-            .enumerate()
-        {
-            let counter = counter.wrapping_add((processed_blocks + block_index) as u32);
-            let mut keystream = portable::block(key, counter, nonce);
-            for (byte, &key_byte) in chunk.iter_mut().zip(keystream.iter()) {
-                *byte ^= key_byte;
-            }
-            crate::zeroize::bytes(&mut keystream);
-        }
-        return;
+    let groups4 = buffer.len() / X4_BYTES;
+    if groups4 != 0 {
+        // SAFETY: x86_64 guarantees SSE2, and the buffer covers the groups.
+        unsafe { xor4_groups_sse2(buffer.as_mut_ptr(), key, counter, nonce, groups4) };
+        counter = counter.wrapping_add((groups4 * X4_BLOCKS) as u32);
+        buffer = &mut buffer[groups4 * X4_BYTES..];
     }
 
     for (block_index, chunk) in buffer.chunks_mut(BLOCK_LEN).enumerate() {
-        let counter = counter.wrapping_add(block_index as u32);
-        let mut keystream = portable::block(key, counter, nonce);
+        let mut keystream = portable::block(key, counter.wrapping_add(block_index as u32), nonce);
         for (byte, &key_byte) in chunk.iter_mut().zip(keystream.iter()) {
             *byte ^= key_byte;
         }
         crate::zeroize::bytes(&mut keystream);
-    }
-}
-
-#[target_feature(enable = "avx2")]
-unsafe fn xor8_groups_avx2(
-    buffer: *mut u8,
-    key: &[u8; KEY_LEN],
-    counter: u32,
-    nonce: &[u8; NONCE_LEN],
-    groups: usize,
-) {
-    let key_words = key_words(key);
-    let nonce_words = nonce_words(nonce);
-
-    for group in 0..groups {
-        let group_counter = counter.wrapping_add((group * X8_BLOCKS) as u32);
-        let blocks = unsafe { blocks8_avx2(key_words, group_counter, nonce_words) };
-        let group_ptr = unsafe { buffer.add(group * X8_BYTES) };
-        xor_blocks8(group_ptr, &blocks);
-    }
-}
-
-#[target_feature(enable = "avx2")]
-unsafe fn blocks8_avx2(
-    key: [u32; 8],
-    counter: u32,
-    nonce: [u32; 3],
-) -> [[u8; BLOCK_LEN]; X8_BLOCKS] {
-    let mut x = [
-        splat8(CONSTANTS[0]),
-        splat8(CONSTANTS[1]),
-        splat8(CONSTANTS[2]),
-        splat8(CONSTANTS[3]),
-        splat8(key[0]),
-        splat8(key[1]),
-        splat8(key[2]),
-        splat8(key[3]),
-        splat8(key[4]),
-        splat8(key[5]),
-        splat8(key[6]),
-        splat8(key[7]),
-        counters8(counter),
-        splat8(nonce[0]),
-        splat8(nonce[1]),
-        splat8(nonce[2]),
-    ];
-    let original = x;
-
-    for _ in 0..10 {
-        quarter_round8(&mut x, 0, 4, 8, 12);
-        quarter_round8(&mut x, 1, 5, 9, 13);
-        quarter_round8(&mut x, 2, 6, 10, 14);
-        quarter_round8(&mut x, 3, 7, 11, 15);
-
-        quarter_round8(&mut x, 0, 5, 10, 15);
-        quarter_round8(&mut x, 1, 6, 11, 12);
-        quarter_round8(&mut x, 2, 7, 8, 13);
-        quarter_round8(&mut x, 3, 4, 9, 14);
-    }
-
-    for (word, addend) in x.iter_mut().zip(original) {
-        *word = _mm256_add_epi32(*word, addend);
-    }
-
-    store_lanes8(x)
-}
-
-#[target_feature(enable = "avx2")]
-fn quarter_round8(state: &mut [__m256i; 16], a: usize, b: usize, c: usize, d: usize) {
-    state[a] = _mm256_add_epi32(state[a], state[b]);
-    state[d] = rotl8_16(_mm256_xor_si256(state[d], state[a]));
-
-    state[c] = _mm256_add_epi32(state[c], state[d]);
-    state[b] = rotl8_12(_mm256_xor_si256(state[b], state[c]));
-
-    state[a] = _mm256_add_epi32(state[a], state[b]);
-    state[d] = rotl8_8(_mm256_xor_si256(state[d], state[a]));
-
-    state[c] = _mm256_add_epi32(state[c], state[d]);
-    state[b] = rotl8_7(_mm256_xor_si256(state[b], state[c]));
-}
-
-#[target_feature(enable = "avx2")]
-fn rotl8_16(value: __m256i) -> __m256i {
-    _mm256_xor_si256(
-        _mm256_slli_epi32::<16>(value),
-        _mm256_srli_epi32::<16>(value),
-    )
-}
-
-#[target_feature(enable = "avx2")]
-fn rotl8_12(value: __m256i) -> __m256i {
-    _mm256_xor_si256(
-        _mm256_slli_epi32::<12>(value),
-        _mm256_srli_epi32::<20>(value),
-    )
-}
-
-#[target_feature(enable = "avx2")]
-fn rotl8_8(value: __m256i) -> __m256i {
-    _mm256_xor_si256(
-        _mm256_slli_epi32::<8>(value),
-        _mm256_srli_epi32::<24>(value),
-    )
-}
-
-#[target_feature(enable = "avx2")]
-fn rotl8_7(value: __m256i) -> __m256i {
-    _mm256_xor_si256(
-        _mm256_slli_epi32::<7>(value),
-        _mm256_srli_epi32::<25>(value),
-    )
-}
-
-#[target_feature(enable = "avx2")]
-fn splat8(word: u32) -> __m256i {
-    _mm256_set1_epi32(word as i32)
-}
-
-#[target_feature(enable = "avx2")]
-fn counters8(counter: u32) -> __m256i {
-    _mm256_set_epi32(
-        counter.wrapping_add(7) as i32,
-        counter.wrapping_add(6) as i32,
-        counter.wrapping_add(5) as i32,
-        counter.wrapping_add(4) as i32,
-        counter.wrapping_add(3) as i32,
-        counter.wrapping_add(2) as i32,
-        counter.wrapping_add(1) as i32,
-        counter as i32,
-    )
-}
-
-#[target_feature(enable = "avx2")]
-fn store_lanes8(words: [__m256i; 16]) -> [[u8; BLOCK_LEN]; X8_BLOCKS] {
-    let mut lanes = [[0u32; X8_BLOCKS]; 16];
-    for (index, word) in words.into_iter().enumerate() {
-        unsafe {
-            _mm256_storeu_si256(lanes[index].as_mut_ptr().cast::<__m256i>(), word);
-        }
-    }
-
-    let mut out = [[0u8; BLOCK_LEN]; X8_BLOCKS];
-    for block in 0..X8_BLOCKS {
-        for word in 0..16 {
-            out[block][word * 4..word * 4 + 4].copy_from_slice(&lanes[word][block].to_le_bytes());
-        }
-    }
-    out
-}
-
-fn xor_blocks8(buffer: *mut u8, blocks: &[[u8; BLOCK_LEN]; X8_BLOCKS]) {
-    for (block_index, block) in blocks.iter().enumerate() {
-        let block_ptr = unsafe { buffer.add(block_index * BLOCK_LEN) };
-        for (offset, &key_byte) in block.iter().enumerate() {
-            unsafe {
-                let byte = block_ptr.add(offset);
-                *byte ^= key_byte;
-            }
-        }
     }
 }
 

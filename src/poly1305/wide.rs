@@ -100,6 +100,65 @@ fn block_limbs(block: &[u8; 16], hibit: u64) -> (u64, u64, u64) {
 
 const HIBIT: u64 = 1 << 40;
 
+/// `(h + m1) r^2 + m2 r`.
+#[inline(always)]
+fn two_blocks(
+    (h0, h1, h2): (u64, u64, u64),
+    first: &[u8; 16],
+    second: &[u8; 16],
+    hibit: u64,
+    r: &Multiplier,
+    r2: &Multiplier,
+) -> (u64, u64, u64) {
+    let (m0, m1, m2) = block_limbs(first, hibit);
+    let (n0, n1, n2) = block_limbs(second, hibit);
+    let a = product(h0 + m0, h1 + m1, h2 + m2, r2);
+    let b = product(n0, n1, n2, r);
+    carry([a[0] + b[0], a[1] + b[1], a[2] + b[2]])
+}
+
+/// Block pairs absorbed one at a time between the steps of another kernel. The
+/// accumulator stays out of the context, in registers, until [`Self::store`].
+#[cfg(all(
+    feature = "asm",
+    not(feature = "portable"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+pub(crate) struct Pairs<'a> {
+    context: &'a mut Context,
+    h: (u64, u64, u64),
+}
+
+#[cfg(all(
+    feature = "asm",
+    not(feature = "portable"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+impl<'a> Pairs<'a> {
+    /// # Panics
+    ///
+    /// Panics if the context has buffered a partial block.
+    pub(super) fn new(context: &'a mut Context) -> Self {
+        assert_eq!(context.buffer_len, 0);
+        let h = (context.h0, context.h1, context.h2);
+        Self { context, h }
+    }
+
+    #[inline(always)]
+    pub(crate) fn absorb(&mut self, pair: &[u8; 32]) {
+        let [first, second] = pair.as_chunks::<16>().0 else {
+            unreachable!("32 bytes are two blocks")
+        };
+        let Context { r, r2, .. } = &*self.context;
+        self.h = two_blocks(self.h, first, second, HIBIT, r, r2);
+    }
+
+    pub(crate) fn store(self) {
+        let Context { h0, h1, h2, .. } = self.context;
+        (*h0, *h1, *h2) = self.h;
+    }
+}
+
 /// Poly1305 state for 64-bit targets.
 pub(super) struct Context {
     r: Multiplier,
@@ -188,11 +247,7 @@ impl Context {
         let (mut h0, mut h1, mut h2) = (self.h0, self.h1, self.h2);
         let (pairs, single) = blocks.as_chunks::<2>();
         for [first, second] in pairs {
-            let (m0, m1, m2) = block_limbs(first, hibit);
-            let (n0, n1, n2) = block_limbs(second, hibit);
-            let a = product(h0 + m0, h1 + m1, h2 + m2, &self.r2);
-            let b = product(n0, n1, n2, &self.r);
-            (h0, h1, h2) = carry([a[0] + b[0], a[1] + b[1], a[2] + b[2]]);
+            (h0, h1, h2) = two_blocks((h0, h1, h2), first, second, hibit, &self.r, &self.r2);
         }
         for block in single {
             let (m0, m1, m2) = block_limbs(block, hibit);

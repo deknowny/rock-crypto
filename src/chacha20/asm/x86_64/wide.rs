@@ -1,0 +1,279 @@
+//! ChaCha20 on eight blocks with AVX2, alone and interleaved with Poly1305.
+//!
+//! Every ChaCha20 state word has its own register, one lane per block. Written
+//! from RFC 8439 and the instruction descriptions. No branches or addresses
+//! depend on secrets. `chacha20::portable` with `poly1305` is the reference
+//! the tests compare against.
+
+use core::arch::x86_64::{
+    __m256i, _mm256_add_epi32, _mm256_loadu_si256, _mm256_or_si256, _mm256_permute2x128_si256,
+    _mm256_set1_epi32, _mm256_setr_epi8, _mm256_setr_epi32, _mm256_shuffle_epi8, _mm256_slli_epi32,
+    _mm256_srli_epi32, _mm256_storeu_si256, _mm256_unpackhi_epi32, _mm256_unpackhi_epi64,
+    _mm256_unpacklo_epi32, _mm256_unpacklo_epi64, _mm256_xor_si256,
+};
+
+use crate::chacha20::{KEY_LEN, NONCE_LEN};
+#[cfg(target_pointer_width = "64")]
+use crate::poly1305;
+
+/// Eight blocks.
+pub(super) const GROUP_LEN: usize = 512;
+#[cfg(target_pointer_width = "64")]
+const PAIRS_PER_ROUND: usize = 2;
+
+/// XORs the keystream into whole groups.
+#[target_feature(enable = "avx2")]
+pub(super) fn xor_groups(
+    key: &[u8; KEY_LEN],
+    nonce: &[u8; NONCE_LEN],
+    counter: u32,
+    groups: &mut [[u8; GROUP_LEN]],
+) {
+    let mut initial = initial_state(key, nonce, counter);
+    for group in groups {
+        let mut x = initial;
+        for _ in 0..10 {
+            double_round(&mut x);
+        }
+        xor_group(group, &x, &initial);
+        initial[12] = next_counters(initial[12]);
+    }
+}
+
+/// XORs whole groups and absorbs their ciphertext into `poly`, a few Poly1305
+/// blocks after each double round. The vector and the integer units work at
+/// the same time, so Poly1305 costs little on top of ChaCha20.
+///
+/// Opening hashes the group it is about to decrypt, sealing the one before.
+/// Returns the number of bytes processed; the caller handles the rest.
+#[cfg(target_pointer_width = "64")]
+pub(crate) fn xor_and_authenticate<const OPEN: bool>(
+    key: &[u8; KEY_LEN],
+    nonce: &[u8; NONCE_LEN],
+    counter: u32,
+    buffer: &mut [u8],
+    poly: &mut poly1305::Context,
+) -> usize {
+    let groups = buffer.as_chunks_mut::<GROUP_LEN>().0;
+    if groups.len() < 2 || !crate::cpu::avx2() {
+        return 0;
+    }
+    // SAFETY: the CPU feature was checked above.
+    unsafe { fused::<OPEN>(key, nonce, counter, groups, poly) };
+    groups.len() * GROUP_LEN
+}
+
+#[cfg(target_pointer_width = "64")]
+#[target_feature(enable = "avx2")]
+fn fused<const OPEN: bool>(
+    key: &[u8; KEY_LEN],
+    nonce: &[u8; NONCE_LEN],
+    counter: u32,
+    groups: &mut [[u8; GROUP_LEN]],
+    poly: &mut poly1305::Context,
+) {
+    let mut poly = poly.pairs();
+    let mut initial = initial_state(key, nonce, counter);
+    for index in 0..groups.len() {
+        let (before, rest) = groups.split_at_mut(index);
+        let group = &mut rest[0];
+        let source = if OPEN { Some(&*group) } else { before.last() };
+        let pairs = source.map_or(&[][..], |bytes| bytes.as_chunks::<32>().0);
+        let mut x = initial;
+        for round in 0..10 {
+            double_round(&mut x);
+            for pair in pairs
+                .iter()
+                .skip(round * PAIRS_PER_ROUND)
+                .take(PAIRS_PER_ROUND)
+            {
+                poly.absorb(pair);
+            }
+        }
+        xor_group(group, &x, &initial);
+        initial[12] = next_counters(initial[12]);
+    }
+    if !OPEN && let Some(last) = groups.last() {
+        for pair in last.as_chunks::<32>().0 {
+            poly.absorb(pair);
+        }
+    }
+    poly.store();
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn initial_state(key: &[u8; KEY_LEN], nonce: &[u8; NONCE_LEN], counter: u32) -> [__m256i; 16] {
+    let mut state = [splat(0); 16];
+    for (lane, word) in state
+        .iter_mut()
+        .zip([0x6170_7865, 0x3320_646e, 0x7962_2d32, 0x6b20_6574])
+    {
+        *lane = splat(word);
+    }
+    for (lane, bytes) in state[4..12].iter_mut().zip(key.as_chunks::<4>().0) {
+        *lane = splat(u32::from_le_bytes(*bytes));
+    }
+    state[12] = first_counters(counter);
+    for (lane, bytes) in state[13..].iter_mut().zip(nonce.as_chunks::<4>().0) {
+        *lane = splat(u32::from_le_bytes(*bytes));
+    }
+    state
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn double_round(x: &mut [__m256i; 16]) {
+    quarter_rounds(
+        x,
+        [0, 1, 2, 3],
+        [4, 5, 6, 7],
+        [8, 9, 10, 11],
+        [12, 13, 14, 15],
+    );
+    quarter_rounds(
+        x,
+        [0, 1, 2, 3],
+        [5, 6, 7, 4],
+        [10, 11, 8, 9],
+        [15, 12, 13, 14],
+    );
+}
+
+/// Four quarter rounds side by side.
+#[inline]
+#[target_feature(enable = "avx2")]
+fn quarter_rounds(
+    x: &mut [__m256i; 16],
+    a: [usize; 4],
+    b: [usize; 4],
+    c: [usize; 4],
+    d: [usize; 4],
+) {
+    for i in 0..4 {
+        x[a[i]] = add(x[a[i]], x[b[i]]);
+        x[d[i]] = rotl16(xor(x[d[i]], x[a[i]]));
+    }
+    for i in 0..4 {
+        x[c[i]] = add(x[c[i]], x[d[i]]);
+        x[b[i]] = rotl::<12, 20>(xor(x[b[i]], x[c[i]]));
+    }
+    for i in 0..4 {
+        x[a[i]] = add(x[a[i]], x[b[i]]);
+        x[d[i]] = rotl8(xor(x[d[i]], x[a[i]]));
+    }
+    for i in 0..4 {
+        x[c[i]] = add(x[c[i]], x[d[i]]);
+        x[b[i]] = rotl::<7, 25>(xor(x[b[i]], x[c[i]]));
+    }
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn splat(word: u32) -> __m256i {
+    _mm256_set1_epi32(word as i32)
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn add(a: __m256i, b: __m256i) -> __m256i {
+    _mm256_add_epi32(a, b)
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn xor(a: __m256i, b: __m256i) -> __m256i {
+    _mm256_xor_si256(a, b)
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn rotl16(a: __m256i) -> __m256i {
+    let indices = _mm256_setr_epi8(
+        2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13, 2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9,
+        14, 15, 12, 13,
+    );
+    _mm256_shuffle_epi8(a, indices)
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn rotl8(a: __m256i) -> __m256i {
+    let indices = _mm256_setr_epi8(
+        3, 0, 1, 2, 7, 4, 5, 6, 11, 8, 9, 10, 15, 12, 13, 14, 3, 0, 1, 2, 7, 4, 5, 6, 11, 8, 9, 10,
+        15, 12, 13, 14,
+    );
+    _mm256_shuffle_epi8(a, indices)
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn rotl<const LEFT: i32, const RIGHT: i32>(a: __m256i) -> __m256i {
+    _mm256_or_si256(_mm256_slli_epi32::<LEFT>(a), _mm256_srli_epi32::<RIGHT>(a))
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn first_counters(counter: u32) -> __m256i {
+    add(splat(counter), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7))
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn next_counters(counters: __m256i) -> __m256i {
+    add(counters, splat(8))
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn xor_group(group: &mut [u8; GROUP_LEN], x: &[__m256i; 16], initial: &[__m256i; 16]) {
+    for half in 0..2 {
+        let w: [__m256i; 8] = core::array::from_fn(|i| add(x[8 * half + i], initial[8 * half + i]));
+        // Transpose 8 words of 8 blocks: 32-bit, 64-bit, then 128-bit pieces.
+        let ab = [
+            _mm256_unpacklo_epi32(w[0], w[1]),
+            _mm256_unpackhi_epi32(w[0], w[1]),
+        ];
+        let cd = [
+            _mm256_unpacklo_epi32(w[2], w[3]),
+            _mm256_unpackhi_epi32(w[2], w[3]),
+        ];
+        let ef = [
+            _mm256_unpacklo_epi32(w[4], w[5]),
+            _mm256_unpackhi_epi32(w[4], w[5]),
+        ];
+        let gh = [
+            _mm256_unpacklo_epi32(w[6], w[7]),
+            _mm256_unpackhi_epi32(w[6], w[7]),
+        ];
+        // `low[i]` holds words 0..4 of blocks i and i + 4, `high[i]` words 4..8.
+        let low = [
+            _mm256_unpacklo_epi64(ab[0], cd[0]),
+            _mm256_unpackhi_epi64(ab[0], cd[0]),
+            _mm256_unpacklo_epi64(ab[1], cd[1]),
+            _mm256_unpackhi_epi64(ab[1], cd[1]),
+        ];
+        let high = [
+            _mm256_unpacklo_epi64(ef[0], gh[0]),
+            _mm256_unpackhi_epi64(ef[0], gh[0]),
+            _mm256_unpacklo_epi64(ef[1], gh[1]),
+            _mm256_unpackhi_epi64(ef[1], gh[1]),
+        ];
+        let halves = group.as_chunks_mut::<32>().0;
+        for i in 0..4 {
+            let first = _mm256_permute2x128_si256::<0x20>(low[i], high[i]);
+            let second = _mm256_permute2x128_si256::<0x31>(low[i], high[i]);
+            xor_into(&mut halves[2 * i + half], first);
+            xor_into(&mut halves[2 * (i + 4) + half], second);
+        }
+    }
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn xor_into(bytes: &mut [u8; 32], keystream: __m256i) {
+    let pointer = bytes.as_mut_ptr().cast::<__m256i>();
+    // SAFETY: `bytes` is 32 readable and writable bytes; the unaligned forms
+    // have no alignment requirement.
+    unsafe { _mm256_storeu_si256(pointer, xor(_mm256_loadu_si256(pointer), keystream)) };
+}
