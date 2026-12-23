@@ -224,8 +224,19 @@ fn main() {
         );
         out.clear();
     });
-    check("chacha20poly1305 seal", &secret(32), |s, out| {
-        out.resize(1000, 7);
+    // Long enough for the vector kernels, with a tail for the code after them.
+    check("chacha20poly1305", &secret(32), |s, out| {
+        out.resize(3001, 7);
+        let key = chapoly::Key::copy_from_slice(s);
+        let key = key.as_ref().unwrap();
+        let nonce = chapoly::Nonce::new([1; 12]);
+        let tag = key.seal_in_place_detached(nonce, b"aad", out).unwrap();
+        key.open_in_place_detached(nonce, b"aad", out, &tag)
+            .unwrap();
+        out.clear();
+    });
+    check("chacha20poly1305 short", &secret(32), |s, out| {
+        out.resize(100, 7);
         let key = chapoly::Key::copy_from_slice(s);
         let nonce = chapoly::Nonce::new([1; 12]);
         black_box(

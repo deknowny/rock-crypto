@@ -6,6 +6,11 @@ mod aarch64;
 #[cfg(target_arch = "x86_64")]
 mod x86_64;
 
+#[cfg(all(target_arch = "aarch64", target_pointer_width = "64"))]
+pub(super) use aarch64::fused::xor_and_authenticate;
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+pub(super) use x86_64::wide::xor_and_authenticate;
+
 #[cfg(target_arch = "aarch64")]
 #[inline]
 pub(super) fn block(

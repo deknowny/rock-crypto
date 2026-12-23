@@ -332,3 +332,20 @@ practical context.
 Future AEAD work should add ChaCha20-Poly1305 round trips against `ring`,
 OpenSSL, AWS-LC, or BoringSSL, plus tamper/failure tests once authentication is
 wired in.
+
+## Kernels interleaved with Poly1305
+
+`src/chacha20/asm/aarch64/fused.rs` (four blocks, NEON) and
+`src/chacha20/asm/x86_64/wide.rs` (eight blocks, AVX2) absorb Poly1305 block
+pairs between the double rounds. ChaCha20 uses the vector units and Poly1305
+the integer multiplier, so an out-of-order core runs them together. Sealing
+hashes the previous group, opening the current one before it is decrypted.
+They run from two groups on; the rest of a message takes the two passes.
+
+- State indices are constants. With indices taken from arrays LLVM kept the
+  state in memory, and the kernel was slower than two passes.
+- On AArch64 the shift and insert is written with `asm!`, because LLVM turns
+  the intrinsic into a shift and accumulate.
+- No branch or address depends on the key, the keystream or the data.
+- `interleaved_kernels_match_ring_around_group_boundaries` compares sealing,
+  opening and rejection with ring at every group boundary.

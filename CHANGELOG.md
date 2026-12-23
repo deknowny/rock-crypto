@@ -29,6 +29,9 @@ Not audited; not published. Licensed under MIT OR Apache-2.0.
 - dudect-style harnesses and benchmarks for every primitive (`examples/`).
 - x86_64 kernels: AES-NI, PCLMULQDQ GHASH, SHA-256 and SHA-1 on the SHA extensions. AArch64 kernels:
   PMULL GHASH, SHA-1.
+- ChaCha20-Poly1305 in one pass on AArch64 (NEON) and x86_64 (AVX2); a faster
+  AVX2 ChaCha20. Opening a long message now decrypts while it authenticates and
+  still zeroes the buffer when the tag does not match.
 - `aes::modes::ige_decrypt_sha256`: AES-IGE decryption and SHA-256 of the plaintext in one pass.
 - Faster Poly1305 on 64-bit targets, ML-KEM transform, Keccak and ECDSA verification; SHA-256 on
   AArch64 level with ring.

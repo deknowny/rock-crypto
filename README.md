@@ -125,8 +125,8 @@ CSVs are in the `bench.yml` run logs.
 | --- | --- | ---: | ---: | ---: |
 | SHA-256, 16 KiB | ring | 7.37× → 1.00× | 1.30× → 1.02× | 1.14× |
 | SHA-512, 16 KiB | ring | 1.49× → 1.37× | 1.02× → 1.03× | 0.99× |
-| ChaCha20-Poly1305 seal, 64 B | ring | 1.78× → 1.68× | 1.74× → 1.83× | 1.78× |
-| ChaCha20-Poly1305 seal, 16 KiB | ring | 1.45× → 1.17× | 1.30× → 1.23× | 1.44× |
+| ChaCha20-Poly1305 seal, 64 B | ring | 1.29× | 1.82× | — |
+| ChaCha20-Poly1305 seal, 16 KiB | ring | 1.57× → 1.36× | 1.39× → 1.09× | — |
 | AES-256-CTR, 16 KiB | OpenSSL | 44.06× → 0.84× | 0.73× → 0.66× | 0.72× |
 | AES-256-IGE decrypt, 16 KiB | OpenSSL | 3.19× → 0.06× | 0.16× → 0.13× | 0.18× |
 | AES-256-IGE encrypt, 16 KiB | OpenSSL | 4.02× → 0.10× | 0.15× → 0.13× | 0.20× |
@@ -157,7 +157,10 @@ Takeaways:
 - The IGE gap says more about OpenSSL than about rock: OpenSSL's IGE does not use the AES
   instructions. The `aes` crate, which does, is 1.2–1.4× slower than rock on the same runners.
 - P-256 with a secret scalar is 2–10× slower than ring: there is no precomputed generator table.
-- ChaCha20-Poly1305 is 1.2–1.8× slower than ring: there is no fused kernel.
+- ChaCha20-Poly1305 computes both parts in one pass on messages of 512 bytes (AArch64) or 1 KiB
+  (x86_64, AVX2) and more. The earlier figures for it here were wrong: the benchmark also timed a
+  copy and a checksum of the whole buffer. The table has the corrected ones; Apple Silicon was not
+  measured again.
 
 ### Constant time
 
@@ -224,8 +227,9 @@ default `asm`, kernels using the ARMv8 SHA-256 and SHA-512 instructions.
 Dispatch uses runtime detection with `std` and target features without it.
 `hmac` and `hkdf` are generic over the
 sealed `hash::Hash` trait. `aead::chacha20poly1305` composes the existing
-ChaCha20 and Poly1305 primitives (RFC 8439), verifies tags in constant time
-before decrypting, and zeroes the buffer on authentication failure.
+ChaCha20 and Poly1305 primitives (RFC 8439), verifies tags in constant time and
+zeroes the buffer on authentication failure. On AArch64 and x86_64 with AVX2 long
+messages go through one kernel that computes both.
 
 See `audit/sha2.md`, `audit/hmac.md`, and `audit/aead.md`. Third-party test
 vectors and their licences are listed in `tests/data/README.md`.

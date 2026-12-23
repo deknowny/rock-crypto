@@ -255,6 +255,17 @@ impl Context {
         self.0.update(input);
     }
 
+    /// Whole block pairs for a kernel that interleaves Poly1305 with a cipher.
+    #[cfg(all(
+        feature = "asm",
+        not(feature = "portable"),
+        target_pointer_width = "64",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    pub(crate) fn pairs(&mut self) -> wide::Pairs<'_> {
+        wide::Pairs::new(&mut self.0)
+    }
+
     /// Finishes authentication and returns the Poly1305 tag.
     ///
     /// This consumes the context so the same one-time key state cannot be

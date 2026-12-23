@@ -48,8 +48,8 @@ impl Key {
 
     /// Copies a ChaCha20 key from a byte slice.
     pub fn copy_from_slice(bytes: &[u8]) -> Result<Self, InvalidKeyLength> {
-        let key: [u8; KEY_LEN] = bytes.try_into().map_err(|_| InvalidKeyLength)?;
-        Ok(Self::new(key))
+        let key: &[u8; KEY_LEN] = bytes.try_into().map_err(|_| InvalidKeyLength)?;
+        Ok(Self(*key))
     }
 }
 
@@ -191,6 +191,38 @@ fn apply_keystream_inner(
 
     apply_keystream_portable(key, nonce, counter, buffer);
     Ok(())
+}
+
+/// [`apply_keystream`] over the longest prefix the interleaved kernels take,
+/// together with Poly1305 over its ciphertext. Returns the length of that
+/// prefix, 0 when there is no such kernel. The caller has checked that the
+/// counter does not overflow and that `poly` has no partial block.
+pub(crate) fn xor_and_authenticate<const OPEN: bool>(
+    key: &[u8; KEY_LEN],
+    nonce: &Nonce,
+    counter: u32,
+    buffer: &mut [u8],
+    poly: &mut crate::poly1305::Context,
+) -> usize {
+    #[cfg(all(
+        feature = "asm",
+        not(feature = "portable"),
+        target_pointer_width = "64",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    {
+        asm::xor_and_authenticate::<OPEN>(key, &nonce.0, counter, buffer, poly)
+    }
+    #[cfg(not(all(
+        feature = "asm",
+        not(feature = "portable"),
+        target_pointer_width = "64",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    )))]
+    {
+        let _ = (key, nonce, counter, buffer, poly);
+        0
+    }
 }
 
 fn apply_keystream_portable(
