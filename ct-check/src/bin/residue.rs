@@ -70,16 +70,20 @@ fn copy_registers(out: &mut [u8; REGISTERS]) {
     }
 }
 
-/// How many 8-byte pieces of `secret`, in either byte order, are present in `memory`.
+/// Whether 8 bytes of memory are the piece in either byte order, or one of its 32-bit words
+/// twice, which is how vector code spreads a key over the lanes.
+fn holds(window: &[u8], piece: &[u8]) -> bool {
+    let (low, high) = window.split_at(4);
+    window == piece
+        || window.iter().eq(piece.iter().rev())
+        || low == high && (low == &piece[..4] || low == &piece[4..])
+}
+
+/// How many 8-byte pieces of `secret` are present in `memory`.
 fn pieces(memory: &[u8], secret: &[u8]) -> usize {
     secret
         .chunks_exact(8)
-        .filter(|piece| {
-            let reversed: Vec<u8> = piece.iter().rev().copied().collect();
-            memory
-                .windows(8)
-                .any(|window| window == *piece || window == reversed)
-        })
+        .filter(|piece| memory.windows(8).any(|window| holds(window, piece)))
         .count()
 }
 
@@ -90,9 +94,8 @@ fn offsets(what: &str, stack: &[u8], secret: &[u8]) {
         return;
     }
     for (index, piece) in secret.chunks_exact(8).enumerate().take(8) {
-        let reversed: Vec<u8> = piece.iter().rev().copied().collect();
         let found: Vec<usize> = (0..stack.len() - 7)
-            .filter(|&at| stack[at..at + 8] == *piece || stack[at..at + 8] == reversed)
+            .filter(|&at| holds(&stack[at..at + 8], piece))
             .map(|at| DEPTH - at)
             .collect();
         println!("    {what} piece {index}: {found:?}");

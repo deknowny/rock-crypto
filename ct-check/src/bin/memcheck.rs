@@ -112,24 +112,24 @@ fn main() -> ExitCode {
     check("constant_time_eq", 0, |s: &[u8; 32]| {
         rock::constant_time_eq(s, black_box(&[0x42; 32]))
     });
-    check("p256 agree", 2, |s| {
+    check("p256 agree", 1, |s| {
         let peer = ecdh::p256::PrivateKey::from_bytes(&[0x77; 32]).unwrap();
         let shared = ecdh::p256::PrivateKey::from_bytes(s)
             .unwrap()
             .agree(&peer.public_key());
         *shared.as_bytes()
     });
-    check("p256 public", 2, |s| {
+    check("p256 public", 1, |s| {
         ecdh::p256::PrivateKey::from_bytes(s).unwrap().public_key()
     });
-    check("p384 agree", 2, |s| {
+    check("p384 agree", 1, |s| {
         let peer = ecdh::p384::PrivateKey::from_bytes(&[0x77; 48]).unwrap();
         let shared = ecdh::p384::PrivateKey::from_bytes(s)
             .unwrap()
             .agree(&peer.public_key());
         *shared.as_bytes()
     });
-    check("p384 public", 2, |s| {
+    check("p384 public", 1, |s| {
         ecdh::p384::PrivateKey::from_bytes(s).unwrap().public_key()
     });
     check("p256 sign", 4, |s: &[u8; 32]| {

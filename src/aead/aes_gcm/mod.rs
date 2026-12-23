@@ -135,7 +135,7 @@ macro_rules! gcm_type {
             /// Expands `key`.
             #[must_use]
             pub fn new(key: &[u8; $key_len]) -> Self {
-                let _clear = zeroize::ClearStack::<4096>;
+                let _clear = zeroize::ClearStack::<6144>;
                 Self::expand(key)
             }
 
@@ -170,7 +170,7 @@ macro_rules! gcm_type {
 
             /// Expands a key given as a slice of exactly the key length.
             pub fn from_slice(key: &[u8]) -> Result<Self, aes::InvalidKeyLength> {
-                let _clear = zeroize::ClearStack::<4096>;
+                let _clear = zeroize::ClearStack::<6144>;
                 Self::expand_slice(key)
             }
 

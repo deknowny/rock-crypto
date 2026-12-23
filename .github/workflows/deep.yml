@@ -8,6 +8,10 @@ on:
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
   workflow_dispatch:
+    inputs:
+      groups:
+        description: "Only a 20-minute comparison of these groups with random inputs, for example: p384 modexp"
+        default: ""
   schedule:
     - cron: "17 3 * * 1"
 
@@ -25,7 +29,7 @@ env:
 
 jobs:
   constant-time:
-    if: github.event.pull_request.draft != true
+    if: github.event.pull_request.draft != true && !inputs.groups
     name: constant time on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -94,11 +98,12 @@ jobs:
       - name: random inputs against OpenSSL and RustCrypto
         env:
           # A new seed every time; the weekly run is longer.
-          SECONDS_EACH: ${{ github.event_name == 'schedule' && 1200 || 60 }}
+          SECONDS_EACH: ${{ (github.event_name == 'schedule' || inputs.groups) && 1200 || 60 }}
           SEED: ${{ github.run_id }}
+          GROUPS_CHOSEN: ${{ inputs.groups || 'hashes aead blocks curve25519 p256 p384 mlkem modexp' }}
         run: |
           failed=
-          for group in hashes aead blocks curve25519 p256 p384 mlkem modexp; do
+          for group in $GROUPS_CHOSEN; do
             conformance/target/release/random "$group" "$SECONDS_EACH" "$SEED" ||
               failed="$failed $group"
           done
@@ -110,7 +115,7 @@ jobs:
           --bin wycheproof -- wycheproof/testvectors_v1
 
   memory:
-    if: github.event.pull_request.draft != true
+    if: github.event.pull_request.draft != true && !inputs.groups
     name: memory on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -139,7 +144,7 @@ jobs:
 
   miri:
     # Miri runs intrinsics but not assembly, so it covers x86_64, with and without AVX2.
-    if: github.event.pull_request.draft != true
+    if: github.event.pull_request.draft != true && !inputs.groups
     name: Miri
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -157,7 +162,7 @@ jobs:
           RUSTFLAGS: -C target-feature=+avx2
 
   fuzz:
-    if: github.event.pull_request.draft != true
+    if: github.event.pull_request.draft != true && !inputs.groups
     name: fuzz
     runs-on: ubuntu-latest
     timeout-minutes: 90
