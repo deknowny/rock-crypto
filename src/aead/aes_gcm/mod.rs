@@ -135,6 +135,12 @@ macro_rules! gcm_type {
             /// Expands `key`.
             #[must_use]
             pub fn new(key: &[u8; $key_len]) -> Self {
+                let _clear = zeroize::ClearStack::<6144>;
+                Self::expand(key)
+            }
+
+            #[inline(never)]
+            fn expand(key: &[u8; $key_len]) -> Self {
                 let cipher = $cipher::new(key);
                 let mut h = [0u8; 16];
                 cipher.encrypt_block(&mut h);
@@ -164,8 +170,14 @@ macro_rules! gcm_type {
 
             /// Expands a key given as a slice of exactly the key length.
             pub fn from_slice(key: &[u8]) -> Result<Self, aes::InvalidKeyLength> {
+                let _clear = zeroize::ClearStack::<6144>;
+                Self::expand_slice(key)
+            }
+
+            #[inline(never)]
+            fn expand_slice(key: &[u8]) -> Result<Self, aes::InvalidKeyLength> {
                 let key: &[u8; $key_len] = key.try_into().map_err(|_| aes::InvalidKeyLength)?;
-                Ok(Self::new(key))
+                Ok(Self::expand(key))
             }
 
             /// Encrypts `in_out` in place; returns the tag over `aad` and the ciphertext.

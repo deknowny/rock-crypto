@@ -5,7 +5,7 @@
 //! hash functions implemented and reviewed inside `rock` can implement it, so
 //! generic code can rely on the documented block and output lengths.
 
-use crate::zeroize;
+use crate::zeroize::{self, Wiped};
 
 /// Largest digest produced by any [`Hash`] implementation, in bytes.
 pub const MAX_OUTPUT_LEN: usize = 64;
@@ -15,7 +15,11 @@ pub const MAX_BLOCK_LEN: usize = 128;
 
 mod private {
     /// Seals [`super::Hash`] so downstream crates cannot add implementations.
-    pub trait Sealed {}
+    pub trait Sealed {
+        /// Writes the digest to `out` (`OUTPUT_LEN` bytes) without moving the context, because a
+        /// move leaves a copy of the state. The context is of no use after this.
+        fn finish_into(&mut self, out: &mut [u8]);
+    }
 }
 
 pub(crate) use private::Sealed;
@@ -47,7 +51,9 @@ pub trait Hash: Clone + Sealed {
     fn update(&mut self, data: &[u8]);
 
     /// Consumes the context and returns the digest.
-    fn finish_digest(self) -> Digest;
+    fn finish_digest(mut self) -> Digest {
+        Digest::new(Self::OUTPUT_LEN, |out| self.finish_into(out))
+    }
 
     /// One-shot digest of `data`.
     #[must_use]
@@ -71,15 +77,11 @@ pub struct Digest {
 }
 
 impl Digest {
-    /// Builds a digest from the first `len` bytes of `bytes`.
-    pub(crate) fn from_prefix(bytes: &[u8], len: usize) -> Self {
-        debug_assert!(len <= MAX_OUTPUT_LEN);
-        let mut out = Self {
-            bytes: [0u8; MAX_OUTPUT_LEN],
-            len,
-        };
-        out.bytes[..len].copy_from_slice(&bytes[..len]);
-        out
+    /// A digest of `len` bytes that `write` fills in.
+    pub(crate) fn new(len: usize, write: impl FnOnce(&mut [u8])) -> Self {
+        let mut out = Wiped([0u8; MAX_OUTPUT_LEN]);
+        write(&mut out.0[..len]);
+        Self { bytes: out.0, len }
     }
 
     /// Returns the digest bytes; the length equals the algorithm's

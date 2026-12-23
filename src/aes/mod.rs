@@ -71,6 +71,7 @@ use sealed::Schedule;
 
 impl Schedule {
     /// Expands a 16- or 32-byte key with the best available backend.
+    #[inline(never)]
     fn new(key: &[u8]) -> Self {
         #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
         if let Some(keys) = asm::aarch64::Keys::new(key) {
@@ -313,6 +314,7 @@ macro_rules! aes_type {
             /// Expands `key`. Never fails.
             #[must_use]
             pub fn new(key: &[u8; $key_len]) -> Self {
+                let _clear = crate::zeroize::ClearStack::<2560>;
                 Self(Schedule::new(key))
             }
 
@@ -321,8 +323,14 @@ macro_rules! aes_type {
             /// Returns [`InvalidKeyLength`] unless `key` is exactly
             #[doc = concat!("[`", stringify!($key_len), "`] bytes.")]
             pub fn from_slice(key: &[u8]) -> Result<Self, InvalidKeyLength> {
+                let _clear = crate::zeroize::ClearStack::<4096>;
+                Self::expand_slice(key)
+            }
+
+            #[inline(never)]
+            fn expand_slice(key: &[u8]) -> Result<Self, InvalidKeyLength> {
                 let key: &[u8; $key_len] = key.try_into().map_err(|_| InvalidKeyLength)?;
-                Ok(Self::new(key))
+                Ok(Self(Schedule::new(key)))
             }
 
             /// Expands `key` for the portable backend even when hardware AES

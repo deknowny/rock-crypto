@@ -57,8 +57,8 @@ impl Key {
     /// Copies a key from a slice; fails unless it is exactly [`KEY_LEN`]
     /// bytes.
     pub fn copy_from_slice(bytes: &[u8]) -> Result<Self, chacha20::InvalidKeyLength> {
-        let key: [u8; KEY_LEN] = bytes.try_into().map_err(|_| chacha20::InvalidKeyLength)?;
-        Ok(Self(key))
+        let key: &[u8; KEY_LEN] = bytes.try_into().map_err(|_| chacha20::InvalidKeyLength)?;
+        Ok(Self(*key))
     }
 
     /// Encrypts `in_out` in place and returns the detached tag over `aad` and
@@ -72,6 +72,12 @@ impl Key {
         aad: &[u8],
         in_out: &mut [u8],
     ) -> Result<Tag, Error> {
+        let _clear = zeroize::ClearStack::<WORK_STACK>;
+        self.seal_core(nonce, aad, in_out)
+    }
+
+    #[inline(never)]
+    fn seal_core(&self, nonce: Nonce, aad: &[u8], in_out: &mut [u8]) -> Result<Tag, Error> {
         check_len(in_out)?;
         let len = in_out.len();
         let mut poly = start_tag(self.poly1305_key(nonce), aad);
@@ -101,6 +107,18 @@ impl Key {
         in_out: &mut [u8],
         tag: &Tag,
     ) -> Result<(), Error> {
+        let _clear = zeroize::ClearStack::<WORK_STACK>;
+        self.open_core(nonce, aad, in_out, tag)
+    }
+
+    #[inline(never)]
+    fn open_core(
+        &self,
+        nonce: Nonce,
+        aad: &[u8],
+        in_out: &mut [u8],
+        tag: &Tag,
+    ) -> Result<(), Error> {
         check_len(in_out)?;
         let len = in_out.len();
         let mut poly = start_tag(self.poly1305_key(nonce), aad);
@@ -123,8 +141,8 @@ impl Key {
         let mut key_bytes = [0u8; poly1305::KEY_LEN];
         key_bytes.copy_from_slice(&block[..poly1305::KEY_LEN]);
         zeroize::bytes(&mut block);
-        // The array is moved into the key, which wipes it on drop; the local
-        // copy left behind by the move is the documented best-effort gap.
+        // The array is moved into the key, which wipes it on drop; the caller
+        // clears the stack with the local copy.
         poly1305::Key::new(key_bytes)
     }
 }
@@ -223,6 +241,10 @@ fn counter_after(offset: usize) -> u32 {
 }
 
 const ZEROS: [u8; 16] = [0u8; 16];
+
+/// Stack that sealing and opening use, overwritten afterwards: the vector kernels keep the key and
+/// the keystream there.
+const WORK_STACK: usize = 3072;
 
 /// Starts the RFC 8439 §2.8 MAC data: the padded AAD.
 fn start_tag(poly_key: poly1305::Key, aad: &[u8]) -> poly1305::Context {

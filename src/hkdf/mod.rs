@@ -117,8 +117,7 @@ impl<H: Hash> Prk<H> {
             }
             // `index < 255` is guaranteed by the length check above.
             context.update(&[(index + 1) as u8]);
-            let block = context.finish();
-            previous[..H::OUTPUT_LEN].copy_from_slice(block.as_bytes());
+            context.finish_into(&mut previous[..H::OUTPUT_LEN]);
             previous_len = H::OUTPUT_LEN;
             chunk.copy_from_slice(&previous[..chunk.len()]);
         }

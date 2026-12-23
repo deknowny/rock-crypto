@@ -1,6 +1,9 @@
 use std::{vec, vec::Vec};
 
+use num_bigint::BigUint;
+
 use super::*;
+use crate::nist::point::Curve;
 use crate::nist::{p256, p384};
 use crate::test_util::{read_data, records};
 
@@ -150,4 +153,96 @@ fn select_takes_rhs_only_on_true_mask() {
     let b = a.double();
     assert_eq!(a.select(&b, Mask::from_bit(0)).ct_eq(&a).bit(), 1);
     assert_eq!(a.select(&b, Mask::from_bit(1)).ct_eq(&b).bit(), 1);
+}
+
+fn big<const N: usize>(limbs: &[u64; N]) -> BigUint {
+    BigUint::from_bytes_le(&limbs.map(u64::to_le_bytes).concat())
+}
+
+/// Values with every limb 0, 1 or all ones, and the neighbours of 0, `m`, `m / 2`, `2^(64 N) - m`
+/// and `2^(64 N)`: the places where carries, borrows and the final subtraction change.
+fn boundary<const N: usize>(m: &BigUint, patterns: &[u64]) -> Vec<[u64; N]> {
+    let limit = BigUint::from(1u8) << (64 * N);
+    let mut values: Vec<BigUint> = Vec::new();
+    for mut index in 0..patterns.len().pow(N as u32) {
+        let mut limbs = [0u64; N];
+        for limb in &mut limbs {
+            *limb = patterns[index % patterns.len()];
+            index /= patterns.len();
+        }
+        values.push(big(&limbs));
+    }
+    for center in [BigUint::ZERO, m.clone(), m >> 1, &limit - m, limit.clone()] {
+        for offset in 0..4u8 {
+            values.push(&center + offset);
+            if center >= BigUint::from(offset) {
+                values.push(&center - offset);
+            }
+        }
+    }
+    values.retain(|value| *value < limit);
+    values.sort();
+    values.dedup();
+    values
+        .iter()
+        .map(|value| {
+            let mut limbs = [0u64; N];
+            for (limb, digit) in limbs.iter_mut().zip(value.iter_u64_digits()) {
+                *limb = digit;
+            }
+            limbs
+        })
+        .collect()
+}
+
+fn check<F: FieldParams<N>, const N: usize>(patterns: &[u64]) {
+    let modulus = &F::MODULUS;
+    let m = big(&modulus.m);
+    let r = BigUint::from(1u8) << (64 * N);
+    let all = boundary::<N>(&m, patterns);
+
+    for value in &all {
+        let v = big(value);
+        assert_eq!(big(&reduce_once(value, 0, &modulus.m)), &v % &m);
+        // With a carry word the value still has to be below 2m.
+        if &v + &r < &m << 1 {
+            assert_eq!(big(&reduce_once(value, 1, &modulus.m)), (&v + &r) % &m);
+        }
+        let mut bytes = vec![0u8; 8 * N];
+        for (chunk, limb) in bytes.as_chunks_mut::<8>().0.iter_mut().rev().zip(value) {
+            chunk.copy_from_slice(&limb.to_be_bytes());
+        }
+        let (decoded, canonical) = Elem::<F, N>::from_be_bytes_ct(&bytes);
+        assert_eq!(canonical.bit() == 1, v < m);
+        assert_eq!(Elem::<F, N>::from_be_bytes(&bytes).is_some(), v < m);
+        assert_eq!(Elem::<F, N>::from_limbs_vartime(value).is_some(), v < m);
+        let reduced = Elem::<F, N>::from_be_bytes_reduced(&bytes);
+        assert_eq!(big(&reduced.to_canonical_limbs()), &v % &m);
+        if v < m {
+            assert_eq!(decoded.to_canonical_limbs(), *value);
+            let product = decoded.mul(&decoded.invert()).to_canonical_limbs();
+            assert_eq!(big(&product), BigUint::from(u8::from(v != BigUint::ZERO)));
+        }
+    }
+
+    let reduced: Vec<_> = all.iter().filter(|value| big(value) < m).collect();
+    for a in &reduced {
+        let x = big(a);
+        for b in &reduced {
+            let y = big(b);
+            assert_eq!(big(&add_mod(a, b, &modulus.m)), (&x + &y) % &m);
+            assert_eq!(big(&sub_mod(a, b, &modulus.m)), (&x + &m - &y) % &m);
+            let product = big(&mont_mul(a, b, modulus));
+            assert!(product < m);
+            assert_eq!((product * &r) % &m, (&x * &y) % &m);
+        }
+    }
+}
+
+#[test]
+fn boundary_values_match_bigint() {
+    check::<<p256::P256 as Curve<4>>::F, 4>(&[0, 1, u64::MAX]);
+    check::<<p256::P256 as Curve<4>>::S, 4>(&[0, 1, u64::MAX]);
+    check::<<p384::P384 as Curve<6>>::F, 6>(&[0, u64::MAX]);
+    check::<<p384::P384 as Curve<6>>::S, 6>(&[0, u64::MAX]);
 }

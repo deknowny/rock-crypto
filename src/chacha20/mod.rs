@@ -48,8 +48,8 @@ impl Key {
 
     /// Copies a ChaCha20 key from a byte slice.
     pub fn copy_from_slice(bytes: &[u8]) -> Result<Self, InvalidKeyLength> {
-        let key: [u8; KEY_LEN] = bytes.try_into().map_err(|_| InvalidKeyLength)?;
-        Ok(Self::new(key))
+        let key: &[u8; KEY_LEN] = bytes.try_into().map_err(|_| InvalidKeyLength)?;
+        Ok(Self(*key))
     }
 }
 

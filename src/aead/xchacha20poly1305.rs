@@ -32,12 +32,35 @@ impl Key {
         aad: &[u8],
         in_out: &mut [u8],
     ) -> Result<Tag, Error> {
+        let _clear = zeroize::ClearStack::<1024>;
+        self.seal_core(nonce, aad, in_out)
+    }
+
+    #[inline(never)]
+    fn seal_core(
+        &self,
+        nonce: &[u8; NONCE_LEN],
+        aad: &[u8],
+        in_out: &mut [u8],
+    ) -> Result<Tag, Error> {
         let (key, nonce) = self.message_key(nonce);
         key.seal_in_place_detached(nonce, aad, in_out)
     }
 
     /// Verifies `tag`, then decrypts in place; a wrong tag zeroes `in_out`.
     pub fn open_in_place_detached(
+        &self,
+        nonce: &[u8; NONCE_LEN],
+        aad: &[u8],
+        in_out: &mut [u8],
+        tag: &Tag,
+    ) -> Result<(), Error> {
+        let _clear = zeroize::ClearStack::<1024>;
+        self.open_core(nonce, aad, in_out, tag)
+    }
+
+    #[inline(never)]
+    fn open_core(
         &self,
         nonce: &[u8; NONCE_LEN],
         aad: &[u8],

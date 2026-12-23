@@ -32,7 +32,9 @@ GHASH multiplication, is a Rust adaptation of BearSSL code: see [THIRD_PARTY.md]
 > value, until an external audit is done.** APIs may change without notice.
 
 Known limits: the constant-time checks do not cover everything (see «Constant time»), and wiping of
-secrets does not reach copies that the compiler makes on the stack and in registers. Notes per
+secrets is best effort. CI searches the stack for secrets after the main operations of an optimized
+build, but registers are not cleared, and a value that you move (`unwrap` and `?` move) leaves a copy
+in its old place, which only your code can overwrite. Notes per
 primitive are in `audit/*.md`.
 
 ## Primitives
