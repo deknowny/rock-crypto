@@ -10,7 +10,7 @@ use std::process::ExitCode;
 use rock::aead::{aes_gcm, chacha20poly1305 as chapoly};
 use rock::hash::Hash;
 use rock::sha2::{Sha256, Sha384, Sha512};
-use rock::{aes, ecdh, ecdsa, ed25519, hkdf, hmac, mlkem, rsa, sha1, x25519};
+use rock::{aes, ecdh, ecdsa, ed25519, hkdf, hmac, mldsa, mlkem, rsa, sha1, x25519};
 use serde_json::Value;
 
 /// `None`: the parameters are not supported. Otherwise whether rock accepted the input and, when
@@ -257,6 +257,13 @@ fn rsa_verify(group: &Value, case: &Value) -> Outcome {
     })
 }
 
+fn mldsa_verify(group: &Value, case: &Value) -> Outcome {
+    let context = case.get("ctx").map_or_else(Vec::new, |_| hex(case, "ctx"));
+    let accepted = mldsa::PublicKey::from_bytes(&hex(group, "publicKey"))
+        .and_then(|key| key.verify(&hex(case, "msg"), &context, &hex(case, "sig")));
+    Some(accepted.is_ok())
+}
+
 fn mlkem_decaps_seed(_: &Value, case: &Value) -> Outcome {
     let Ok(seed) = hex(case, "seed").try_into() else {
         return Some(false);
@@ -338,6 +345,7 @@ const FILES: &[(&str, &str, Runner)] = &[
     ("rsa_pss_", "_params_test", |_, _| None),
     ("rsa_pss_", "", rsa_verify),
     ("rsa_signature_", "", rsa_verify),
+    ("mldsa_65_verify_test", "", mldsa_verify),
     ("mlkem_768_test", "", mlkem_decaps_seed),
     ("mlkem_768_encaps_test", "", mlkem_encaps),
     ("mlkem_768_keygen_seed_test", "", mlkem_keygen),

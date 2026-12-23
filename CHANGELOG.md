@@ -10,6 +10,7 @@ Not audited; not published. Licensed under MIT OR Apache-2.0.
 
 ### Added
 
+- ML-DSA-65 signature verification (FIPS 204).
 - SHA-256/384/512 with AArch64 SHA-2/SHA-512 instruction kernels; HMAC and HKDF
   over a sealed `hash::Hash` trait.
 - ChaCha20-Poly1305 AEAD (RFC 8439) composed from the existing ChaCha20 and
