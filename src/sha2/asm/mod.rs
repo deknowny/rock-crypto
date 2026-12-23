@@ -94,9 +94,9 @@ fn four_rounds(
     // function enables; every register written is declared.
     unsafe {
         core::arch::asm!(
-            "mov {previous}.16b, {abcd}.16b",
-            "sha256h {abcd:q}, {efgh:q}, {wk}.4s",
-            "sha256h2 {efgh:q}, {previous:q}, {wk}.4s",
+            "mov {previous:v}.16b, {abcd:v}.16b",
+            "sha256h {abcd:q}, {efgh:q}, {wk:v}.4s",
+            "sha256h2 {efgh:q}, {previous:q}, {wk:v}.4s",
             previous = out(vreg) _,
             abcd = inout(vreg) abcd,
             efgh = inout(vreg) efgh,
