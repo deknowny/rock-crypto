@@ -6,3 +6,6 @@ target/
 .vscode/
 ct-check/Cargo.lock
 conformance/Cargo.lock
+fuzz/Cargo.lock
+fuzz/corpus/
+fuzz/artifacts/

@@ -1,0 +1,91 @@
+name: Memory
+
+# Memory accesses (inaccessible pages, AddressSanitizer, Miri), leftovers of secrets, and fuzzing
+# of everything that parses. A pull request gets two minutes per fuzz target, the weekly run more.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 4 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: memory-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  NIGHTLY: nightly-2026-12-15
+
+jobs:
+  bounds:
+    name: bounds and leftovers on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    defaults:
+      run:
+        working-directory: ct-check
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - run: cargo run --release --bin memory
+      - run: cargo run --release --bin memory --no-default-features --features portable
+      - run: cargo run --release --bin residue
+      - run: rustup toolchain install "$NIGHTLY" --profile minimal
+      - name: AddressSanitizer
+        run: cargo "+$NIGHTLY" run --release --target "$(uname -m)-unknown-linux-gnu" --bin memory
+        env:
+          RUSTFLAGS: -Zsanitizer=address
+
+  miri:
+    # Miri runs intrinsics but not assembly, so it covers x86_64, with and without AVX2.
+    name: Miri ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: SSE2
+          - name: AVX2
+            rustflags: -C target-feature=+avx2
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$NIGHTLY" --profile minimal --component miri,rust-src
+      - run: cargo "+$NIGHTLY" miri run --bin memory
+        working-directory: ct-check
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags }}
+
+  fuzz:
+    name: fuzz ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [signatures, keys]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          repository: C2SP/wycheproof
+          ref: cb2308fa39a7451e03405ef4796d62dc9924d82d
+          path: wycheproof
+      - run: python3 -I scripts/fuzz_seeds.py wycheproof/testvectors_v1 fuzz
+      - run: rustup toolchain install "$NIGHTLY" --profile minimal
+      - run: cargo install --locked cargo-fuzz --version 0.13.1
+      - run: cargo "+$NIGHTLY" fuzz run ${{ matrix.target }} -- -max_len=2048 -max_total_time=${{ github.event_name == 'schedule' && 1800 || 120 }} -print_final_stats=1

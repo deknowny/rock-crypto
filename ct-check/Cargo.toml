@@ -1,4 +1,4 @@
-# Constant-time checks of the compiled library. A crate of its own, so that it builds in seconds,
+# Constant-time and memory checks of the compiled library. A crate of its own, so that it builds in seconds,
 # without the test oracles, and can be repeated for many compiler settings.
 [package]
 name = "ct-check"
@@ -15,6 +15,9 @@ portable = ["rock/portable"]
 
 [dependencies]
 rock = { path = "..", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [profile.release]
 debug = "line-tables-only"

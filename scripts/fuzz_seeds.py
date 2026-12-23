@@ -1,0 +1,43 @@
+"""Writes the starting inputs of the fuzz targets from the Wycheproof files.
+
+usage: fuzz_seeds.py WYCHEPROOF_FOLDER FUZZ_FOLDER
+"""
+
+import hashlib
+import json
+import pathlib
+import sys
+
+
+def cases(folder, name):
+    for group in json.loads((folder / name).read_text())["testGroups"]:
+        for case in group["tests"]:
+            yield group, case
+
+
+def main():
+    source, target = map(pathlib.Path, sys.argv[1:])
+    seeds = {"signatures": [b"\0", b"\0\xff\0"], "keys": []}
+    for _, case in cases(source, "ecdsa_secp256r1_sha256_test.json"):
+        seeds["signatures"].append(b"\1" + bytes.fromhex(case["sig"]))
+    for kind, curve in enumerate(["secp256r1", "secp384r1"]):
+        for _, case in cases(source, f"ecdh_{curve}_ecpoint_test.json"):
+            seeds["keys"].append(bytes([kind]) + bytes.fromhex(case["public"]))
+    for group, _ in cases(source, "rsa_signature_2048_sha256_test.json"):
+        modulus = bytes.fromhex(group["publicKey"]["modulus"]).lstrip(b"\0")
+        seeds["keys"].append(b"\2" + modulus + b"\1\0\1")
+    for _, case in cases(source, "mlkem_768_encaps_test.json"):
+        seeds["keys"].append(b"\3" + bytes.fromhex(case["ek"]))
+    seeds["keys"].append(b"\4" + bytes(1088))
+    for group, case in cases(source, "ed25519_test.json"):
+        parts = group["publicKey"]["pk"] + case["sig"] + case["msg"]
+        seeds["keys"].append(b"\5" + bytes.fromhex(parts))
+    for name, inputs in seeds.items():
+        folder = target / "corpus" / name
+        folder.mkdir(parents=True, exist_ok=True)
+        for data in set(inputs):
+            (folder / hashlib.sha256(data).hexdigest()[:16]).write_bytes(data)
+        print(name, len(set(inputs)))
+
+
+main()
