@@ -57,6 +57,7 @@ primitive are in `audit/*.md`.
 | `bignum` | fixed-width integers (2048/4096), constant-time Montgomery modexp | portable | |
 | `sha3` | SHA3-256, SHA3-512, SHAKE128, SHAKE256 (FIPS 202) | portable | incremental absorb/squeeze |
 | `mlkem` | ML-KEM-768 (FIPS 203): key generation, encapsulation, decapsulation with implicit rejection, key checks | portable, on `sha3` | no division on secrets (KyberSlash); NIST ACVP vectors |
+| `mldsa` | ML-DSA-65 signature verification (FIPS 204), pure variant with a context | portable, on `sha3` | public inputs only, no signing; Wycheproof vectors |
 | `rsa` | RSA signature verification, PKCS#1 v1.5 and PSS (SHA-256/384/512), 2048–4096-bit keys | on `bignum` | for X.509 and TLS 1.3 CertificateVerify |
 | `rsa_raw`, `dh`, `srp` | MTProto RSA public op, DH-2048 with checks, SRP 2FA | on `bignum` | |
 

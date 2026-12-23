@@ -34,6 +34,7 @@ pub mod hash;
 pub mod hkdf;
 pub mod hmac;
 pub mod md5;
+pub mod mldsa;
 pub mod mlkem;
 pub(crate) mod nist;
 pub mod poly1305;

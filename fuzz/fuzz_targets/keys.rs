@@ -17,7 +17,7 @@ fuzz_target!(|data: &[u8]| {
     let Some((&kind, data)) = data.split_first() else {
         return;
     };
-    match kind % 7 {
+    match kind % 8 {
         0 => {
             let ours = rock::ecdh::p256::PublicKey::from_sec1(data).is_ok();
             // Only the uncompressed form is supported.
@@ -56,6 +56,13 @@ fuzz_target!(|data: &[u8]| {
                 let _ = rock::ed25519::verify(key, message, signature);
             }
             let _ = rock::ed25519::verify(data, b"message", data);
+        }
+        6 => {
+            // A key, then a signature; the message is fixed.
+            if let Some((key, signature)) = data.split_at_checked(rock::mldsa::PUBLIC_KEY_LEN) {
+                let key = rock::mldsa::PublicKey::from_bytes(key).unwrap();
+                let _ = key.verify(b"message", b"", signature);
+            }
         }
         _ => {
             for algorithm in [

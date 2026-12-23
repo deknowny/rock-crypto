@@ -32,6 +32,8 @@ def main():
     for group, case in cases(source, "ed25519_test.json"):
         parts = group["publicKey"]["pk"] + case["sig"] + case["msg"]
         seeds["keys"].append(b"\5" + bytes.fromhex(parts))
+    for group, case in cases(source, "mldsa_65_verify_test.json"):
+        seeds["keys"].append(b"\6" + bytes.fromhex(group["publicKey"] + case["sig"]))
     for name, inputs in seeds.items():
         folder = target / "corpus" / name
         folder.mkdir(parents=True, exist_ok=True)
