@@ -9,7 +9,9 @@
 //! - `low`: the value 1 (or zero bytes) against random values;
 //! - `fixed`: one fixed random value against random values;
 //! - `pair`: two fixed random values against each other. A signal in `fixed` without one here comes
-//!   from repeating a value, not from which value it is.
+//!   from repeating a value, not from which value it is;
+//! - `swapped`: the same two values with the classes exchanged. A dependence on the value has opposite
+//!   signs in `pair` and here; the same sign in both comes from the harness.
 //!
 //! For the tag checks the classes are the position of the wrong byte: first or last, then `swapped`.
 //! A dependence on the position has opposite signs in the two.
@@ -204,6 +206,7 @@ fn secret(name: &str, samples: usize, len: usize, mut run: impl FnMut(&[u8]) -> 
         ("low", Some(&low), None),
         ("fixed", Some(&fixed), None),
         ("pair", Some(&fixed), Some(&other)),
+        ("swapped", Some(&other), Some(&fixed)),
     ] {
         measure(name, scenario, samples, |class_a| {
             rng.fill(&mut random);
