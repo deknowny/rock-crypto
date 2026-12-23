@@ -16,11 +16,12 @@ arithmetic.
   independently enforces the counter range.
 - MAC data: `aad || pad16 || ct || pad16 || le64(len(aad)) || le64(len(ct))`
   streamed through `poly1305::Context` (no concatenation buffer).
-- `open_in_place_detached` computes the tag over the ciphertext **before**
-  decrypting, compares with `crate::constant_time_eq`, and on mismatch zeroes
-  the entire buffer and returns `Error::AuthenticationFailed`. No plaintext is
-  ever produced for a forged message, and the caller cannot accidentally use
-  the unauthenticated ciphertext either. The success/failure outcome itself is
+- `open_in_place_detached` computes the tag over the ciphertext, compares with
+  `crate::constant_time_eq`, and on mismatch zeroes the entire buffer and
+  returns `Error::AuthenticationFailed`. The interleaved kernels (see
+  `audit/chacha20.md`) decrypt long messages in the caller's buffer before the
+  comparison. The buffer is borrowed exclusively until the function returns, so
+  the caller sees neither that plaintext nor the ciphertext of a forged message. The success/failure outcome itself is
   public.
 - `Key` has no `Clone`/`Debug` and wipes on drop. `Tag` has no `PartialEq`.
 
