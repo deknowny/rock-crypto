@@ -64,3 +64,39 @@ pub(crate) fn sha3() -> bool {
         crate::backend::has(crate::backend::SHA3)
     }
 }
+
+/// AES-NI, `PCLMULQDQ` and `SSSE3` together: what the AES and AES-GCM
+/// kernels use. Every CPU with AES-NI also has the other two, so they are
+/// checked as one capability.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+pub(crate) fn aes_clmul() -> bool {
+    #[cfg(feature = "std")]
+    {
+        (cfg!(all(
+            target_feature = "aes",
+            target_feature = "pclmulqdq",
+            target_feature = "ssse3"
+        ))) || (std::arch::is_x86_feature_detected!("aes")
+            && std::arch::is_x86_feature_detected!("pclmulqdq")
+            && std::arch::is_x86_feature_detected!("ssse3"))
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        crate::backend::has(crate::backend::AES_CLMUL)
+    }
+}
+
+/// The x86 SHA extensions with `SSSE3` (byte reversal and word alignment).
+#[cfg(target_arch = "x86_64")]
+#[inline]
+pub(crate) fn sha_ni() -> bool {
+    #[cfg(feature = "std")]
+    {
+        std::arch::is_x86_feature_detected!("sha") && std::arch::is_x86_feature_detected!("ssse3")
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        crate::backend::has(crate::backend::SHA_NI)
+    }
+}

@@ -15,9 +15,9 @@
 
 use core::arch::aarch64::{
     uint32x4_t, uint64x2_t, vaddq_u32, vaddq_u64, vextq_u64, vld1q_u8, vld1q_u32, vld1q_u64,
-    vreinterpretq_u32_u8, vreinterpretq_u64_u8, vrev32q_u8, vrev64q_u8, vsha256h2q_u32,
-    vsha256hq_u32, vsha256su0q_u32, vsha256su1q_u32, vsha512h2q_u64, vsha512hq_u64,
-    vsha512su0q_u64, vsha512su1q_u64, vst1q_u32, vst1q_u64,
+    vreinterpretq_u32_u8, vreinterpretq_u64_u8, vrev32q_u8, vrev64q_u8, vsha256su0q_u32,
+    vsha256su1q_u32, vsha512h2q_u64, vsha512hq_u64, vsha512su0q_u64, vsha512su1q_u64, vst1q_u32,
+    vst1q_u64,
 };
 
 use super::portable::{K256, K512};
@@ -77,8 +77,39 @@ fn k256(quad: usize) -> uint32x4_t {
     unsafe { vld1q_u32(words.as_ptr()) }
 }
 
+/// Four SHA-256 rounds: `SHA256H` and `SHA256H2` on the same inputs.
+///
+/// Both instructions overwrite their first operand, so one copy is needed.
+/// With the intrinsics LLVM copies the operand of `SHA256H`, which puts the
+/// copy into the dependency chain from one `SHA256H` to the next. Here it is
+/// the old value, needed only by `SHA256H2`, that is copied.
+#[inline]
 #[target_feature(enable = "sha2")]
-fn compress256_sha2(state: &mut [u32; 8], blocks: &[[u8; SHA256_BLOCK_LEN]]) {
+fn four_rounds(
+    mut abcd: uint32x4_t,
+    mut efgh: uint32x4_t,
+    wk: uint32x4_t,
+) -> (uint32x4_t, uint32x4_t) {
+    // SAFETY: register-only instructions of the `sha2` feature, which this
+    // function enables; every register written is declared.
+    unsafe {
+        core::arch::asm!(
+            "mov {previous:v}.16b, {abcd:v}.16b",
+            "sha256h {abcd:q}, {efgh:q}, {wk:v}.4s",
+            "sha256h2 {efgh:q}, {previous:q}, {wk:v}.4s",
+            previous = out(vreg) _,
+            abcd = inout(vreg) abcd,
+            efgh = inout(vreg) efgh,
+            wk = in(vreg) wk,
+            options(pure, nomem, nostack, preserves_flags),
+        );
+    }
+    (abcd, efgh)
+}
+
+#[inline]
+#[target_feature(enable = "sha2")]
+pub(crate) fn compress256_sha2(state: &mut [u32; 8], blocks: &[[u8; SHA256_BLOCK_LEN]]) {
     // ARM's SHA256H takes the working variables in natural order: one vector
     // holds (a, b, c, d) and the other (e, f, g, h).
     let (abcd_words, efgh_words) = state.split_at_mut(4);
@@ -106,9 +137,7 @@ fn compress256_sha2(state: &mut [u32; 8], blocks: &[[u8; SHA256_BLOCK_LEN]]) {
         macro_rules! quad {
             ($i:literal, $quad:expr) => {{
                 let wk = vaddq_u32(w[$i], k256($quad));
-                let abcd_prev = abcd;
-                abcd = vsha256hq_u32(abcd, efgh, wk);
-                efgh = vsha256h2q_u32(efgh, abcd_prev, wk);
+                (abcd, efgh) = four_rounds(abcd, efgh, wk);
             }};
         }
         macro_rules! schedule {

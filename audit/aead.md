@@ -74,3 +74,22 @@ samples, top 5% cropped, same machine/conditions as above:
 |t| is far below the 4.5 threshold. This is triage, not proof: rerun on an
 idle, frequency-stable machine before relying on it, and inspect release
 assembly of `constant_time_eq` for early exits when the compiler changes.
+
+## AES-GCM GHASH backends (2026-12-16)
+
+`src/aead/aes_gcm/ghash.rs` picks per key: `PMULL` (AArch64, Rust feature
+`aes`), `PCLMULQDQ` + `SSSE3` (x86_64), else the portable ctmul64 code.
+
+- Domain: RFC 8452 Appendix A. `H' = mulX_POLYVAL(ByteReverse(H))`, blocks
+  are byte-reversed into little-endian polynomials; the running value is
+  converted in and out of the GHASH byte order per call, which is exact
+  because the identity holds for every prefix.
+- Products: three-multiply Karatsuba, eight blocks (times `H^8..H^1`)
+  summed unreduced, then two 64-bit Montgomery folds with `0xc2 << 56`
+  (`T + T0 p` cancels `T0` because `p = 1 mod x^64`). Powers are computed
+  with the same `dot`, so `x^-128` factors line up.
+- Constant time: only carry-less multiplies, XORs and fixed lane moves; the
+  `mulX` carry is a mask. Key powers are wiped on drop.
+- Tests: `ghash_backends_agree` (random and edge keys, every group remainder,
+  inputs to 20 KB on both sides), `hardware_and_portable_aead_agree`, the
+  McGrew-Viega vectors and the ring oracle. CI runs them on x86_64 and AArch64.

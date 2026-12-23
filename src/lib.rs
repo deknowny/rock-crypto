@@ -23,6 +23,7 @@ pub mod aes;
 ))]
 pub mod backend;
 pub mod bignum;
+pub mod blake3;
 pub mod chacha20;
 pub(crate) mod curve25519;
 pub mod dh;
@@ -32,6 +33,7 @@ pub mod ed25519;
 pub mod hash;
 pub mod hkdf;
 pub mod hmac;
+pub mod md5;
 pub mod mlkem;
 pub(crate) mod nist;
 pub mod poly1305;

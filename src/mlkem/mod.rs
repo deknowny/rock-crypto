@@ -122,11 +122,6 @@ fn sub(a: u16, b: u16) -> u16 {
     csub(u32::from(a) + Q - u32::from(b)) as u16
 }
 
-#[inline(always)]
-fn mul(a: u16, b: u16) -> u16 {
-    barrett(u32::from(a) * u32::from(b))
-}
-
 /// `17^BitRev7(i) mod q` for i in 0..128 (FIPS 203 Appendix A).
 const ZETAS: [u16; 128] = zetas();
 
@@ -176,48 +171,118 @@ const fn gammas() -> [u16; 128] {
     out
 }
 
-/// Algorithm 9, NTT.
-fn ntt(f: &mut Poly) {
-    let mut i = 1;
-    let mut len = 128;
-    while len >= 2 {
-        let mut start = 0;
-        while start < N {
-            let zeta = ZETAS[i];
-            i += 1;
-            for j in start..start + len {
-                let t = mul(zeta, f.0[j + len]);
-                f.0[j + len] = sub(f.0[j], t);
-                f.0[j] = add(f.0[j], t);
-            }
-            start += 2 * len;
-        }
-        len /= 2;
+/// `q^-1 mod 2^16` as a signed value: `q * QINV = 1 mod 2^16`.
+const QINV: i16 = -3327;
+
+/// `a R^-1 mod q` in `(-q, q)` for `|a| < q 2^15`, with `R = 2^16`.
+///
+/// Only multiplications, a subtraction and a shift: no branches or tables.
+#[inline(always)]
+fn montgomery_reduce(a: i32) -> i16 {
+    let t = (a as i16).wrapping_mul(QINV);
+    ((a - i32::from(t) * Q as i32) >> 16) as i16
+}
+
+/// `a b R^-1 mod q` in `(-q, q)`.
+#[inline(always)]
+fn fqmul(a: i16, b: i16) -> i16 {
+    montgomery_reduce(i32::from(a) * i32::from(b))
+}
+
+/// A representative of `a mod q` in `[-(q-1)/2, (q-1)/2]` for any `i16`.
+#[inline(always)]
+fn barrett_reduce(a: i16) -> i16 {
+    // 20159 = round(2^26 / q).
+    const V: i32 = ((1 << 26) + (Q as i32) / 2) / Q as i32;
+    let t = ((V * i32::from(a) + (1 << 25)) >> 26) as i16;
+    a.wrapping_sub(t.wrapping_mul(Q as i16))
+}
+
+/// Maps a representative in `(-q, q)` to `[0, q)` with a mask.
+#[inline(always)]
+fn to_canonical(a: i16) -> u16 {
+    (a + ((a >> 15) & Q as i16)) as u16
+}
+
+/// `x R mod q` for `x < q`, centered: the Montgomery form of a constant.
+const fn to_montgomery(x: u16) -> i16 {
+    let value = ((x as u32) << 16) % Q;
+    if value > Q / 2 {
+        value as i16 - Q as i16
+    } else {
+        value as i16
     }
 }
 
-/// Algorithm 10, NTT^-1.
+/// [`ZETAS`] in Montgomery form, so `fqmul(ZETAS_MONT[i], x) = zeta_i x mod q`.
+const ZETAS_MONT: [i16; 128] = {
+    let mut out = [0i16; 128];
+    let mut i = 0;
+    while i < 128 {
+        out[i] = to_montgomery(ZETAS[i]);
+        i += 1;
+    }
+    out
+};
+
+/// `128^-1 R mod q` (centered), the final scaling of the inverse NTT under `fqmul`.
+const INVERSE_SCALE: i16 = to_montgomery(3303);
+
+/// Algorithm 9, NTT, on coefficients in `[0, q)`; returns them in `[0, q)`.
+///
+/// Signed 16-bit lanes with Montgomery multiplication (no reduction of the
+/// sums): every layer adds at most `q` to the magnitude, so after seven
+/// layers `|x| < 8q < 2^15`. The fixed-stride inner loops are written over
+/// slices so LLVM vectorizes them (NEON/SSE2/AVX2) for the wide layers.
+fn ntt(f: &mut Poly) {
+    let mut r: [i16; N] = core::array::from_fn(|index| f.0[index] as i16);
+    let mut k = 1;
+    let mut len = 128;
+    while len >= 2 {
+        for block in r.chunks_exact_mut(2 * len) {
+            let zeta = ZETAS_MONT[k];
+            k += 1;
+            let (low, high) = block.split_at_mut(len);
+            for (a, b) in low.iter_mut().zip(high.iter_mut()) {
+                let t = fqmul(zeta, *b);
+                *b = *a - t;
+                *a += t;
+            }
+        }
+        len /= 2;
+    }
+    for (out, &value) in f.0.iter_mut().zip(&r) {
+        *out = to_canonical(barrett_reduce(value));
+    }
+    zeroize::i16s(&mut r);
+}
+
+/// Algorithm 10, NTT^-1, on coefficients in `[0, q)`; returns them in `[0, q)`.
+///
+/// Sums are Barrett-reduced every layer (so they stay below `q` in
+/// magnitude) and differences go straight into a Montgomery multiplication,
+/// so no value exceeds `2q` before a reduction.
 fn ntt_inverse(f: &mut Poly) {
-    let mut i = 127;
+    let mut r: [i16; N] = core::array::from_fn(|index| f.0[index] as i16);
+    let mut k = 127;
     let mut len = 2;
     while len <= 128 {
-        let mut start = 0;
-        while start < N {
-            let zeta = ZETAS[i];
-            i -= 1;
-            for j in start..start + len {
-                let t = f.0[j];
-                f.0[j] = add(t, f.0[j + len]);
-                f.0[j + len] = mul(zeta, sub(f.0[j + len], t));
+        for block in r.chunks_exact_mut(2 * len) {
+            let zeta = ZETAS_MONT[k];
+            k -= 1;
+            let (low, high) = block.split_at_mut(len);
+            for (a, b) in low.iter_mut().zip(high.iter_mut()) {
+                let t = *a;
+                *a = barrett_reduce(t + *b);
+                *b = fqmul(zeta, *b - t);
             }
-            start += 2 * len;
         }
         len *= 2;
     }
-    // 3303 = 128^-1 mod q.
-    for coefficient in &mut f.0 {
-        *coefficient = mul(*coefficient, 3303);
+    for (out, &value) in f.0.iter_mut().zip(&r) {
+        *out = to_canonical(fqmul(value, INVERSE_SCALE));
     }
+    zeroize::i16s(&mut r);
 }
 
 /// Algorithms 11 and 12: `h += f * g` in the NTT domain.
@@ -378,15 +443,18 @@ fn decompress_poly(f: &Poly, d: usize) -> Poly {
 }
 
 /// G(c) = SHA3-512(c) split into two 32-byte halves.
-fn g(parts: &[&[u8]], first: &mut [u8; 32], second: &mut [u8; 32]) {
+fn g(parts: &[&[u8]]) -> ([u8; 32], [u8; 32]) {
     let mut context = Sha3_512::new();
     for part in parts {
         context.update(part);
     }
     let mut digest = context.finish();
+    let mut first = [0u8; 32];
+    let mut second = [0u8; 32];
     first.copy_from_slice(&digest[..32]);
     second.copy_from_slice(&digest[32..]);
     zeroize::bytes(&mut digest);
+    (first, second)
 }
 
 /// H(s) = SHA3-256(s).
@@ -396,27 +464,27 @@ fn h(data: &[u8]) -> [u8; 32] {
     context.finish()
 }
 
-/// The matrix Â (or its transpose) from rho.
-fn matrix(rho: &[u8; 32], transpose: bool) -> [[Poly; K]; K] {
+/// The matrix Â from rho (public). Encryption uses its transpose by swapping indices.
+fn matrix(rho: &[u8; 32]) -> [[Poly; K]; K] {
     let mut a = [[Poly::ZERO; K]; K];
     for (i, row) in a.iter_mut().enumerate() {
         for (j, entry) in row.iter_mut().enumerate() {
-            // Â[i][j] = SampleNTT(rho || j || i); the transpose swaps the roles.
-            *entry = if transpose {
-                sample_ntt(rho, i as u8, j as u8)
-            } else {
-                sample_ntt(rho, j as u8, i as u8)
-            };
+            // Â[i][j] = SampleNTT(rho || j || i).
+            *entry = sample_ntt(rho, j as u8, i as u8);
         }
     }
     a
 }
 
-/// Algorithm 13, K-PKE.KeyGen: writes ek_pke and dk_pke.
-fn pke_keygen(d: &[u8; 32], ek: &mut [u8; ENCAPSULATION_KEY_LEN], dk_pke: &mut [u8]) {
-    let (mut rho, mut sigma) = ([0u8; 32], [0u8; 32]);
-    g(&[d, &[K as u8]], &mut rho, &mut sigma);
-    let a = matrix(&rho, false);
+/// Algorithm 13, K-PKE.KeyGen: writes ek_pke and dk_pke and returns the public matrix Â,
+/// which the decapsulation key keeps for its re-encryption.
+fn pke_keygen(
+    d: &[u8; 32],
+    ek: &mut [u8; ENCAPSULATION_KEY_LEN],
+    dk_pke: &mut [u8],
+) -> [[Poly; K]; K] {
+    let (rho, mut sigma) = g(&[d.as_slice(), &[K as u8][..]]);
+    let a = matrix(&rho);
     let mut nonce = 0u8;
     let mut s = [Poly::ZERO; K];
     for poly in &mut s {
@@ -443,11 +511,13 @@ fn pke_keygen(d: &[u8; 32], ek: &mut [u8; ENCAPSULATION_KEY_LEN], dk_pke: &mut [
         poly.wipe();
     }
     zeroize::bytes(&mut sigma);
+    a
 }
 
-/// Algorithm 14, K-PKE.Encrypt.
+/// Algorithm 14, K-PKE.Encrypt, with Â already sampled from the key's rho.
 fn pke_encrypt(
     ek: &[u8; ENCAPSULATION_KEY_LEN],
+    a: &[[Poly; K]; K],
     m: &[u8; 32],
     r: &[u8; 32],
 ) -> [u8; CIPHERTEXT_LEN] {
@@ -455,9 +525,6 @@ fn pke_encrypt(
     for (i, poly) in t.iter_mut().enumerate() {
         *poly = byte_decode12(&ek[i * POLY_BYTES..(i + 1) * POLY_BYTES]);
     }
-    let mut rho = [0u8; 32];
-    rho.copy_from_slice(&ek[K * POLY_BYTES..]);
-    let a_transpose = matrix(&rho, true);
 
     let mut nonce = 0u8;
     let mut y = [Poly::ZERO; K];
@@ -477,7 +544,8 @@ fn pke_encrypt(
     for i in 0..K {
         let mut u = Poly::ZERO;
         for j in 0..K {
-            multiply_ntts_accumulate(&mut u, &a_transpose[i][j], &y[j]);
+            // Âᵀ[i][j] = Â[j][i].
+            multiply_ntts_accumulate(&mut u, &a[j][i], &y[j]);
         }
         ntt_inverse(&mut u);
         poly_add(&mut u, &e1[i]);
@@ -510,7 +578,7 @@ fn pke_encrypt(
 }
 
 /// Algorithm 15, K-PKE.Decrypt.
-fn pke_decrypt(dk_pke: &[u8], ciphertext: &[u8; CIPHERTEXT_LEN], m: &mut [u8; 32]) {
+fn pke_decrypt(dk_pke: &[u8], ciphertext: &[u8; CIPHERTEXT_LEN]) -> [u8; 32] {
     let mut w = decompress_poly(&byte_decode_raw(&ciphertext[K * 32 * DU..], DV), DV);
     let mut product = Poly::ZERO;
     for i in 0..K {
@@ -528,10 +596,12 @@ fn pke_decrypt(dk_pke: &[u8], ciphertext: &[u8; CIPHERTEXT_LEN], m: &mut [u8; 32
         *x = sub(*x, y);
     }
     let mut bits = compress_poly(&w, 1);
-    byte_encode(&bits, 1, m);
+    let mut m = [0u8; 32];
+    byte_encode(&bits, 1, &mut m);
     w.wipe();
     product.wipe();
     bits.wipe();
+    m
 }
 
 /// An ML-KEM-768 encapsulation key that passed the modulus check.
@@ -575,17 +645,28 @@ impl EncapsulationKey {
     /// CSPRNG: the ciphertext and the shared secret.
     #[must_use]
     pub fn encapsulate(&self, m: &[u8; MESSAGE_LEN]) -> ([u8; CIPHERTEXT_LEN], SharedSecret) {
-        let mut shared = SharedSecret([0; SHARED_SECRET_LEN]);
-        let mut r = [0u8; 32];
-        g(&[m, &h(&self.0)], &mut shared.0, &mut r);
-        let ciphertext = pke_encrypt(&self.0, m, &r);
+        let (key, mut r) = g(&[m.as_slice(), &h(&self.0)[..]]);
+        let ciphertext = pke_encrypt(&self.0, &matrix(&rho_of(&self.0)), m, &r);
         zeroize::bytes(&mut r);
-        (ciphertext, shared)
+        (ciphertext, SharedSecret(key))
     }
 }
 
+/// The public seed rho at the end of an encapsulation key.
+fn rho_of(ek: &[u8; ENCAPSULATION_KEY_LEN]) -> [u8; 32] {
+    let mut rho = [0u8; 32];
+    rho.copy_from_slice(&ek[K * POLY_BYTES..]);
+    rho
+}
+
 /// An ML-KEM-768 decapsulation key `dk_pke || ek || H(ek) || z`.
-pub struct DecapsulationKey([u8; DECAPSULATION_KEY_LEN]);
+///
+/// It also keeps the public matrix Â of its encapsulation key, sampled once (at key
+/// generation or loading), so decapsulation's re-encryption does not sample it again.
+pub struct DecapsulationKey {
+    bytes: [u8; DECAPSULATION_KEY_LEN],
+    matrix: [[Poly; K]; K],
+}
 
 impl fmt::Debug for DecapsulationKey {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -595,7 +676,8 @@ impl fmt::Debug for DecapsulationKey {
 
 impl Drop for DecapsulationKey {
     fn drop(&mut self) {
-        zeroize::bytes(&mut self.0);
+        // Â is public; only the key bytes are secret.
+        zeroize::bytes(&mut self.bytes);
     }
 }
 
@@ -607,27 +689,34 @@ impl DecapsulationKey {
     /// Loads a key, running the FIPS 203 §7.3 hash check: `H(ek)` stored in the key matches
     /// its encapsulation key.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
-        let bytes: &[u8; DECAPSULATION_KEY_LEN] = bytes
+        let bytes: [u8; DECAPSULATION_KEY_LEN] = bytes
             .try_into()
             .map_err(|_| Error::InvalidDecapsulationKey)?;
         let hash = h(&bytes[EK_OFFSET..HASH_OFFSET]);
         if !crate::constant_time_eq(&hash, &bytes[HASH_OFFSET..Z_OFFSET]) {
+            let mut bytes = bytes;
+            zeroize::bytes(&mut bytes);
             return Err(Error::InvalidDecapsulationKey);
         }
-        Ok(Self(*bytes))
+        let mut rho = [0u8; 32];
+        rho.copy_from_slice(&bytes[HASH_OFFSET - 32..HASH_OFFSET]);
+        Ok(Self {
+            bytes,
+            matrix: matrix(&rho),
+        })
     }
 
     /// The key bytes (secret).
     #[must_use]
     pub fn as_bytes(&self) -> &[u8; DECAPSULATION_KEY_LEN] {
-        &self.0
+        &self.bytes
     }
 
     /// The matching encapsulation key.
     #[must_use]
     pub fn encapsulation_key(&self) -> EncapsulationKey {
         let mut ek = [0u8; ENCAPSULATION_KEY_LEN];
-        ek.copy_from_slice(&self.0[EK_OFFSET..HASH_OFFSET]);
+        ek.copy_from_slice(&self.bytes[EK_OFFSET..HASH_OFFSET]);
         EncapsulationKey(ek)
     }
 
@@ -637,23 +726,20 @@ impl DecapsulationKey {
         let ciphertext: &[u8; CIPHERTEXT_LEN] = ciphertext
             .try_into()
             .map_err(|_| Error::InvalidCiphertext)?;
-        let dk_pke = &self.0[..EK_OFFSET];
+        let dk_pke = &self.bytes[..EK_OFFSET];
         let mut ek = [0u8; ENCAPSULATION_KEY_LEN];
-        ek.copy_from_slice(&self.0[EK_OFFSET..HASH_OFFSET]);
-        let hash = &self.0[HASH_OFFSET..Z_OFFSET];
-        let z = &self.0[Z_OFFSET..];
+        ek.copy_from_slice(&self.bytes[EK_OFFSET..HASH_OFFSET]);
+        let hash = &self.bytes[HASH_OFFSET..Z_OFFSET];
+        let z = &self.bytes[Z_OFFSET..];
 
-        let mut m = [0u8; 32];
-        pke_decrypt(dk_pke, ciphertext, &mut m);
-        let mut shared = SharedSecret([0; SHARED_SECRET_LEN]);
-        let mut r = [0u8; 32];
-        g(&[&m, hash], &mut shared.0, &mut r);
+        let mut m = pke_decrypt(dk_pke, ciphertext);
+        let (mut key, mut r) = g(&[&m[..], hash]);
         let mut rejection = [0u8; 32];
         let mut j = Shake256::new();
         j.absorb(z);
         j.absorb(ciphertext);
         j.squeeze(&mut rejection);
-        let reencrypted = pke_encrypt(&ek, &m, &r);
+        let reencrypted = pke_encrypt(&ek, &self.matrix, &m, &r);
         let equal = ciphertext
             .iter()
             .zip(&reencrypted)
@@ -661,13 +747,13 @@ impl DecapsulationKey {
         // mask = 0xff when the ciphertexts differ.
         let differ = core::hint::black_box(((u16::from(equal) + 0xff) >> 8) as u8);
         let mask = 0u8.wrapping_sub(differ);
-        for (k, rejected) in shared.0.iter_mut().zip(&rejection) {
+        for (k, rejected) in key.iter_mut().zip(&rejection) {
             *k = (*k & !mask) | (rejected & mask);
         }
         zeroize::bytes(&mut m);
         zeroize::bytes(&mut r);
         zeroize::bytes(&mut rejection);
-        Ok(shared)
+        Ok(SharedSecret(key))
     }
 }
 
@@ -678,14 +764,13 @@ pub fn generate(seed: &[u8; KEY_SEED_LEN]) -> (DecapsulationKey, EncapsulationKe
     let mut d = [0u8; 32];
     d.copy_from_slice(&seed[..32]);
     let mut ek = [0u8; ENCAPSULATION_KEY_LEN];
-    let mut key = DecapsulationKey([0u8; DECAPSULATION_KEY_LEN]);
-    let dk = &mut key.0;
-    pke_keygen(&d, &mut ek, &mut dk[..EK_OFFSET]);
+    let mut dk = [0u8; DECAPSULATION_KEY_LEN];
+    let matrix = pke_keygen(&d, &mut ek, &mut dk[..EK_OFFSET]);
     dk[EK_OFFSET..HASH_OFFSET].copy_from_slice(&ek);
     dk[HASH_OFFSET..Z_OFFSET].copy_from_slice(&h(&ek));
     dk[Z_OFFSET..].copy_from_slice(&seed[32..]);
     zeroize::bytes(&mut d);
-    (key, EncapsulationKey(ek))
+    (DecapsulationKey { bytes: dk, matrix }, EncapsulationKey(ek))
 }
 
 /// A 32-byte ML-KEM shared secret, wiped on drop.

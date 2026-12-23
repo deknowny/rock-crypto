@@ -426,3 +426,35 @@ fn sub(left: [u64; 3], right: [u64; 3]) -> [u64; 3] {
     let word2 = left[2] - right[2] - u64::from(borrow1) - u64::from(borrow2);
     [word0, word1, word2]
 }
+
+/// The 64-bit (44-bit limb, two-block) scalar backend against the 5x26 reference on
+/// worst-case limb values: an all-ones key (largest clamped `r`, pad forcing the final
+/// carry), all-ones and all-zero messages, odd and even block counts (pair loop plus single
+/// block) and random update partitions.
+#[test]
+fn wide_context_matches_reference_on_extreme_values() {
+    let mut seed = 0x5eed_u64;
+    for key in [[0xffu8; KEY_LEN], [0u8; KEY_LEN], {
+        let mut key = [0xffu8; KEY_LEN];
+        key[16..].fill(0);
+        key
+    }] {
+        for fill in [0x00u8, 0xff] {
+            for message_len in [0usize, 1, 15, 16, 17, 31, 32, 33, 48, 64, 65, 1000, 4097] {
+                let message = vec![fill; message_len];
+                let expected = super::portable::sign(&key, &message);
+                let mut context = Context::new(key);
+                let mut rest = &message[..];
+                while !rest.is_empty() {
+                    let mut step = [0u8; 1];
+                    fill_pseudorandom(&mut seed, &mut step);
+                    let take = (usize::from(step[0]) % 70).min(rest.len());
+                    context.update(&rest[..take]);
+                    rest = &rest[take..];
+                }
+                assert_eq!(context.finish().as_bytes(), &expected, "len {message_len}");
+                assert_eq!(sign(key, &message).as_bytes(), &expected);
+            }
+        }
+    }
+}

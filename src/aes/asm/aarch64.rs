@@ -2,7 +2,7 @@
 //!
 //! The kernels are `#[target_feature(enable = "aes")]` Rust functions over
 //! `core::arch::aarch64` intrinsics. A [`Keys`] value can only be built by
-//! [`Keys::empty`], which first confirms the CPU has the `aes` feature (at
+//! [`Keys::new`], which first confirms the CPU has the `aes` feature (at
 //! compile time via `cfg(target_feature = "aes")`, which every Apple arm64
 //! target has, or at run time when `std` is enabled). Every
 //! `unsafe` call below therefore rests on one fact: a `Keys` exists, so the
@@ -22,6 +22,7 @@ use core::arch::aarch64::{
 };
 
 use crate::aes::portable::{MAX_ROUNDS, RoundKeys};
+use crate::sha2::asm::compress256_sha2;
 use crate::zeroize;
 
 /// Number of blocks interleaved by the parallel kernels. AESE+AESMC fuse into
@@ -43,35 +44,29 @@ pub(crate) struct Keys {
 }
 
 impl Keys {
-    /// Room for the round keys, or `None` when the CPU lacks the `aes` feature.
-    /// [`Self::expand`] fills it where it finally lives, because a move would
-    /// leave a copy of the keys on the stack.
-    pub(crate) fn empty() -> Option<Self> {
-        crate::cpu::aes().then_some(Self {
-            enc: [[0u8; 16]; MAX_ROUNDS + 1],
-            dec: [[0u8; 16]; MAX_ROUNDS + 1],
-            rounds: 0,
-        })
-    }
-
-    /// Expands `key` (16 or 32 bytes) with the hardware path.
-    pub(crate) fn expand(&mut self, key: &[u8]) {
+    /// Expands `key` (16 or 32 bytes) with the hardware path, or returns
+    /// `None` when the CPU lacks the `aes` feature.
+    pub(crate) fn new(key: &[u8]) -> Option<Self> {
+        if !crate::cpu::aes() {
+            return None;
+        }
         let rounds = match key.len() {
             16 => 10,
             32 => 14,
             _ => unreachable!("typed AES keys are 16 or 32 bytes"),
         };
-        self.rounds = rounds;
-        let Self { enc, dec, .. } = self;
-        // SAFETY: a `Keys` value proves the `aes` feature (see module docs).
+        let mut enc = [[0u8; 16]; MAX_ROUNDS + 1];
+        let mut dec = [[0u8; 16]; MAX_ROUNDS + 1];
+        // SAFETY: the `aes` feature was confirmed just above.
         unsafe {
             if rounds == 10 {
-                expand128(key.try_into().expect("16 bytes"), enc);
+                expand128(key.try_into().expect("16 bytes"), &mut enc);
             } else {
-                expand256(key.try_into().expect("32 bytes"), enc);
+                expand256(key.try_into().expect("32 bytes"), &mut enc);
             }
-            invert(enc, rounds, dec);
+            invert(&enc, rounds, &mut dec);
         }
+        Some(Self { enc, dec, rounds })
     }
 
     /// Byte round keys, for cross-checking against the portable expansion.
@@ -118,6 +113,29 @@ impl Keys {
                 _ => ige::<14, false>(&self.dec, iv, blocks),
             }
         }
+    }
+
+    /// IGE decryption of whole 64-byte groups together with SHA-256 of the
+    /// plaintext. Returns `false`, with nothing done, when the CPU lacks the
+    /// SHA-256 instructions.
+    pub(crate) fn ige_decrypt_sha256(
+        &self,
+        iv: &[u8; 32],
+        groups: &mut [[u8; 64]],
+        state: &mut [u32; 8],
+    ) -> bool {
+        if !crate::cpu::sha2() {
+            return false;
+        }
+        // SAFETY: a `Keys` value proves the AES instructions and the check
+        // above the SHA-256 ones.
+        unsafe {
+            match self.rounds {
+                10 => ige_decrypt_sha256::<10>(&self.dec, iv, groups, state),
+                _ => ige_decrypt_sha256::<14>(&self.dec, iv, groups, state),
+            }
+        }
+        true
     }
 
     pub(crate) fn cbc_encrypt(&self, iv: &mut [u8; 16], blocks: &mut [[u8; 16]]) {
@@ -376,6 +394,48 @@ fn ige<const R: usize, const ENCRYPT: bool>(
         store(block, veorq_u8(t, pending));
         state = t;
         previous_in = input;
+    }
+}
+
+/// IGE decryption with SHA-256 of the plaintext, one 64-byte group behind.
+///
+/// Both chains are sequential and limited by instruction latency, not by the
+/// number of execution units, so an out-of-order core overlaps the decryption
+/// of group `i` with the hashing of group `i - 1`: the pair costs little more
+/// than the slower of the two.
+#[target_feature(enable = "aes,sha2")]
+fn ige_decrypt_sha256<const R: usize>(
+    round_keys: &RoundKeys,
+    iv: &[u8; 32],
+    groups: &mut [[u8; 64]],
+    hash: &mut [u32; 8],
+) {
+    let keys = load_keys(round_keys);
+    let (c_iv, p_iv) = iv.split_at(16);
+    // The chain of `ige` above: previous output == state ^ pending.
+    let mut state = load(p_iv.try_into().expect("16 bytes"));
+    let mut pending = vdupq_n_u8(0);
+    let mut previous_in = load(c_iv.try_into().expect("16 bytes"));
+    for index in 0..groups.len() {
+        for block in groups[index].as_chunks_mut::<16>().0 {
+            let input = load(block);
+            let first_key = veorq_u8(veorq_u8(keys[0], input), pending);
+            let mut t = vaesimcq_u8(vaesdq_u8(state, first_key));
+            for key in &keys[1..R - 1] {
+                t = vaesimcq_u8(vaesdq_u8(t, *key));
+            }
+            t = vaesdq_u8(t, keys[R - 1]);
+            pending = veorq_u8(keys[R], previous_in);
+            store(block, veorq_u8(t, pending));
+            state = t;
+            previous_in = input;
+        }
+        if index > 0 {
+            compress256_sha2(hash, core::slice::from_ref(&groups[index - 1]));
+        }
+    }
+    if let Some(last) = groups.last() {
+        compress256_sha2(hash, core::slice::from_ref(last));
     }
 }
 

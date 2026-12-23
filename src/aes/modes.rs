@@ -9,7 +9,9 @@
 //! whole number of 16-byte blocks with [`InvalidLength`] and leave the buffer
 //! untouched; they never panic on caller-controlled lengths.
 
+use super::sealed::Schedule;
 use super::{BLOCK_LEN, BlockCipher, InvalidLength, whole_blocks};
+use crate::sha2::Sha256;
 use crate::zeroize;
 
 /// Length in bytes of an IGE IV (`C_{-1} || P_{-1}`).
@@ -44,6 +46,72 @@ pub fn ige_decrypt<C: BlockCipher>(
     let blocks = whole_blocks(data)?;
     cipher.schedule().ige_decrypt(iv, blocks);
     Ok(())
+}
+
+/// AES-IGE decryption in place that also absorbs the plaintext into `hash`.
+///
+/// The result is that of [`ige_decrypt`] followed by `hash.update(data)`.
+/// MTProto 2.0 needs both for every received message: `msg_key` is a SHA-256
+/// over 32 bytes of the authorization key and the plaintext. Where the CPU has
+/// AES and SHA-256 instructions the two run at the same time.
+///
+/// The plaintext is not authenticated until the caller has compared the
+/// digest. Returns [`InvalidLength`] like [`ige_decrypt`]; neither `data` nor
+/// `hash` change then.
+pub fn ige_decrypt_sha256<C: BlockCipher>(
+    cipher: &C,
+    iv: &[u8; IGE_IV_LEN],
+    data: &mut [u8],
+    hash: &mut Sha256,
+) -> Result<(), InvalidLength> {
+    whole_blocks(data)?;
+    let schedule = cipher.schedule();
+    // The kernel takes whole hash blocks: first complete the buffered one,
+    // if that is a whole number of AES blocks.
+    let head = hash.bytes_to_block_boundary();
+    if head.is_multiple_of(BLOCK_LEN) && data.len() >= head + 64 {
+        let mut iv = *iv;
+        let (first, rest) = data.split_at_mut(head);
+        decrypt_and_hash(schedule, &mut iv, first, hash);
+        let (groups, tail) = rest.as_chunks_mut::<64>();
+        // The next IV, saved before the ciphertext is overwritten.
+        let mut next_iv = [0u8; IGE_IV_LEN];
+        let last = groups.len() - 1;
+        next_iv[..16].copy_from_slice(&groups[last][48..]);
+        let fused = hash.absorb_blocks_with(groups.len(), |state| {
+            schedule.ige_decrypt_sha256(&iv, groups, state)
+        });
+        if fused {
+            next_iv[16..].copy_from_slice(&groups[last][48..]);
+            decrypt_and_hash(schedule, &mut next_iv, tail, hash);
+        } else {
+            decrypt_and_hash(schedule, &mut iv, rest, hash);
+        }
+        zeroize::bytes(&mut iv);
+        zeroize::bytes(&mut next_iv);
+    } else {
+        let mut iv = *iv;
+        decrypt_and_hash(schedule, &mut iv, data, hash);
+        zeroize::bytes(&mut iv);
+    }
+    Ok(())
+}
+
+/// Decrypts whole blocks, hashes the plaintext and moves `iv` past them.
+fn decrypt_and_hash(
+    schedule: &Schedule,
+    iv: &mut [u8; IGE_IV_LEN],
+    data: &mut [u8],
+    hash: &mut Sha256,
+) {
+    let blocks = data.as_chunks_mut::<BLOCK_LEN>().0;
+    let Some(&last_cipher) = blocks.last() else {
+        return;
+    };
+    schedule.ige_decrypt(iv, blocks);
+    iv[..16].copy_from_slice(&last_cipher);
+    iv[16..].copy_from_slice(&blocks[blocks.len() - 1]);
+    hash.update(data);
 }
 
 /// AES-CBC encryption in place, without padding.

@@ -19,7 +19,8 @@
 //! uses the ARMv8 SHA-256 instructions (`SHA256H`, `SHA256H2`, `SHA256SU0`,
 //! `SHA256SU1`) when runtime detection reports `sha2`, and SHA-384/512 use the
 //! ARMv8.2 SHA-512 instructions when it reports `sha3` (Apple M-series and
-//! other cores with FEAT_SHA512). Every other target, and portable builds, use
+//! other cores with FEAT_SHA512). On x86_64, SHA-256 uses the SHA extensions
+//! (`SHA256RNDS2`, `SHA256MSG1`, `SHA256MSG2`) when the CPU has them. Every other target, and portable builds, use
 //! the safe Rust implementation. See `audit/sha2.md`.
 //!
 //! # Zeroization
@@ -33,11 +34,15 @@ use crate::zeroize;
 mod portable;
 
 #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
-mod asm;
+pub(crate) mod asm;
+#[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+pub(crate) mod shani;
 
 #[cfg(test)]
 mod tests;
 
+/// SHA-224 digest length in bytes.
+pub const SHA224_OUTPUT_LEN: usize = 28;
 /// SHA-256 digest length in bytes.
 pub const SHA256_OUTPUT_LEN: usize = 32;
 /// SHA-384 digest length in bytes.
@@ -58,6 +63,17 @@ const SHA256_IV: [u32; 8] = [
     0x9b05_688c,
     0x1f83_d9ab,
     0x5be0_cd19,
+];
+
+const SHA224_IV: [u32; 8] = [
+    0xc105_9ed8,
+    0x367c_d507,
+    0x3070_dd17,
+    0xf70e_5939,
+    0xffc0_0b31,
+    0x6858_1511,
+    0x64f9_8fa7,
+    0xbefa_4fa4,
 ];
 
 const SHA384_IV: [u64; 8] = [
@@ -193,6 +209,35 @@ impl Sha256 {
         let state = &mut self.state;
         self.buffer
             .absorb(data, |blocks| compress256(state, blocks));
+    }
+
+    /// How many bytes complete the buffered block (0 when none is buffered).
+    pub(crate) fn bytes_to_block_boundary(&self) -> usize {
+        (SHA256_BLOCK_LEN - self.buffer.len) % SHA256_BLOCK_LEN
+    }
+
+    /// Accounts for `blocks` whole blocks that `compress` absorbs into the
+    /// chaining value itself. `compress` returns whether it did.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a partial block is buffered, or like [`Self::update`].
+    pub(crate) fn absorb_blocks_with(
+        &mut self,
+        blocks: usize,
+        compress: impl FnOnce(&mut [u32; 8]) -> bool,
+    ) -> bool {
+        assert_eq!(self.buffer.len, 0);
+        let total_len = self
+            .total_len
+            .checked_add((blocks * SHA256_BLOCK_LEN) as u64)
+            .filter(|&len| len < (1u64 << 61))
+            .expect("SHA-256 input exceeds 2^64 bits");
+        let done = compress(&mut self.state);
+        if done {
+            self.total_len = total_len;
+        }
+        done
     }
 
     /// Consumes the context and returns the 32-byte digest.
@@ -425,6 +470,20 @@ pub fn sha256(data: &[u8]) -> [u8; SHA256_OUTPUT_LEN] {
     context.finish()
 }
 
+/// One-shot SHA-224 of `data`: SHA-256 with another initial value, the last
+/// word of the output dropped (FIPS 180-4 section 5.3.2).
+#[must_use]
+pub fn sha224(data: &[u8]) -> [u8; SHA224_OUTPUT_LEN] {
+    let mut context = Sha256::new();
+    context.state = SHA224_IV;
+    context.update(data);
+    let mut full = context.finish();
+    let mut out = [0; SHA224_OUTPUT_LEN];
+    out.copy_from_slice(&full[..SHA224_OUTPUT_LEN]);
+    zeroize::bytes(&mut full);
+    out
+}
+
 /// One-shot SHA-384 of `data`.
 #[must_use]
 pub fn sha384(data: &[u8]) -> [u8; SHA384_OUTPUT_LEN] {
@@ -443,7 +502,7 @@ pub fn sha512(data: &[u8]) -> [u8; SHA512_OUTPUT_LEN] {
 
 /// SHA-256 compression dispatch.
 ///
-/// The AArch64 path is selected by runtime CPU detection, which depends only
+/// The accelerated path is selected by runtime CPU detection, which depends only
 /// on the machine, never on data.
 #[inline]
 fn compress256(state: &mut [u32; 8], blocks: &[[u8; SHA256_BLOCK_LEN]]) {
@@ -453,6 +512,11 @@ fn compress256(state: &mut [u32; 8], blocks: &[[u8; SHA256_BLOCK_LEN]]) {
             asm::compress256(state, blocks);
             return;
         }
+    }
+    #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+    if shani::available() {
+        shani::compress256(state, blocks);
+        return;
     }
     portable::compress256(state, blocks);
 }

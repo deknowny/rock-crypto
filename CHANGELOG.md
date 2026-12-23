@@ -17,7 +17,9 @@ Not audited; not published. Licensed under MIT OR Apache-2.0.
 - X25519 (RFC 7748) and Ed25519 (RFC 8032) on shared curve25519 arithmetic.
 - ECDH on P-256/P-384, ECDSA verification (fixed and strict DER) and RFC 6979
   signing, on a const-generic Montgomery implementation with complete formulas.
-- SHA-1 and HMAC-SHA1 (legacy).
+- SHA-1 and HMAC-SHA1 (legacy); SHA-1 implements `hash::Hash`, so HKDF works over it.
+- MD5 (legacy), SHA-224, BLAKE3 (hash, keyed hash, key derivation),
+  XChaCha20-Poly1305 and HChaCha20.
 - AES-128/256: bitsliced constant-time portable backend and AArch64 AES
   instruction backend; IGE, seekable CTR and CBC modes.
 - Constant-time fixed-width bignum (2048/4096-bit) with Montgomery modexp; raw
@@ -25,11 +27,20 @@ Not audited; not published. Licensed under MIT OR Apache-2.0.
 - Wycheproof, NIST CAVP, RFC and ring vectors in `tests/data/`; oracle tests
   against ring, OpenSSL and RustCrypto.
 - dudect-style harnesses and benchmarks for every primitive (`examples/`).
+- x86_64 kernels: AES-NI, PCLMULQDQ GHASH, SHA-256 and SHA-1 on the SHA extensions. AArch64 kernels:
+  PMULL GHASH, SHA-1.
+- `aes::modes::ige_decrypt_sha256`: AES-IGE decryption and SHA-256 of the plaintext in one pass.
+- Faster Poly1305 on 64-bit targets, ML-KEM transform, Keccak and ECDSA verification; SHA-256 on
+  AArch64 level with ring.
+- Checks of the compiled code for jumps and addresses that depend on secrets (`ct-check`), all
+  applicable Wycheproof files and random inputs against OpenSSL and RustCrypto (`conformance`),
+  memory-access checks, Miri and fuzzing.
 - GitHub Actions: rustfmt, clippy, tests in default / no-default-features /
   portable modes on x86_64 Linux, AArch64 Linux and AArch64 macOS (macos-latest); compile
   checks for s390x (big-endian), i686 and wasm32; MSRV build; docs;
   cargo-deny (advisories, bans, licences, sources); manual bench/dudect
   workflow.
+- Fixed: the time of P-256 and P-384 operations depended on the secret scalar in optimized builds.
 - Dual licence MIT OR Apache-2.0 (LICENSE-MIT, LICENSE-APACHE).
 - `rust-toolchain.toml` pinned to the latest stable Rust.
 

@@ -286,3 +286,61 @@ fn portable_compression_matches_ring_via_padding() {
         );
     }
 }
+
+#[test]
+fn sha224_fips_examples() {
+    // FIPS 180-2 change notice 1: one block, two blocks; plus the empty message.
+    for (message, digest) in [
+        (
+            "",
+            "d14a028c2a3a2bc9476102bb288234c415a2b01f828ea62ac5b3e42f",
+        ),
+        (
+            "abc",
+            "23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7",
+        ),
+        (
+            "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
+            "75388b16512776cc5dba5da1fd890150b0c6455cb4f58b1952522525",
+        ),
+    ] {
+        assert_eq!(
+            super::sha224(message.as_bytes()).to_vec(),
+            crate::test_util::hex(digest),
+            "{message}"
+        );
+    }
+}
+
+#[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+#[test]
+fn sha_extensions_match_portable_compression() {
+    // Random chaining values and extreme words, independent of buffering.
+    // CPUs without the extensions never select the kernel.
+    if !shani::available() {
+        std::eprintln!("SHA extensions are not available: kernel not tested");
+        return;
+    }
+    let mut rng = TestRng::new(0x7836_7368_616e_6921);
+    for blocks in [0usize, 1, 2, 3, 7, 16] {
+        for round in 0..64 {
+            let mut data = vec![[0u8; SHA256_BLOCK_LEN]; blocks];
+            for block in &mut data {
+                match round {
+                    0 => block.fill(0),
+                    1 => block.fill(0xff),
+                    _ => rng.fill(block),
+                }
+            }
+            let mut state: [u32; 8] = match round {
+                0 => [0; 8],
+                1 => [u32::MAX; 8],
+                _ => core::array::from_fn(|_| rng.next_u64() as u32),
+            };
+            let mut expected = state;
+            portable::compress256(&mut expected, &data);
+            shani::compress256(&mut state, &data);
+            assert_eq!(state, expected, "blocks={blocks} round={round}");
+        }
+    }
+}

@@ -15,10 +15,11 @@
 //!
 //! No function branches on, or indexes memory by, element values. Carries
 //! and borrows become all-zero/all-one masks with arithmetic only, the masks
-//! pass through [`black_box`], and conditional operations take a [`Mask`]. Inversion is Fermat's little
-//! theorem with the public exponent `m - 2` (fixed 4-bit window: the window
-//! values come from the public exponent, never from the element). Decoding
-//! reports whether the input was canonical; that bit is the only output that
+//! pass through [`black_box`], and conditional operations take a [`Mask`].
+//! Inversion is Fermat's little theorem with the public exponent `m - 2`
+//! (fixed 4-bit window: the window values come from the public exponent,
+//! never from the element). Decoding reports whether the input was
+//! canonical; that bit is the only output that
 //! depends on the value, and callers treat it as public (it is the
 //! accept/reject result). See `audit/nist.md`.
 //!
@@ -304,6 +305,16 @@ impl<F: FieldParams<N>, const N: usize> Elem<F, N> {
         let (value, ok) = Self::from_be_bytes_ct(bytes);
         // The canonical/non-canonical outcome is the public result.
         if ok.bit() == 1 { Some(value) } else { None }
+    }
+
+    /// Canonical little-endian limbs to an element, or `None` if they are
+    /// `>= m`. For public values (the canonical check is the public result).
+    pub(crate) fn from_limbs_vartime(limbs: &[u64; N]) -> Option<Self> {
+        if Self::is_canonical(limbs).bit() == 1 {
+            Some(Self::from_canonical_limbs(*limbs))
+        } else {
+            None
+        }
     }
 
     /// Decodes any `8 N` big-endian bytes, reducing mod `m` (one masked

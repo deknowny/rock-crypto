@@ -181,10 +181,9 @@ macro_rules! ecdh_curve {
                 /// was parsed and `d Q` is never the identity.
                 #[must_use]
                 pub fn agree(&self, peer: &PublicKey) -> SharedSecret {
-                    // Written in place: a separate array would stay on the stack.
-                    let mut shared = SharedSecret([0u8; SHARED_SECRET_LEN]);
-                    agree_core::<$curve, $limbs>(&self.0, &peer.0, &mut shared.0);
-                    shared
+                    let mut out = [0u8; SHARED_SECRET_LEN];
+                    agree_core::<$curve, $limbs>(&self.0, &peer.0, &mut out);
+                    SharedSecret(out)
                 }
             }
 

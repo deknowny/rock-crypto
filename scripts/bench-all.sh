@@ -16,7 +16,7 @@ fi
 echo "== rustc: $(rustc --version)"
 cargo build --locked --release --examples
 if [ "$what" != dudect ]; then
-  for ex in sha2_bench chacha20_bench chacha20poly1305_bench poly1305_matrix_bench aes_bench curve25519_bench nist_bench bignum_bench; do
+  for ex in hot_paths_bench sha2_bench chacha20_bench chacha20poly1305_bench poly1305_matrix_bench aes_bench curve25519_bench nist_bench bignum_bench; do
     echo "::group::$ex"
     cargo run --locked --release --example "$ex"
     echo "::endgroup::"
