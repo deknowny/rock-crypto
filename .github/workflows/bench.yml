@@ -16,6 +16,10 @@ on:
         options: [all, bench, dudect, timing]
         default: all
 
+concurrency:
+  group: bench-${{ github.ref }}-${{ inputs.what }}-${{ inputs.runner }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
