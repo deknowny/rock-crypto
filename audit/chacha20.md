@@ -148,7 +148,7 @@ Tail handling:
 What this implies for `rock`:
 
 1. Replace the `umov` scalar store schedule with a vendor-style transpose and
-   vector XOR/store schedule. Done: `rock_chacha20_xor4_aarch64` now uses
+   vector XOR/store schedule. Done: `xor4.s` now uses
    `zip1`/`zip2` plus vector `ld1/eor/st1` for complete 4-block groups.
 2. Use a vendor-style byte table for rotate-by-8 instead of three
    `shl/ushr/orr` instructions. Done: the AArch64 asm now loads a fixed
@@ -164,12 +164,12 @@ What this implies for `rock`:
    Not done yet; vendor code keeps invariant vectors live or offloaded once and
    only advances counters.
 6. Implement a real `4xNEON + 1xIALU` kernel before a larger `6xNEON + 2xIALU`
-   kernel. Done for the medium path: `rock_chacha20_xor5_aarch64` processes
+   kernel. Done for the medium path: `xor5.s` processes
    counter `c` in scalar GPRs and counters `c+1..c+4` in NEON lanes. The scalar
    and vector quarter-rounds are paired inside each double-round, which is the
    key scheduling property missing from the previous pure 4-block NEON kernel.
 7. Treat `6xNEON + 2xIALU` and SVE as CPU-selected work. The accepted long path
-   now has a rock-native `rock_chacha20_xor8_aarch64` 512-byte boundary: six
+   now has a rock-native `xor8.s` 512-byte boundary: six
    horizontal NEON blocks plus two scalar IALU blocks. The first sequential
    version was slower; the accepted version follows the vendor half-schedule:
    five NEON double-rounds are interleaved with a complete scalar block, that

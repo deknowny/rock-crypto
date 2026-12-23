@@ -125,7 +125,7 @@ CSVs are in the `bench.yml` run logs.
 | --- | --- | ---: | ---: | ---: |
 | SHA-256, 16 KiB | ring | 7.37× → 1.00× | 1.30× → 1.02× | 1.14× |
 | SHA-512, 16 KiB | ring | 1.49× → 1.37× | 1.02× → 1.03× | 0.99× |
-| ChaCha20-Poly1305 seal, 64 B | ring | 1.29× | 1.82× | — |
+| ChaCha20-Poly1305 seal, 64 B | ring | 1.29× → 1.85× | 1.82× → 1.74× | — |
 | ChaCha20-Poly1305 seal, 16 KiB | ring | 1.57× → 1.36× | 1.39× → 1.09× | — |
 | AES-256-CTR, 16 KiB | OpenSSL | 44.06× → 0.84× | 0.73× → 0.66× | 0.72× |
 | AES-256-IGE decrypt, 16 KiB | OpenSSL | 3.19× → 0.06× | 0.16× → 0.13× | 0.18× |
@@ -157,6 +157,11 @@ Takeaways:
 - The IGE gap says more about OpenSSL than about rock: OpenSSL's IGE does not use the AES
   instructions. The `aes` crate, which does, is 1.2–1.4× slower than rock on the same runners.
 - P-256 with a secret scalar is 2–10× slower than ring: there is no precomputed generator table.
+- Clearing the stack after an operation is part of these times. In one program on one x86_64 machine
+  (Xeon 6975P-C), before and after: a new AES-256 key 0.83 → 0.94 µs, a new
+  AES-256-GCM key 0.91 → 1.06 µs, X25519, P-256, P-384 and ML-KEM within 1%. ChaCha20-Poly1305 of
+  64 B did not change by more than 1% there either, so the larger ratio in the table is probably
+  due to the other CPU of that run.
 - ChaCha20-Poly1305 computes both parts in one pass on messages of 512 bytes (AArch64) or 1 KiB
   (x86_64, AVX2) and more. The earlier figures for it here were wrong: the benchmark also timed a
   copy and a checksum of the whole buffer. The table has the corrected ones; Apple Silicon was not

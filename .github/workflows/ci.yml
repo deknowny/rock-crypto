@@ -114,6 +114,9 @@ jobs:
           persist-credentials: false
       - run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: no global symbols, which clash when a program has two versions of this crate
+        run: |
+          if grep -rnE '\.globa?l|global_asm|no_mangle|export_name' src; then exit 1; fi
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo clippy --locked --all-targets --no-default-features -- -D warnings
       - run: cargo clippy --locked --all-targets --features portable -- -D warnings

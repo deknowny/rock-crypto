@@ -236,7 +236,7 @@ fn main() {
         out.clear();
     });
     check("chacha20poly1305 short", &secret(32), |s, out| {
-        out.resize(100, 7);
+        out.resize(255, 7);
         let key = chapoly::Key::copy_from_slice(s);
         let nonce = chapoly::Nonce::new([1; 12]);
         black_box(
