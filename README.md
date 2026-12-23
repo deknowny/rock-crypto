@@ -32,22 +32,21 @@ GHASH multiplication, is a Rust adaptation of BearSSL code: see [THIRD_PARTY.md]
 > value, until an external audit is done.** APIs may change without notice.
 
 Known open items: P-256/P-384 secret-scalar paths show a timing signal in
-dudect on Linux runners (see «Performance»); no AES-NI/SHA-NI backends
-on x86_64 yet; per-primitive notes in `audit/*.md`.
+dudect on Linux runners (see «Performance»); per-primitive notes in `audit/*.md`.
 
 ## Primitives
 
 | Module | Primitive | Backends | Notes |
 | --- | --- | --- | --- |
-| `sha1` | SHA-1, HMAC-SHA1 | portable | legacy (MTProto, TURN) |
+| `sha1` | SHA-1, HMAC-SHA1 | portable, AArch64 SHA1 instructions, x86_64 SHA extensions | legacy (MTProto, TURN) |
 | `md5` | MD5 (RFC 1321) | portable | broken, only where an old protocol fixes it |
 | `blake3` | BLAKE3: hash, keyed hash, key derivation | portable | for short inputs; the designers' vectors |
-| `sha2` | SHA-224, SHA-256, SHA-384, SHA-512 | portable, AArch64 SHA2/SHA512 instructions | |
+| `sha2` | SHA-224, SHA-256, SHA-384, SHA-512 | portable, AArch64 SHA2/SHA512 instructions, x86_64 SHA extensions (SHA-224/256) | |
 | `hmac`, `hkdf` | HMAC, HKDF (RFC 2104, RFC 5869) | generic over `hash::Hash` | constant-time tag check |
 | `chacha20` | ChaCha20 (RFC 8439) | portable, AArch64 NEON, x86_64 SIMD | |
 | `poly1305` | Poly1305 (RFC 8439) | portable | |
-| `aead` | ChaCha20-Poly1305, XChaCha20-Poly1305, AES-128/256-GCM | composes the above; GHASH constant-time (BearSSL ctmul64 construction) | zeroes output on failure |
-| `aes` | AES-128/256 block, IGE, CTR (seekable), CBC | bitsliced constant-time portable, AArch64 AES instructions | |
+| `aead` | ChaCha20-Poly1305, XChaCha20-Poly1305, AES-128/256-GCM | composes the above; GHASH on AArch64 PMULL and x86_64 PCLMULQDQ, else constant-time portable (BearSSL ctmul64 construction) | zeroes output on failure |
+| `aes` | AES-128/256 block, IGE, CTR (seekable), CBC | bitsliced constant-time portable, AArch64 AES instructions, x86_64 AES-NI | IGE decryption can hash the plaintext with SHA-256 in the same pass |
 | `x25519` | X25519 (RFC 7748) | portable | rejects all-zero shared secret |
 | `ed25519` | Ed25519 sign/verify (RFC 8032) | portable | verification accepts exactly what ring 0.17 accepts |
 | `ecdh` | ECDH P-256, P-384 | portable | complete formulas, constant-time scalar mult |
@@ -104,9 +103,11 @@ omit `asm` or enable `portable`.
 
 ## Performance
 
-Measured on 2026-12-13 by the `bench.yml` workflow on GitHub runners (Rust 1.100.1, `--release`): x86_64 — `ubuntu-latest` (Ubuntu 26.04,
-Azure), AArch64 Linux — `ubuntu-24.04-arm`, Apple Silicon — `macos-latest`
-(macos-26-arm64).
+Measured by the `bench.yml` workflow on GitHub runners (Rust 1.100.1, `--release`): x86_64 — `ubuntu-latest`,
+AArch64 Linux — `ubuntu-24.04-arm`, Apple Silicon — `macos-latest` (macos-26-arm64). The Linux columns
+show 2026-12-13 → 2026-12-23; the P-256 rows were not measured again. The Apple Silicon column is from 2026-12-13, before the hardware
+kernels of 2026-12-23. The x86_64 runners of the two dates had different CPUs, so a small change in
+that column means nothing.
 
 Each number is **rock time / reference time** (below 1 — rock is faster, above
 1 — slower). Reference: `ring` 0.17.14 where it has the primitive; OpenSSL (the
@@ -116,43 +117,41 @@ CSVs are in the `bench.yml` run logs.
 
 | Primitive | vs | x86_64 (ubuntu-latest) | AArch64 Linux (ubuntu-24.04-arm) | Apple Silicon (macos-latest) |
 | --- | --- | ---: | ---: | ---: |
-| SHA-256, 16 KiB | ring | 7.37× | 1.30× | 1.14× |
-| SHA-512, 16 KiB | ring | 1.49× | 1.02× | 0.99× |
-| ChaCha20-Poly1305 seal, 64 B | ring | 1.78× | 1.74× | 1.78× |
-| ChaCha20-Poly1305 seal, 16 KiB | ring | 1.45× | 1.30× | 1.44× |
-| AES-256-CTR, 16 KiB | OpenSSL | 44.06× | 0.73× | 0.72× |
-| AES-256-IGE decrypt, 16 KiB | OpenSSL | 3.19× | 0.16× | 0.18× |
-| AES-256-IGE encrypt, 16 KiB | OpenSSL | 4.02× | 0.15× | 0.20× |
-| X25519 agree | ring | 1.12× | 1.26× | 0.98× |
-| Ed25519 sign | ring | 1.01× | 0.86× | 1.01× |
-| Ed25519 verify | ring | 1.25× | 1.26× | 1.11× |
+| SHA-256, 16 KiB | ring | 7.37× → 1.00× | 1.30× → 1.02× | 1.14× |
+| SHA-512, 16 KiB | ring | 1.49× → 1.37× | 1.02× → 1.03× | 0.99× |
+| ChaCha20-Poly1305 seal, 64 B | ring | 1.78× → 1.68× | 1.74× → 1.83× | 1.78× |
+| ChaCha20-Poly1305 seal, 16 KiB | ring | 1.45× → 1.17× | 1.30× → 1.23× | 1.44× |
+| AES-256-CTR, 16 KiB | OpenSSL | 44.06× → 0.84× | 0.73× → 0.66× | 0.72× |
+| AES-256-IGE decrypt, 16 KiB | OpenSSL | 3.19× → 0.06× | 0.16× → 0.13× | 0.18× |
+| AES-256-IGE encrypt, 16 KiB | OpenSSL | 4.02× → 0.10× | 0.15× → 0.13× | 0.20× |
+| X25519 agree | ring | 1.12× → 1.00× | 1.26× → 1.19× | 0.98× |
+| Ed25519 sign | ring | 1.01× → 0.96× | 0.86× → 0.91× | 1.01× |
+| Ed25519 verify | ring | 1.25× → 1.23× | 1.26× → 1.23× | 1.11× |
 | P-256 ECDH agree | ring | 2.49× | 2.47× | 2.34× |
 | P-256 public key (base mult) | ring | 10.01× | 9.05× | 8.67× |
 | ECDSA P-256 sign | ring | 7.47× | 6.42× | 6.36× |
 | ECDSA P-256 verify | ring | 2.69× | 2.61× | 2.65× |
-| P-384 ECDH agree | ring | 1.17× | 1.18× | 1.26× |
-| ECDSA P-384 verify | ring | 0.74× | 0.76× | 0.82× |
-| modexp 2048, secret exponent (DH/SRP) | OpenSSL | 2.46× | 2.08× | 2.16× |
-| modexp 2048, e=65537 (RSA public) | OpenSSL | 1.72× | 1.32× | 1.47× |
+| P-384 ECDH agree | ring | 1.17× → 1.43× | 1.18× → 1.18× | 1.26× |
+| ECDSA P-384 verify | ring | 0.74× → 0.64× | 0.76× → 0.50× | 0.82× |
+| modexp 2048, secret exponent (DH/SRP) | OpenSSL | 2.46× → 1.90× | 2.08× → 2.01× | 2.16× |
+| modexp 2048, e=65537 (RSA public) | OpenSSL | 1.72× → 1.32× | 1.32× → 1.31× | 1.47× |
 
-The x86_64 ChaCha20-Poly1305 rows were measured with a Poly1305 assembly backend that is no longer in
-this crate; the portable Poly1305 used now is slower there.
+Without a reference in the same run, 16 KiB, 2026-12-23:
+
+| Operation | x86_64 (Xeon 6975P-C) | AArch64 Linux |
+| --- | ---: | ---: |
+| AES-128-GCM seal | 5.6 GB/s | 3.7 GB/s |
+| AES-256-GCM seal | 4.7 GB/s | 3.2 GB/s |
+| AES-256-IGE decrypt, then SHA-256 | 21.3 µs | 17.2 µs |
+| the same in one pass (`ige_decrypt_sha256`) | 13.3 µs | 11.6 µs |
 
 Takeaways:
 
-- On AArch64 (Linux and macOS) rock is close to ring or faster: SHA-512 ≈ ring,
-  X25519/Ed25519 ≈ ring, AES-CTR faster than OpenSSL, AES-IGE 5–6× faster than
-  OpenSSL, P-384 verify faster than ring. The IGE gap says more about OpenSSL
-  than about rock: OpenSSL's `AES_ige_encrypt` is generic C over software AES,
-  while rock runs IGE on the AArch64 AES instructions. Against another
-  hardware-backed implementation (the `aes` crate) rock IGE is at parity.
-- On x86_64 there are no hardware backends for AES (AES-NI) or SHA-256
-  (SHA-NI) yet: the portable code runs there, hence 44× on AES-CTR and 7× on
-  SHA-256. This is the next priority.
-- P-256 is 2.5–10× slower than ring: no precomputed generator table and no
-  dedicated P-256 prime reduction.
-- ChaCha20-Poly1305 is 1.3–1.8× slower than ring: no AArch64 Poly1305 asm and
-  no fused AEAD kernel.
+- AES and SHA-256 run on CPU instructions on both architectures; SHA-256 is level with ring.
+- The IGE gap says more about OpenSSL than about rock: OpenSSL's IGE does not use the AES
+  instructions. The `aes` crate, which does, is 1.2–1.4× slower than rock on the same runners.
+- P-256 with a secret scalar is 2–10× slower than ring: there is no precomputed generator table.
+- ChaCha20-Poly1305 is 1.2–1.8× slower than ring: there is no fused kernel.
 
 ### dudect (constant time)
 
@@ -190,7 +189,8 @@ outliers in `x25519-public-key` (x86_64), `hmac-sha256-verify` and
 
 ### Poly1305
 
-Portable safe Rust on every target (`src/poly1305/portable.rs`). There is no assembly backend.
+Portable safe Rust: 44-bit limbs on 64-bit targets (`src/poly1305/wide.rs`), 26-bit limbs elsewhere
+(`src/poly1305/portable.rs`). There is no assembly backend.
 
 See `audit/poly1305.md`.
 

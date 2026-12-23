@@ -91,11 +91,10 @@ memory; panicking is preferred over silently wrong digests.
 | SHA-512 | 1 KiB | 746 | 689 | 1.08x |
 | SHA-512 | 16 KiB | 10025 | 10146 | 0.99x |
 
-SHA-512 bulk throughput matches ring. SHA-256 bulk is ~20% slower: the gap
-is in the block kernel (it persists at 16 KiB) and was not closed by full
-unrolling. Likely causes to investigate with produced-assembly review:
-instruction scheduling of `SU0/SU1` relative to the `H/H2` dependency chain
-(OpenSSL/ring interleave the next `W+K` add and schedule ahead of the
-current round pair) and register allocation of the 16 round-constant
-vectors. Small-message overhead (64 B) also includes the volatile wipe of
+SHA-512 bulk throughput matches ring. SHA-256 bulk was
+~20% slower when this table was made: LLVM copied the operand of `SHA256H`,
+which put a register copy into the dependency chain of the rounds. The kernel
+now copies the value needed only by `SHA256H2` (`four_rounds`), and on the
+AArch64 Linux runner 16 KiB went from 0.603 to 0.474 ns/B (ring: 0.465).
+Small-message overhead (64 B) also includes the volatile wipe of
 state and buffer on drop, which ring does not do.
