@@ -191,7 +191,7 @@ impl Poly {
         let mut block = [0; 168];
         while filled < N {
             stream.squeeze(&mut block);
-            for bytes in block.chunks_exact(3) {
+            for bytes in block.as_chunks::<3>().0 {
                 let candidate = u32::from_le_bytes([bytes[0], bytes[1], bytes[2] & 0x7f, 0]);
                 if candidate < Q && filled < N {
                     out.0[filled] = candidate;
@@ -230,7 +230,13 @@ impl Poly {
     /// valid: 1023 * 2^13 is below q.
     fn of_key(bytes: &[u8]) -> Self {
         let mut out = Self::ZERO;
-        for (four, bytes) in out.0.chunks_exact_mut(4).zip(bytes.chunks_exact(5)) {
+        for (four, bytes) in out
+            .0
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(bytes.as_chunks::<5>().0)
+        {
             let bits =
                 u64::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], 0, 0, 0]);
             for (index, coefficient) in four.iter_mut().enumerate() {
@@ -244,7 +250,13 @@ impl Poly {
     /// `GAMMA1 - BETA`.
     fn of_response(bytes: &[u8]) -> Option<Self> {
         let mut out = Self::ZERO;
-        for (two, bytes) in out.0.chunks_exact_mut(2).zip(bytes.chunks_exact(5)) {
+        for (two, bytes) in out
+            .0
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .zip(bytes.as_chunks::<5>().0)
+        {
             let bits =
                 u64::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], 0, 0, 0]);
             for (index, coefficient) in two.iter_mut().enumerate() {
@@ -358,7 +370,7 @@ impl PublicKey {
         let (response, hint) = rest.split_at(L * Z_BYTES);
         let hint = unpack_hint(hint).ok_or(Error::InvalidSignature)?;
         let mut z = [Poly::ZERO; L];
-        for (z, bytes) in z.iter_mut().zip(response.chunks_exact(Z_BYTES)) {
+        for (z, bytes) in z.iter_mut().zip(response.as_chunks::<Z_BYTES>().0) {
             *z = Poly::of_response(bytes)
                 .ok_or(Error::InvalidSignature)?
                 .transform();
@@ -381,7 +393,7 @@ impl PublicKey {
         expected.absorb(&digest);
         let challenge = Poly::challenge(seed).transform();
         let (rho, t1) = self.0.split_at(32);
-        for ((row, t1), hint) in (0..).zip(t1.chunks_exact(T1_BYTES)).zip(&hint) {
+        for ((row, t1), hint) in (0..).zip(t1.as_chunks::<T1_BYTES>().0).zip(&hint) {
             let mut w = Poly::ZERO;
             for (column, z) in (0..).zip(&z) {
                 w.add_product(&Poly::of_matrix(rho, row, column), z);
