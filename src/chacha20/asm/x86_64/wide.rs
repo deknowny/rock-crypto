@@ -140,7 +140,8 @@ fn double_round(x: &mut [__m256i; 16]) {
     );
 }
 
-/// Four quarter rounds side by side.
+/// Four quarter rounds, one after the other: AVX2 has 16 registers, so running
+/// them side by side spills the state at every step.
 #[inline]
 #[target_feature(enable = "avx2")]
 fn quarter_rounds(
@@ -153,16 +154,10 @@ fn quarter_rounds(
     for i in 0..4 {
         x[a[i]] = add(x[a[i]], x[b[i]]);
         x[d[i]] = rotl16(xor(x[d[i]], x[a[i]]));
-    }
-    for i in 0..4 {
         x[c[i]] = add(x[c[i]], x[d[i]]);
         x[b[i]] = rotl::<12, 20>(xor(x[b[i]], x[c[i]]));
-    }
-    for i in 0..4 {
         x[a[i]] = add(x[a[i]], x[b[i]]);
         x[d[i]] = rotl8(xor(x[d[i]], x[a[i]]));
-    }
-    for i in 0..4 {
         x[c[i]] = add(x[c[i]], x[d[i]]);
         x[b[i]] = rotl::<7, 25>(xor(x[b[i]], x[c[i]]));
     }
