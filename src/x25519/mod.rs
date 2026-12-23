@@ -19,7 +19,7 @@ use core::fmt;
 
 use crate::curve25519::edwards;
 use crate::curve25519::field::{Fe, Mask};
-use crate::zeroize;
+use crate::zeroize::{self, Wiped};
 
 /// Private key, public key and shared secret length in bytes.
 pub const KEY_LEN: usize = 32;
@@ -130,16 +130,17 @@ impl PrivateKey {
     /// Wraps 32 private key bytes. The bytes should come from a CSPRNG; any
     /// value is valid because the scalar is clamped on use.
     #[must_use]
-    pub fn from_bytes(bytes: [u8; KEY_LEN]) -> Self {
-        Self(bytes)
+    pub fn from_bytes(mut bytes: [u8; KEY_LEN]) -> Self {
+        let bytes = Wiped(&mut bytes);
+        Self(*bytes.0)
     }
 
     /// Wraps a private key from a slice.
     ///
     /// Returns [`Error::InvalidLength`] unless `bytes` is exactly 32 bytes.
     pub fn from_slice(bytes: &[u8]) -> Result<Self, Error> {
-        let array: [u8; KEY_LEN] = bytes.try_into().map_err(|_| Error::InvalidLength)?;
-        Ok(Self(array))
+        let array: &[u8; KEY_LEN] = bytes.try_into().map_err(|_| Error::InvalidLength)?;
+        Ok(Self(*array))
     }
 
     /// The 32 private key bytes (secret; copies made by the caller are not wiped). Protocols
@@ -168,19 +169,24 @@ impl PrivateKey {
     /// [`Error::SmallOrderPublicKey`] if the result is all zeros (checked
     /// without early exit), matching `ring::agreement::agree_ephemeral`.
     pub fn agree(&self, peer: &PublicKey) -> Result<SharedSecret, Error> {
+        let _clear = zeroize::ClearStack::<2048>;
+        self.agree_core(peer)
+    }
+
+    #[inline(never)]
+    fn agree_core(&self, peer: &PublicKey) -> Result<SharedSecret, Error> {
         let mut k = clamp(&self.0);
-        let mut out = scalar_mult(&k, &peer.0);
+        let out = Wiped(scalar_mult(&k, &peer.0));
         zeroize::bytes(&mut k);
         let mut acc = 0u64;
-        for &byte in &out {
+        for &byte in &out.0 {
             acc |= byte as u64;
         }
         // The zero/non-zero outcome is public (it is reported to the caller).
         if Mask::eq_u64(acc, 0).bit() == 1 {
-            zeroize::bytes(&mut out);
             return Err(Error::SmallOrderPublicKey);
         }
-        Ok(SharedSecret(out))
+        Ok(SharedSecret(out.0))
     }
 }
 

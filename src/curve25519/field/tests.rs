@@ -141,3 +141,64 @@ fn conditional_operations() {
     z.zeroize();
     assert_eq!(z.0, [0; 5]);
 }
+
+/// Every operation on limbs at their documented bounds, against `num-bigint`.
+#[test]
+fn boundary_limbs_match_bigint() {
+    use num_bigint::BigUint;
+    use std::vec::Vec;
+
+    let p = (BigUint::from(1u8) << 255) - 19u8;
+    let value = |x: &Fe| {
+        x.0.iter()
+            .rev()
+            .fold(BigUint::ZERO, |sum, &limb| (sum << 51) + limb)
+    };
+    let encoded = |x: &Fe| BigUint::from_bytes_le(&x.to_bytes());
+    let elements = |patterns: &[u64]| -> Vec<Fe> {
+        (0..patterns.len().pow(5))
+            .map(|mut index| {
+                Fe([(); 5].map(|()| {
+                    let limb = patterns[index % patterns.len()];
+                    index /= patterns.len();
+                    limb
+                }))
+            })
+            .collect()
+    };
+    let reduced = |x: &Fe| x.0.iter().all(|&limb| limb < (1 << 51) + (1 << 18));
+    let reduced_product = |x: &Fe| x.0.iter().all(|&limb| limb < (1 << 51) + (1 << 31));
+
+    // The encoding, around p and 2p and for any limbs.
+    for x in elements(&[0, LOW_51 - 18, LOW_51 - 19, LOW_51, LOW_51 + (1 << 18)]) {
+        assert_eq!(encoded(&x), value(&x) % &p);
+    }
+    for x in elements(&[0, 1, u64::MAX]) {
+        assert_eq!(encoded(&x), value(&x) % &p);
+        assert!(reduced(&x.reduce()));
+    }
+
+    // Products of the largest allowed inputs.
+    let large = elements(&[0, LOW_51, 1 << 59]);
+    for a in &large {
+        let square = a.square();
+        assert_eq!(encoded(&square), value(a) * value(a) % &p);
+        assert!(reduced_product(&square));
+        for b in large.iter().step_by(5) {
+            let product = a.mul(b);
+            assert_eq!(encoded(&product), value(a) * value(b) % &p);
+            assert!(reduced_product(&product));
+        }
+    }
+
+    // Sums and differences; a subtrahend has limbs of at most 2^55 - 304.
+    let small = elements(&[0, LOW_51 + (1 << 18), (1 << 55) - 304]);
+    for a in &small {
+        for b in small.iter().step_by(5) {
+            let (sum, difference) = (a.add(b), a.sub(b));
+            assert_eq!(encoded(&sum), (value(a) + value(b)) % &p);
+            assert_eq!(encoded(&difference), (value(a) + (&p << 5) - value(b)) % &p);
+            assert!(reduced(&sum) && reduced(&difference));
+        }
+    }
+}

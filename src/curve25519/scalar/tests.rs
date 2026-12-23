@@ -58,3 +58,57 @@ fn canonical_check_boundaries() {
     top_only[31] = 0x10; // exactly 2^252 < L
     assert!(is_canonical(&top_only));
 }
+
+/// The limb arithmetic on boundary values, against `num-bigint`.
+#[test]
+fn boundary_values_match_bigint() {
+    use num_bigint::BigUint;
+    use std::vec::Vec;
+
+    let big = |x: &[u64; 4]| BigUint::from_bytes_le(&x.map(u64::to_le_bytes).concat());
+    let limbs = |x: &BigUint| {
+        let mut out = [0u64; 4];
+        for (limb, digit) in out.iter_mut().zip(x.iter_u64_digits()) {
+            *limb = digit;
+        }
+        out
+    };
+    let l = big(&L);
+    let r = BigUint::from(1u8) << 256;
+    let mut any: Vec<[u64; 4]> = Vec::new();
+    for index in 0..256usize {
+        any.push([0, 2, 4, 6].map(|shift| [0, 1, u64::MAX - 1, u64::MAX][index >> shift & 3]));
+    }
+    for multiple in 0..=15u8 {
+        for offset in 0..3u8 {
+            any.push(limbs(&(&l * multiple + offset)));
+            any.push(limbs(&(&l * (multiple + 1) - offset)));
+        }
+    }
+    let below: Vec<_> = any.iter().filter(|x| big(x) < l).collect();
+    for a in &any {
+        for b in &below {
+            let product = big(&mont_mul(a, b));
+            assert!(product < l);
+            assert_eq!(product * &r % &l, big(a) * big(b) % &l);
+            if big(a) < l {
+                assert_eq!(big(&add_mod(a, b)), (big(a) + big(b)) % &l);
+            }
+        }
+        let bytes: [u8; 32] = a.map(u64::to_le_bytes).concat().try_into().unwrap();
+        assert_eq!(is_canonical(&bytes), big(a) < l);
+    }
+    for high in any.iter().step_by(3) {
+        for low in any.iter().step_by(3) {
+            let bytes: [u8; 64] = [*high, *low]
+                .concat()
+                .iter()
+                .flat_map(|limb| limb.to_le_bytes())
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap();
+            let wide = BigUint::from_bytes_le(&bytes) % &l;
+            assert_eq!(big(&Scalar::from_bytes_wide(&bytes).0), wide);
+        }
+    }
+}

@@ -1,0 +1,241 @@
+//! Looks for secrets that an operation leaves on the stack and in the vector registers.
+//!
+//! The stack below the caller is painted, the operation runs there, and then the same stack is
+//! searched for any 8 consecutive bytes of the known secrets. The secrets themselves live on the
+//! heap, and results are used by reference: taking a value out of a `Result` (`unwrap`, `?`) moves it,
+//! and the old place keeps a copy that only the caller could wipe.
+//!
+//! Anything on the stack is a failure. Registers are only printed: the crate does not clear them.
+
+use std::hint::black_box;
+use std::mem::MaybeUninit;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use rock::aead::{aes_gcm, chacha20poly1305 as chapoly};
+use rock::sha2::Sha256;
+use rock::{aes, ecdh, ecdsa, ed25519, hkdf, hmac, mlkem, x25519};
+
+const DEPTH: usize = 256 * 1024;
+const REGISTERS: usize = 32 * 16;
+
+static FAILED: AtomicBool = AtomicBool::new(false);
+
+#[inline(never)]
+fn paint() {
+    let mut area = [MaybeUninit::<u8>::uninit(); DEPTH];
+    for byte in &mut area {
+        // SAFETY: a valid place of the array.
+        unsafe { std::ptr::write_volatile(byte.as_mut_ptr(), 0xa5) };
+    }
+    black_box(&mut area);
+}
+
+/// Copies the stack that the operation used; `out` is allocated before the operation.
+#[inline(never)]
+fn copy_stack(out: &mut [u8]) {
+    let mut area = [MaybeUninit::<u8>::uninit(); DEPTH];
+    let start: *const u8 = black_box(&mut area).as_ptr().cast();
+    for (i, byte) in out.iter_mut().enumerate() {
+        // SAFETY: inside the array. Its bytes were written by `paint` or by the operation; the
+        // compiler does not know that, so the read is volatile and its address is opaque.
+        *byte = unsafe { std::ptr::read_volatile(start.add(i)) };
+    }
+}
+
+#[inline(always)]
+fn copy_registers(out: &mut [u8; REGISTERS]) {
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: writes 16 registers of 16 bytes into the 512-byte array.
+    unsafe {
+        std::arch::asm!(
+            "movups [{0}], xmm0", "movups [{0} + 16], xmm1", "movups [{0} + 32], xmm2",
+            "movups [{0} + 48], xmm3", "movups [{0} + 64], xmm4", "movups [{0} + 80], xmm5",
+            "movups [{0} + 96], xmm6", "movups [{0} + 112], xmm7", "movups [{0} + 128], xmm8",
+            "movups [{0} + 144], xmm9", "movups [{0} + 160], xmm10", "movups [{0} + 176], xmm11",
+            "movups [{0} + 192], xmm12", "movups [{0} + 208], xmm13", "movups [{0} + 224], xmm14",
+            "movups [{0} + 240], xmm15", in(reg) out.as_mut_ptr(), options(nostack),
+        );
+    }
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: writes 32 registers of 16 bytes into the 512-byte array.
+    unsafe {
+        std::arch::asm!(
+            "stp q0, q1, [{0}]", "stp q2, q3, [{0}, #32]", "stp q4, q5, [{0}, #64]",
+            "stp q6, q7, [{0}, #96]", "stp q8, q9, [{0}, #128]", "stp q10, q11, [{0}, #160]",
+            "stp q12, q13, [{0}, #192]", "stp q14, q15, [{0}, #224]", "stp q16, q17, [{0}, #256]",
+            "stp q18, q19, [{0}, #288]", "stp q20, q21, [{0}, #320]", "stp q22, q23, [{0}, #352]",
+            "stp q24, q25, [{0}, #384]", "stp q26, q27, [{0}, #416]", "stp q28, q29, [{0}, #448]",
+            "stp q30, q31, [{0}, #480]", in(reg) out.as_mut_ptr(), options(nostack),
+        );
+    }
+}
+
+/// How many 8-byte pieces of `secret`, in either byte order, are present in `memory`.
+fn pieces(memory: &[u8], secret: &[u8]) -> usize {
+    secret
+        .chunks_exact(8)
+        .filter(|piece| {
+            let reversed: Vec<u8> = piece.iter().rev().copied().collect();
+            memory
+                .windows(8)
+                .any(|window| window == *piece || window == reversed)
+        })
+        .count()
+}
+
+/// With `RESIDUE_OFFSETS` set, prints how far below the caller's frame each piece lies, to find the
+/// function that left it.
+fn offsets(what: &str, stack: &[u8], secret: &[u8]) {
+    if std::env::var_os("RESIDUE_OFFSETS").is_none() {
+        return;
+    }
+    for (index, piece) in secret.chunks_exact(8).enumerate().take(8) {
+        let reversed: Vec<u8> = piece.iter().rev().copied().collect();
+        let found: Vec<usize> = (0..stack.len() - 7)
+            .filter(|&at| stack[at..at + 8] == *piece || stack[at..at + 8] == reversed)
+            .map(|at| DEPTH - at)
+            .collect();
+        println!("    {what} piece {index}: {found:?}");
+    }
+}
+
+/// `operation` gets the secret and the place for its result, both on the heap.
+fn check(name: &str, secret: &[u8], operation: fn(&[u8], &mut Vec<u8>)) {
+    check_part(name, secret, secret, operation);
+}
+
+/// The same when only `part` of the operation's input is secret.
+fn check_part(name: &str, input: &[u8], part: &[u8], operation: fn(&[u8], &mut Vec<u8>)) {
+    let operation = black_box(operation);
+    let mut stack = vec![0u8; DEPTH];
+    let mut registers = Box::new([0u8; REGISTERS]);
+    let mut result = Vec::with_capacity(4096);
+    paint();
+    operation(input, &mut result);
+    copy_registers(&mut registers);
+    copy_stack(&mut stack);
+    let total = part.len() / 8;
+    let (secrets, results) = (pieces(&stack, part), pieces(&stack, &result));
+    println!(
+        "{name}: secret {secrets}/{total} on the stack, {}/{total} in registers; result {results}/{} on the stack",
+        pieces(&registers[..], part),
+        result.len() / 8,
+    );
+    if secrets + results > 0 {
+        FAILED.store(true, Ordering::Relaxed);
+    }
+    offsets("secret", &stack, part);
+    offsets("result", &stack, &result);
+}
+
+/// Distinct bytes everywhere, so that a match is not a coincidence.
+fn secret(len: usize) -> Vec<u8> {
+    let mut state = 0x1234_5678_9abc_def1u64;
+    (0..len)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 24) as u8 & 0x7f
+        })
+        .collect()
+}
+
+#[inline(never)]
+fn leaves_a_copy(secret: &[u8], _: &mut Vec<u8>) {
+    let copy: [u8; 32] = secret.try_into().unwrap();
+    black_box(&copy);
+}
+
+fn main() {
+    // The search itself has to work.
+    let probe = secret(32);
+    let mut stack = vec![0u8; DEPTH];
+    paint();
+    black_box(leaves_a_copy as fn(&[u8], &mut Vec<u8>))(&probe, &mut Vec::new());
+    copy_stack(&mut stack);
+    assert_eq!(pieces(&stack, &probe), 4, "the search finds nothing");
+
+    check("x25519 agree", &secret(32), |s, out| {
+        let key = x25519::PrivateKey::from_slice(s);
+        let peer = x25519::PublicKey::from_bytes([9; 32]);
+        let shared = key.as_ref().unwrap().agree(&peer);
+        out.extend_from_slice(shared.as_ref().unwrap().as_bytes());
+    });
+    check("p256 agree", &secret(32), |s, out| {
+        let peer = ecdh::p256::PrivateKey::from_bytes(&[0x77; 32]).unwrap();
+        let key = ecdh::p256::PrivateKey::from_slice(s);
+        out.extend_from_slice(key.as_ref().unwrap().agree(&peer.public_key()).as_bytes());
+    });
+    check("p384 agree", &secret(48), |s, out| {
+        let peer = ecdh::p384::PrivateKey::from_bytes(&[0x77; 48]).unwrap();
+        let key = ecdh::p384::PrivateKey::from_slice(s);
+        out.extend_from_slice(key.as_ref().unwrap().agree(&peer.public_key()).as_bytes());
+    });
+    check("p256 sign", &secret(32), |s, _| {
+        let algorithm = &ecdsa::ECDSA_P256_SHA256_FIXED_SIGNING;
+        let key = ecdsa::SigningKey::from_private_key(algorithm, s);
+        black_box(key.as_ref().unwrap().sign(b"message"));
+    });
+    check("ed25519 sign", &secret(32), |s, _| {
+        let key = ed25519::SigningKey::from_seed_slice(s);
+        black_box(key.as_ref().unwrap().sign(b"message"));
+    });
+    check("mlkem generate", &secret(64), |s, _| {
+        let keys = mlkem::generate(s.try_into().unwrap());
+        black_box(&keys);
+    });
+    let (dk, ek) = mlkem::generate(&[0x42; 64]);
+    let expanded = dk.as_bytes().to_vec();
+    static CIPHERTEXT: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    CIPHERTEXT.get_or_init(|| ek.encapsulate(&[0x24; 32]).0.to_vec());
+    // The encapsulation key and its hash in the middle are public.
+    let part = [&expanded[..1152], &expanded[expanded.len() - 32..]].concat();
+    check_part("mlkem decapsulate", &expanded, &part, |s, out| {
+        let key = mlkem::DecapsulationKey::from_bytes(s);
+        let shared = key.as_ref().unwrap().decapsulate(CIPHERTEXT.get().unwrap());
+        out.extend_from_slice(shared.as_ref().unwrap().as_bytes());
+    });
+    check("hmac sign", &secret(32), |s, _| {
+        black_box(hmac::sign(&hmac::Key::<Sha256>::new(s), b"message"));
+    });
+    check("hkdf", &secret(32), |s, out| {
+        out.resize(64, 0);
+        let prk = hkdf::extract::<Sha256>(b"salt", s);
+        prk.expand(&[b"info"], out).unwrap();
+    });
+    check("aes256 key and block", &secret(32), |s, _| {
+        let cipher = aes::Aes256::from_slice(s);
+        let mut block = [7u8; 16];
+        cipher.as_ref().unwrap().encrypt_block(&mut block);
+        black_box(block);
+    });
+    check("aes256gcm seal", &secret(32), |s, out| {
+        out.resize(1000, 7);
+        let key = aes_gcm::Aes256Gcm::from_slice(s);
+        black_box(
+            key.as_ref()
+                .unwrap()
+                .seal_in_place_detached(&[1; 12], b"aad", out)
+                .unwrap(),
+        );
+        out.clear();
+    });
+    check("chacha20poly1305 seal", &secret(32), |s, out| {
+        out.resize(1000, 7);
+        let key = chapoly::Key::copy_from_slice(s);
+        let nonce = chapoly::Nonce::new([1; 12]);
+        black_box(
+            key.as_ref()
+                .unwrap()
+                .seal_in_place_detached(nonce, b"aad", out)
+                .unwrap(),
+        );
+        out.clear();
+    });
+
+    assert!(
+        !FAILED.load(Ordering::Relaxed),
+        "secrets are left on the stack"
+    );
+}

@@ -297,3 +297,48 @@ fn ntt_matches_reference_definition() {
         assert_eq!(fast.0, expected);
     }
 }
+
+/// The scalar reductions over their whole domains. `barrett` never decreases its quotient
+/// estimate, so the two ends of every interval `[k q, k q + q)` cover all 2^32 inputs, and
+/// `montgomery_reduce` picks its multiple of `q` from the low 16 bits only.
+#[test]
+fn reductions_over_the_whole_domain() {
+    let q = i64::from(Q);
+    for k in 0..=u32::MAX / Q {
+        let start = k * Q;
+        assert_eq!(barrett(start), 0);
+        let end = start.saturating_add(Q - 1);
+        assert_eq!(u32::from(barrett(end)), end - start);
+    }
+    for r in 0..2 * Q {
+        assert_eq!(csub(r), r % Q);
+    }
+    for a in 0..Q as u16 {
+        for b in 0..Q as u16 {
+            let (x, y) = (u32::from(a), u32::from(b));
+            assert_eq!(u32::from(add(a, b)), (x + y) % Q);
+            assert_eq!(u32::from(sub(a, b)), (x + Q - y) % Q);
+        }
+    }
+    for a in i16::MIN..=i16::MAX {
+        let r = i64::from(barrett_reduce(a));
+        assert_eq!((r - i64::from(a)) % q, 0);
+        assert!(r.abs() <= (q - 1) / 2);
+        if i64::from(a).abs() < q {
+            assert_eq!(i64::from(to_canonical(a)), i64::from(a).rem_euclid(q));
+        }
+    }
+    let limit = (Q as i32) << 15;
+    for low in 0..1i32 << 16 {
+        for a in [
+            low,
+            low - (1 << 16),
+            low + ((limit - 1) & !0xffff) - (1 << 16),
+            low - ((limit - 1) & !0xffff),
+        ] {
+            let r = i64::from(montgomery_reduce(a));
+            assert_eq!(((r << 16) - i64::from(a)) % q, 0);
+            assert!(r.abs() < q);
+        }
+    }
+}

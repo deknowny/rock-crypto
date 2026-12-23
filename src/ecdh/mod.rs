@@ -56,22 +56,19 @@ impl core::error::Error for Error {}
 /// Decodes a private scalar: the canonical limbs iff `1 <= d < n`. The
 /// range check is constant time; only its outcome (public: it decides
 /// acceptance) is branched on. The caller wipes the returned limbs.
-fn decode_private<C: Curve<N>, const N: usize>(bytes: &[u8]) -> Option<[u64; N]> {
+fn decode_private<C: Curve<N>, const N: usize>(bytes: &[u8], limbs: &mut [u64; N]) -> bool {
     let (mut d, canonical) = Elem::<C::S, N>::from_be_bytes_ct(bytes);
     let valid = canonical.0 & !d.is_zero().0;
-    let mut limbs = d.to_canonical_limbs();
+    *limbs = d.to_canonical_limbs();
     d.zeroize();
-    if valid & 1 == 1 {
-        Some(limbs)
-    } else {
-        zeroize::u64s(&mut limbs);
-        None
-    }
+    valid & 1 == 1
 }
 
 /// Writes the uncompressed public key `d G` for an already validated `d`.
 fn public_key_core<C: Curve<N>, const N: usize>(private: &[u8], out: &mut [u8]) {
-    let mut k = decode_private::<C, N>(private).expect("private key validated on construction");
+    let mut k = [0u64; N];
+    let valid = decode_private::<C, N>(private, &mut k);
+    debug_assert!(valid, "private key validated on construction");
     let mut point = Point::<C, N>::mul_base_ct(&k);
     point.write_uncompressed(out);
     point.zeroize();
@@ -79,9 +76,12 @@ fn public_key_core<C: Curve<N>, const N: usize>(private: &[u8], out: &mut [u8]) 
 }
 
 /// Writes the shared secret `x(d Q)` for an already validated `d` and `Q`.
+#[inline(never)]
 fn agree_core<C: Curve<N>, const N: usize>(private: &[u8], peer: &[u8], out: &mut [u8]) {
     let peer = Point::<C, N>::from_uncompressed(peer).expect("public key validated on parse");
-    let mut k = decode_private::<C, N>(private).expect("private key validated on construction");
+    let mut k = [0u64; N];
+    let valid = decode_private::<C, N>(private, &mut k);
+    debug_assert!(valid, "private key validated on construction");
     let mut shared = peer.mul_ct(&k);
     // d in [1, n - 1] and Q of order n: d Q is never the identity.
     debug_assert_eq!(shared.is_identity().bit(), 0);
@@ -113,7 +113,7 @@ macro_rules! ecdh_curve {
         $(#[$meta])*
         pub mod $module {
             use super::{Error, agree_core, decode_private, public_key_core, validate_public};
-            use crate::zeroize;
+            use crate::zeroize::{self, Wiped};
 
             #[doc = concat!("Length of a ", $name, " private key (big-endian scalar) in bytes.")]
             pub const PRIVATE_KEY_LEN: usize = $len;
@@ -151,9 +151,12 @@ macro_rules! ecdh_curve {
                 /// revealed). Draw the bytes from a CSPRNG and retry with
                 /// fresh bytes on error.
                 pub fn from_bytes(bytes: &[u8; PRIVATE_KEY_LEN]) -> Result<Self, Error> {
-                    let mut limbs = decode_private::<$curve, $limbs>(bytes)
-                        .ok_or(Error::InvalidPrivateKey)?;
+                    let mut limbs = [0u64; $limbs];
+                    let valid = decode_private::<$curve, $limbs>(bytes, &mut limbs);
                     zeroize::u64s(&mut limbs);
+                    if !valid {
+                        return Err(Error::InvalidPrivateKey);
+                    }
                     Ok(Self(*bytes))
                 }
 
@@ -181,9 +184,10 @@ macro_rules! ecdh_curve {
                 /// was parsed and `d Q` is never the identity.
                 #[must_use]
                 pub fn agree(&self, peer: &PublicKey) -> SharedSecret {
-                    let mut out = [0u8; SHARED_SECRET_LEN];
-                    agree_core::<$curve, $limbs>(&self.0, &peer.0, &mut out);
-                    SharedSecret(out)
+                    let _clear = zeroize::ClearStack::<8192>;
+                    let mut shared = Wiped([0u8; SHARED_SECRET_LEN]);
+                    agree_core::<$curve, $limbs>(&self.0, &peer.0, &mut shared.0);
+                    SharedSecret(shared.0)
                 }
             }
 

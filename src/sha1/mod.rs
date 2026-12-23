@@ -13,7 +13,7 @@
 //! bytes; buffering and padding branch only on the public message length.
 //! See `audit/sha1.md`.
 
-use crate::hash::{self, Digest, Hash};
+use crate::hash::{self, Hash};
 use crate::zeroize;
 
 mod hmac;
@@ -117,6 +117,22 @@ impl Sha1 {
     /// Consumes the hasher; clone it first to continue hashing a prefix.
     #[must_use]
     pub fn finalize(mut self) -> [u8; OUTPUT_LEN] {
+        let mut out = [0; OUTPUT_LEN];
+        hash::Sealed::finish_into(&mut self, &mut out);
+        out
+    }
+}
+
+impl Drop for Sha1 {
+    fn drop(&mut self) {
+        zeroize::u32s(&mut self.state);
+        zeroize::bytes(&mut self.buffer);
+        zeroize::usize(&mut self.buffered);
+    }
+}
+
+impl hash::Sealed for Sha1 {
+    fn finish_into(&mut self, out: &mut [u8]) {
         let bit_len = self.total_len.wrapping_mul(8);
 
         // FIPS 180-4 section 5.1.1: append 0x80, zero-pad to 56 mod 64, then
@@ -133,24 +149,11 @@ impl Sha1 {
         self.buffer[index..BLOCK_LEN - 8].fill(0);
         self.buffer[BLOCK_LEN - 8..].copy_from_slice(&bit_len.to_be_bytes());
         compress(&mut self.state, core::slice::from_ref(&self.buffer));
-
-        let mut out = [0u8; OUTPUT_LEN];
         for (chunk, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(self.state) {
             chunk.copy_from_slice(&word.to_be_bytes());
         }
-        out
     }
 }
-
-impl Drop for Sha1 {
-    fn drop(&mut self) {
-        zeroize::u32s(&mut self.state);
-        zeroize::bytes(&mut self.buffer);
-        zeroize::usize(&mut self.buffered);
-    }
-}
-
-impl hash::Sealed for Sha1 {}
 
 /// For HKDF and HMAC where a protocol fixes SHA-1.
 impl Hash for Sha1 {
@@ -163,13 +166,6 @@ impl Hash for Sha1 {
 
     fn update(&mut self, data: &[u8]) {
         Self::update(self, data);
-    }
-
-    fn finish_digest(self) -> Digest {
-        let mut out = self.finalize();
-        let digest = Digest::from_prefix(&out, OUTPUT_LEN);
-        zeroize::bytes(&mut out);
-        digest
     }
 }
 

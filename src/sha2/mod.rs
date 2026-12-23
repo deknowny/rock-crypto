@@ -28,7 +28,7 @@
 //! Contexts hold chaining values and buffered input, which may be secret
 //! (HMAC keys are absorbed into them). Both are best-effort zeroized on drop.
 
-use crate::hash::{self, Digest, Hash};
+use crate::hash::{self, Hash};
 use crate::zeroize;
 
 mod portable;
@@ -243,14 +243,8 @@ impl Sha256 {
     /// Consumes the context and returns the 32-byte digest.
     #[must_use]
     pub fn finish(mut self) -> [u8; SHA256_OUTPUT_LEN] {
-        let bit_len = (self.total_len << 3).to_be_bytes();
-        let state = &mut self.state;
-        self.buffer
-            .pad(&bit_len, |blocks| compress256(state, blocks));
         let mut out = [0u8; SHA256_OUTPUT_LEN];
-        for (chunk, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(self.state.iter()) {
-            chunk.copy_from_slice(&word.to_be_bytes());
-        }
+        hash::Sealed::finish_into(&mut self, &mut out);
         out
     }
 }
@@ -262,7 +256,18 @@ impl Drop for Sha256 {
     }
 }
 
-impl hash::Sealed for Sha256 {}
+impl hash::Sealed for Sha256 {
+    #[inline]
+    fn finish_into(&mut self, out: &mut [u8]) {
+        let bit_len = (self.total_len << 3).to_be_bytes();
+        let state = &mut self.state;
+        self.buffer
+            .pad(&bit_len, |blocks| compress256(state, blocks));
+        for (chunk, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(self.state.iter()) {
+            chunk.copy_from_slice(&word.to_be_bytes());
+        }
+    }
+}
 
 impl Hash for Sha256 {
     const BLOCK_LEN: usize = SHA256_BLOCK_LEN;
@@ -276,13 +281,6 @@ impl Hash for Sha256 {
     #[inline]
     fn update(&mut self, data: &[u8]) {
         Sha256::update(self, data);
-    }
-
-    fn finish_digest(self) -> Digest {
-        let mut out = self.finish();
-        let digest = Digest::from_prefix(&out, SHA256_OUTPUT_LEN);
-        zeroize::bytes(&mut out);
-        digest
     }
 }
 
@@ -375,7 +373,11 @@ impl Sha384 {
     }
 }
 
-impl hash::Sealed for Sha384 {}
+impl hash::Sealed for Sha384 {
+    fn finish_into(&mut self, out: &mut [u8]) {
+        self.0.finish_into(out);
+    }
+}
 
 impl Hash for Sha384 {
     const BLOCK_LEN: usize = SHA512_BLOCK_LEN;
@@ -389,13 +391,6 @@ impl Hash for Sha384 {
     #[inline]
     fn update(&mut self, data: &[u8]) {
         Sha384::update(self, data);
-    }
-
-    fn finish_digest(self) -> Digest {
-        let mut out = self.finish();
-        let digest = Digest::from_prefix(&out, SHA384_OUTPUT_LEN);
-        zeroize::bytes(&mut out);
-        digest
     }
 }
 
@@ -438,7 +433,11 @@ impl Sha512 {
     }
 }
 
-impl hash::Sealed for Sha512 {}
+impl hash::Sealed for Sha512 {
+    fn finish_into(&mut self, out: &mut [u8]) {
+        self.0.finish_into(out);
+    }
+}
 
 impl Hash for Sha512 {
     const BLOCK_LEN: usize = SHA512_BLOCK_LEN;
@@ -452,13 +451,6 @@ impl Hash for Sha512 {
     #[inline]
     fn update(&mut self, data: &[u8]) {
         Sha512::update(self, data);
-    }
-
-    fn finish_digest(self) -> Digest {
-        let mut out = self.finish();
-        let digest = Digest::from_prefix(&out, SHA512_OUTPUT_LEN);
-        zeroize::bytes(&mut out);
-        digest
     }
 }
 

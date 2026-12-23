@@ -141,11 +141,16 @@ impl<H: Hash> Context<H> {
 
     /// Finishes the computation and returns the tag.
     #[must_use]
-    pub fn finish(self) -> Tag {
-        let Self { inner, mut outer } = self;
-        let inner_digest = inner.finish_digest();
-        outer.update(inner_digest.as_bytes());
-        Tag(outer.finish_digest())
+    pub fn finish(mut self) -> Tag {
+        Tag(Digest::new(H::OUTPUT_LEN, |out| self.finish_into(out)))
+    }
+
+    /// Writes the tag to `out` (`H::OUTPUT_LEN` bytes) without moving the hash states, because a
+    /// move leaves a copy. The context is of no use after this.
+    pub(crate) fn finish_into(&mut self, out: &mut [u8]) {
+        self.inner.finish_into(out);
+        self.outer.update(out);
+        self.outer.finish_into(out);
     }
 }
 

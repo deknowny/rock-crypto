@@ -59,3 +59,17 @@ fn u32s_clears_entire_slice() {
 
     assert_eq!(value, [0u32; 3]);
 }
+
+#[test]
+fn bytes_clears_exactly_the_slice_at_any_alignment() {
+    for start in 0..9 {
+        for end in start..=32 {
+            let mut buffer = [0xa5u8; 40];
+            bytes(&mut buffer[start..end]);
+            for (i, &byte) in buffer.iter().enumerate() {
+                let inside = (start..end).contains(&i);
+                assert_eq!(byte, if inside { 0 } else { 0xa5 }, "{start}..{end} at {i}");
+            }
+        }
+    }
+}

@@ -8,7 +8,7 @@
 //! secret-indexed tables and no branches on message bytes. Buffering and
 //! padding branch only on the public message length.
 
-use crate::hash::{self, Digest, Hash};
+use crate::hash::{self, Hash};
 use crate::zeroize;
 
 #[cfg(test)]
@@ -154,21 +154,8 @@ impl Md5 {
     /// Finishes the message and returns its 16-byte digest.
     #[must_use]
     pub fn finish(mut self) -> [u8; OUTPUT_LEN] {
-        const LENGTH_AT: usize = BLOCK_LEN - 8;
-        let bit_len = self.total_len.wrapping_mul(8);
-        self.buffer[self.buffered] = 0x80;
-        self.buffer[self.buffered + 1..].fill(0);
-        if self.buffered >= LENGTH_AT {
-            compress(&mut self.state, &self.buffer);
-            self.buffer.fill(0);
-        }
-        self.buffer[LENGTH_AT..].copy_from_slice(&bit_len.to_le_bytes());
-        compress(&mut self.state, &self.buffer);
-
         let mut out = [0; OUTPUT_LEN];
-        for (bytes, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(self.state) {
-            *bytes = word.to_le_bytes();
-        }
+        hash::Sealed::finish_into(&mut self, &mut out);
         out
     }
 }
@@ -180,7 +167,23 @@ impl Drop for Md5 {
     }
 }
 
-impl hash::Sealed for Md5 {}
+impl hash::Sealed for Md5 {
+    fn finish_into(&mut self, out: &mut [u8]) {
+        const LENGTH_AT: usize = BLOCK_LEN - 8;
+        let bit_len = self.total_len.wrapping_mul(8);
+        self.buffer[self.buffered] = 0x80;
+        self.buffer[self.buffered + 1..].fill(0);
+        if self.buffered >= LENGTH_AT {
+            compress(&mut self.state, &self.buffer);
+            self.buffer.fill(0);
+        }
+        self.buffer[LENGTH_AT..].copy_from_slice(&bit_len.to_le_bytes());
+        compress(&mut self.state, &self.buffer);
+        for (bytes, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(self.state) {
+            *bytes = word.to_le_bytes();
+        }
+    }
+}
 
 impl Hash for Md5 {
     const BLOCK_LEN: usize = BLOCK_LEN;
@@ -192,13 +195,6 @@ impl Hash for Md5 {
 
     fn update(&mut self, data: &[u8]) {
         Self::update(self, data);
-    }
-
-    fn finish_digest(self) -> Digest {
-        let mut out = self.finish();
-        let digest = Digest::from_prefix(&out, OUTPUT_LEN);
-        zeroize::bytes(&mut out);
-        digest
     }
 }
 

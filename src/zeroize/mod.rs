@@ -95,11 +95,19 @@ mod imp {
 
     pub(super) fn bytes(bytes: &mut [u8]) {
         fence();
-        for byte in bytes {
+        // SAFETY: any bytes are a valid `u64`, and only zeros are written.
+        let (head, words, tail) = unsafe { bytes.align_to_mut::<u64>() };
+        for byte in head.iter_mut().chain(tail) {
             // SAFETY: `byte` is a valid, uniquely borrowed `u8` location from
             // the caller-provided mutable slice. Writing zero preserves validity.
             unsafe {
                 ptr::write_volatile(byte, 0);
+            }
+        }
+        for word in words {
+            // SAFETY: as above, for an aligned `u64` location inside the slice.
+            unsafe {
+                ptr::write_volatile(word, 0);
             }
         }
         fence();
@@ -210,4 +218,56 @@ mod imp {
     pub(super) fn usize(value: &mut usize) {
         *value = 0;
     }
+}
+
+/// A plain value that can be overwritten in place.
+pub(crate) trait Wipe {
+    fn wipe(&mut self);
+}
+
+impl<const N: usize> Wipe for [u8; N] {
+    fn wipe(&mut self) {
+        bytes(self);
+    }
+}
+
+impl<const N: usize> Wipe for &mut [u8; N] {
+    fn wipe(&mut self) {
+        bytes(*self);
+    }
+}
+
+/// Wipes its content when it goes out of scope.
+///
+/// A function that returns a type with a `Drop` implementation must not build it in a variable:
+/// returning the variable moves it, and nothing wipes the old place. Build the bytes in a
+/// `Wiped` instead and make the type in the last expression, which writes straight to the
+/// caller; the bytes here are wiped after that.
+pub(crate) struct Wiped<T: Wipe>(pub(crate) T);
+
+impl<T: Wipe> Drop for Wiped<T> {
+    fn drop(&mut self) {
+        self.0.wipe();
+    }
+}
+
+/// Overwrites `N` bytes of dead stack below the current frame when it goes out of scope.
+///
+/// For work whose secrets the compiler spills or copies on its own. The work must be in an
+/// `#[inline(never)]` function that is called in the last expression, so that its frame is dead
+/// when this runs. Like everything here this is best effort: `N` has to cover the frames, and
+/// registers keep their content.
+pub(crate) struct ClearStack<const N: usize>;
+
+impl<const N: usize> Drop for ClearStack<N> {
+    #[inline(always)]
+    fn drop(&mut self) {
+        clear_stack::<N>();
+    }
+}
+
+#[inline(never)]
+fn clear_stack<const N: usize>() {
+    let mut area = [0u8; N];
+    core::hint::black_box(&mut area);
 }

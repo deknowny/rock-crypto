@@ -126,6 +126,10 @@ jobs:
         with:
           persist-credentials: false
       - run: cargo run --release --bin memory
+      - name: secrets left on the stack
+        env:
+          RESIDUE_OFFSETS: 1
+        run: cargo run --release --bin residue
       - run: cargo run --release --bin memory --no-default-features --features portable
       - run: rustup toolchain install "$NIGHTLY" --profile minimal
       - name: AddressSanitizer

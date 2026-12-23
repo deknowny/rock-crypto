@@ -8,12 +8,12 @@
 //!
 //! # Limb bounds
 //!
-//! Every operation returns limbs `< 2^51 + 2^18` ("reduced", so in particular
-//! `< 2^52`). Inputs to
+//! Additions and subtractions return limbs `< 2^51 + 2^18`, products limbs
+//! `< 2^51 + 2^31` (all are "reduced": `< 2^52`). Inputs to
 //! [`Fe::mul`] and [`Fe::square`] may be as large as `2^59` per limb: the
 //! largest column sum is `5 * 19 * 2^59 * 2^59 < 2^125`, well inside `u128`.
 //! [`Fe::sub`] adds `16 p` before subtracting, so its subtrahend must have
-//! limbs `< 2^55`; every function output satisfies that.
+//! limbs of at most `16 (2^51 - 19) = 2^55 - 304`; every function output satisfies that.
 //!
 //! # Constant time
 //!
@@ -162,7 +162,7 @@ impl Fe {
         .reduce()
     }
 
-    /// `self - rhs`, reduced. `rhs` limbs must be `< 2^55`.
+    /// `self - rhs`, reduced. `rhs` limbs must be at most `2^55 - 304`.
     #[inline(always)]
     pub(crate) fn sub(&self, rhs: &Self) -> Self {
         // 16 p in 51-bit limbs: limb 0 = 16 (2^51 - 19), others 16 (2^51 - 1).

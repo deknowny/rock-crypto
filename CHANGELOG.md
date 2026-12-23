@@ -40,6 +40,7 @@ Not audited; not published. Licensed under MIT OR Apache-2.0.
   checks for s390x (big-endian), i686 and wasm32; MSRV build; docs;
   cargo-deny (advisories, bans, licences, sources); manual bench/dudect
   workflow.
+- Fixed: copies of keys and shared secrets stayed on the stack after many operations.
 - Fixed: the time of P-256 and P-384 operations depended on the secret scalar in optimized builds.
 - Dual licence MIT OR Apache-2.0 (LICENSE-MIT, LICENSE-APACHE).
 - `rust-toolchain.toml` pinned to the latest stable Rust.

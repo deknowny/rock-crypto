@@ -41,7 +41,7 @@ use crate::nist::p256::P256;
 use crate::nist::p384::P384;
 use crate::nist::point::{Curve, Point};
 use crate::sha2::{self, Sha256, Sha384};
-use crate::zeroize;
+use crate::zeroize::{self, Wiped};
 
 /// Largest scalar length (P-384) in bytes.
 const MAX_SCALAR_LEN: usize = 48;
@@ -434,22 +434,23 @@ impl SigningKey {
         if !valid {
             return Err(Error::InvalidPrivateKey);
         }
-        let mut key = Self {
-            algorithm,
-            private: [0u8; MAX_SCALAR_LEN],
-            public: [0u8; MAX_PUBLIC_KEY_LEN],
-        };
-        key.private[..len].copy_from_slice(private_key);
+        let mut private = Wiped([0u8; MAX_SCALAR_LEN]);
+        let mut public = [0u8; MAX_PUBLIC_KEY_LEN];
+        private.0[..len].copy_from_slice(private_key);
         let public_len = 1 + 2 * len;
         match algorithm.curve {
             CurveId::P256 => {
-                public_key_core::<P256, 4>(&key.private[..len], &mut key.public[..public_len])
+                public_key_core::<P256, 4>(&private.0[..len], &mut public[..public_len])
             }
             CurveId::P384 => {
-                public_key_core::<P384, 6>(&key.private[..len], &mut key.public[..public_len])
+                public_key_core::<P384, 6>(&private.0[..len], &mut public[..public_len])
             }
         }
-        Ok(key)
+        Ok(Self {
+            algorithm,
+            private: private.0,
+            public,
+        })
     }
 
     /// The SEC 1 uncompressed public key `04 || x || y`.
@@ -539,7 +540,7 @@ fn hmac_parts<H: Hash>(key: &[u8], parts: &[&[u8]], out: &mut [u8]) {
     for part in parts {
         context.update(part);
     }
-    out[..H::OUTPUT_LEN].copy_from_slice(context.finish().as_bytes());
+    context.finish_into(&mut out[..H::OUTPUT_LEN]);
 }
 
 /// RFC 6979 deterministic ECDSA signing (§3.2 nonce generation, SEC 1
