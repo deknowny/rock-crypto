@@ -1,9 +1,12 @@
 name: CI
 
+# A draft pull request gets only the tests on x86_64 and arm64 and the check for private data: the
+# account has few machines. The rest runs when it is marked ready, and `all checks` fails until then.
 on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
   workflow_dispatch:
 
 permissions:
@@ -40,6 +43,7 @@ jobs:
           PRIVATE_NAMES_REQUIRED: ${{ github.repository == 'deknowny/rock-crypto' && github.event.pull_request.head.repo.fork != true }}
 
   fmt:
+    if: github.event.pull_request.draft != true
     name: rustfmt
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -61,16 +65,9 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm]
-        mode: [default, no-default-features, portable, no-std-asm]
-        include:
-          - mode: default
-            flags: ""
-          - mode: no-default-features
-            flags: --no-default-features
-          - mode: portable
-            flags: --features portable
-          - mode: no-std-asm
-            flags: --no-default-features --features asm
+        mode: ${{ fromJSON(github.event.pull_request.draft && '["default"]' || '["default", "no-default-features", "portable", "no-std-asm"]') }}
+    env:
+      FLAGS: ${{ fromJSON('{"default":"", "no-default-features":"--no-default-features", "portable":"--features portable", "no-std-asm":"--no-default-features --features asm"}')[matrix.mode] }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -83,9 +80,10 @@ jobs:
         if: runner.os == 'Linux'
         run: grep -m1 -E '^(flags|Features)' /proc/cpuinfo || true
       - name: cargo test
-        run: cargo test --locked ${{ matrix.flags }}
+        run: cargo test --locked $FLAGS
 
   macos:
+    if: github.event.pull_request.draft != true
     # Everything on one machine: GitHub has few of them, and five jobs wait five times.
     name: test and clippy macos-latest
     runs-on: macos-latest
@@ -106,6 +104,7 @@ jobs:
       - run: cargo clippy --locked --all-targets --no-default-features --features asm -- -D warnings
 
   clippy:
+    if: github.event.pull_request.draft != true
     name: clippy ubuntu-latest
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -121,6 +120,7 @@ jobs:
       - run: cargo clippy --locked --all-targets --no-default-features --features asm -- -D warnings
 
   cross-check:
+    if: github.event.pull_request.draft != true
     # The library itself has no dependencies, so it can be checked for targets
     # the dev-dependency oracles (C code in ring/OpenSSL/AWS-LC) cannot be
     # cross-built for: big-endian s390x, 32-bit x86 and wasm32 (portable mode,
@@ -149,6 +149,7 @@ jobs:
       - run: cargo check --locked --lib --target ${{ matrix.target }} ${{ matrix.flags }}
 
   no-std:
+    if: github.event.pull_request.draft != true
     name: no_std build ${{ matrix.target }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -169,6 +170,7 @@ jobs:
       - run: cargo build --locked --lib --target ${{ matrix.target }} --no-default-features --features asm
 
   msrv:
+    if: github.event.pull_request.draft != true
     name: MSRV (rust-version) library build
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -185,6 +187,7 @@ jobs:
       - run: cargo +${{ steps.msrv.outputs.version }} check --lib --no-default-features --features asm
 
   docs:
+    if: github.event.pull_request.draft != true
     name: docs
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -198,6 +201,7 @@ jobs:
       - run: cargo doc --locked --no-deps --lib --no-default-features --features asm
 
   deny:
+    if: github.event.pull_request.draft != true
     name: cargo-deny (advisories, bans, licenses, sources)
     runs-on: ubuntu-latest
     timeout-minutes: 30

@@ -1,6 +1,11 @@
-/target
+target/
 **/*.rs.bk
 *.profraw
 .DS_Store
 .idea/
 .vscode/
+ct-check/Cargo.lock
+conformance/Cargo.lock
+fuzz/Cargo.lock
+fuzz/corpus/
+fuzz/artifacts/

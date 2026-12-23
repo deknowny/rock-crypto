@@ -32,11 +32,15 @@ Not audited; not published. Licensed under MIT OR Apache-2.0.
 - `aes::modes::ige_decrypt_sha256`: AES-IGE decryption and SHA-256 of the plaintext in one pass.
 - Faster Poly1305 on 64-bit targets, ML-KEM transform, Keccak and ECDSA verification; SHA-256 on
   AArch64 level with ring.
+- Checks of the compiled code for jumps and addresses that depend on secrets (`ct-check`), all
+  applicable Wycheproof files and random inputs against OpenSSL and RustCrypto (`conformance`),
+  memory-access checks, Miri and fuzzing.
 - GitHub Actions: rustfmt, clippy, tests in default / no-default-features /
   portable modes on x86_64 Linux, AArch64 Linux and AArch64 macOS (macos-latest); compile
   checks for s390x (big-endian), i686 and wasm32; MSRV build; docs;
   cargo-deny (advisories, bans, licences, sources); manual bench/dudect
   workflow.
+- Fixed: the time of P-256 and P-384 operations depended on the secret scalar in optimized builds.
 - Dual licence MIT OR Apache-2.0 (LICENSE-MIT, LICENSE-APACHE).
 - `rust-toolchain.toml` pinned to the latest stable Rust.
 

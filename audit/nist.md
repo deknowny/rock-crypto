@@ -135,43 +135,23 @@ The fixed-base paths (public key, signing) have no precomputed table yet,
 so they cost the same as a variable-base multiplication; that and the
 generic CIOS reduction explain the P-256 gap to ring's assembly.
 
-## Dudect
+## Constant time
 
-`ROCK_DUDECT_SAMPLES=5000 cargo run --release --example nist_dudect`, same
-loaded machine, three runs (|t| per operation; class A fixed, class B a
-64-key pool):
+`reduce_once` and `sub_mod` select with a mask, but LLVM sees that the mask has only two values and
+used to compile the selection into a jump, mainly where the functions were inlined into `invert`,
+`to_affine` and the conversions. The masks now pass through `black_box`. That is a hint and not a
+guarantee, so `ct-check` looks at the result: no jump or address depends on a secret scalar in any of
+the checked builds, except for the public outcomes of the range checks. README.md lists the builds
+and the timing results.
 
-| operation | run 1 (fixed = 1) | run 2 (fixed = 1) | run 3 (fixed = one random scalar) |
-| --- | ---: | ---: | ---: |
-| p256-agree | -5.37 | -5.78 | -4.23 |
-| p256-public-key | -1.90 | 1.65 | -6.01 |
-| p384-agree | -10.48 | -4.60 | -1.64 |
-| p384-public-key | -3.03 | -3.81 | -1.39 |
-| p256-sign | -2.21 | -1.81 | -5.96 |
-
-Mean differences are 0.03-0.1 % of the operation time, class A is almost
-always the faster one, and a fixed *random* scalar shows the same size of
-effect as the extreme scalar `1` while the large values move between
-operations from run to run. That pattern points to the harness (one hot
-key object vs a pool of 64, on a machine running other heavy jobs) rather
-than a scalar dependence. The produced AArch64 assembly (release,
-`--emit asm`) supports this: `Point::add` and `Point::double` for P-256
-have no conditional branches (700 / 568 `csel`-family instructions); for
-P-384 the only branches are fixed-count limb-loop counters (`cmp x, #48 /
-b.ne`); `mul_ct` branches only on its window and table-scan counters and
-the 16-entry scan is masked `bit`/`bsl` vector selects keyed by the
-`black_box`ed mask. Rerun on an idle machine with more samples (and a
-fixed object pool for class A) before treating this as cleared.
+The barrier has a cost, larger for P-384 than for P-256; it is not measured exactly yet.
 
 ## Open items
 
 - Speed: special-form reduction for `p` (both are Solinas primes),
   dedicated squaring, a precomputed generator table for `mul_base_ct` and
   verification, wNAF for verification, and an AArch64 multiply kernel.
-- Idle-machine dudect rerun with more samples (see above); a fuller
-  produced-assembly review of `invert` and the decoding helpers (the
-  group-law and `mul_ct` review is summarised above; `mont_mul` and
-  `reduce_once` are inlined into it).
+- Timing results on an idle machine, and on Apple Silicon.
 - Compressed point decoding is intentionally absent (ring rejects it too).
 
 ## Variable-time verification path (2026-12-16)

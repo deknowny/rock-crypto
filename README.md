@@ -10,8 +10,8 @@ implementation boundary:
 - **no C**: portable code paths are Rust; hot kernels are Rust `global_asm!` or
   intrinsics, each with a portable fallback (`--features portable` builds safe
   Rust only, with `forbid(unsafe_code)`);
-- constant-time handling of secrets by default, checked with dudect-style
-  harnesses;
+- constant-time handling of secrets by default, checked in the compiled code and by
+  timing (see «Constant time»);
 - first-class AArch64 (Apple Silicon) and x86_64 backends;
 - every primitive is tested against standard vectors (NIST CAVP, RFCs,
   Wycheproof), negative cases, and `ring` (or OpenSSL/RustCrypto where `ring`
@@ -31,8 +31,9 @@ GHASH multiplication, is a Rust adaptation of BearSSL code: see [THIRD_PARTY.md]
 > **Not audited. Do not use in production, and never for money or keys of
 > value, until an external audit is done.** APIs may change without notice.
 
-Known open items: P-256/P-384 secret-scalar paths show a timing signal in
-dudect on Linux runners (see «Performance»); per-primitive notes in `audit/*.md`.
+Known limits: the constant-time checks do not cover everything (see «Constant time»), and wiping of
+secrets does not reach copies that the compiler makes on the stack and in registers. Notes per
+primitive are in `audit/*.md`.
 
 ## Primitives
 
@@ -99,6 +100,9 @@ omit `asm` or enable `portable`.
 - `tests/data/` — third-party vectors with sources and licences (`tests/data/README.md`)
 - `examples/` — benchmarks and dudect harnesses (run manually; noisy on shared machines)
 - `audit/` — per-primitive engineering notes: assembly review, constant-time and benchmark results
+- `ct-check/` — constant-time and memory-access checks of the compiled library
+- `conformance/` — Wycheproof, and random inputs against OpenSSL and RustCrypto
+- `fuzz/` — fuzzing of keys, ciphertexts and signatures
 - `scripts/` — generators and checkers for constants and vectors
 
 ## Performance
@@ -153,37 +157,43 @@ Takeaways:
 - P-256 with a secret scalar is 2–10× slower than ring: there is no precomputed generator table.
 - ChaCha20-Poly1305 is 1.2–1.8× slower than ring: there is no fused kernel.
 
-### dudect (constant time)
+### Constant time
 
-Welch t between the «fixed secret» and «random secret» classes, ~10–100k
-samples; |t| > 4.5 is a signal to investigate. Runners are shared, so this is
-triage, not proof.
+Two checks, both in `ct-check/`:
 
-| dudect test | x86_64 (ubuntu-latest) | AArch64 Linux (ubuntu-24.04-arm) | Apple Silicon (macos-latest) |
-| --- | ---: | ---: | ---: |
-| bignum | 0.2 | 0.2 | 2.2 |
-| block | -0.5 | -1.6 | -2.0 |
-| block-zero | -1.4 | -2.3 | -0.9 |
-| chacha20poly1305-open | 1.1 | 7.4 | 0.7 |
-| ed25519-from-seed | -2.6 | -1.2 | 0.7 |
-| ed25519-sign | -2.2 | -1.5 | -1.5 |
-| hmac-sha256-verify | 3.5 | -5.8 | 0.2 |
-| key | -2.3 | 0.1 | -0.9 |
-| p256-agree | -2.8 | -13.4 | -2.1 |
-| p256-public-key | -3.6 | -3.9 | 0.2 |
-| p256-sign | -8.2 | -17.0 | 0.1 |
-| p384-agree | -23.9 | -47.7 | 1.4 |
-| p384-public-key | -29.1 | -54.0 | 0.4 |
-| poly1305 | 1.1 | 0.4 | 1.8 |
-| x25519-agree | 0.6 | -0.2 | -0.3 |
-| x25519-public-key | -7.0 | 2.1 | -0.1 |
+- **The compiled code** (`memcheck`): the secret-key operations run under Valgrind with the secrets
+  marked as undefined memory, so every jump and every address that depends on a secret is reported.
+  The only jumps allowed are on outcomes that are public anyway: a key out of range, a wrong tag, an
+  all-zero shared secret. CI repeats this on x86_64 and AArch64 Linux at `opt-level` 3, `s` and `z`,
+  with one codegen unit, with fat LTO, without assembly, and for x86-64-v3. It does not cover SRP,
+  other operating systems, or the instructions that Valgrind does not emulate (the x86 SHA
+  extensions, the AArch64 SHA-3 instructions), nor variable-time instructions.
+- **The time** (`timing`): Welch's t between two classes of secrets, in the manual `bench.yml`
+  workflow. Next to each test runs a control with two equal classes; |t| above 4.5 that the control
+  does not show is a signal to investigate.
 
-Summary: ChaCha20/Poly1305, AES (portable and hardware), X25519, Ed25519 and
-bignum show no signal. **P-256/P-384 secret-scalar paths (agree, public key,
-sign) reach |t| up to 54 on Linux x86_64 and AArch64 while macOS is clean — we
-treat this as a possible timing leak and an open issue until fixed.** Single
-outliers in `x25519-public-key` (x86_64), `hmac-sha256-verify` and
-`chacha20poly1305-open` (AArch64 Linux) need a rerun.
+The larger |t| of two tests per operation (a fixed random secret, and a secret with few bits set or
+a tag with a wrong first or last byte), 2026-12-23, before the new ML-KEM transform and Poly1305 of
+the same day:
+
+| operation | x86_64 Linux | AArch64 Linux |
+| --- | ---: | ---: |
+| P-256 agree | 1.4 | 0.9 |
+| P-256 public key | 0.9 | 0.7 |
+| P-256 sign | 0.5 | 1.8 |
+| P-384 agree | 0.4 | 0.3 |
+| P-384 public key | 1.5 | 0.7 |
+| X25519 agree | 1.8 | 2.8 |
+| X25519 public key | 2.8 | 0.4 |
+| Ed25519 sign | 2.6 | 2.9 |
+| ML-KEM-768 decapsulate | 2.9 | 2.4 |
+| HMAC-SHA-256 verify | 0.7 | 4.1 (control 3.8) |
+| ChaCha20-Poly1305 open | 1.0 | 1.8 |
+
+The runners are shared machines, so this is no proof, and there is no usable result for Apple
+Silicon yet: the noise there was larger than the effects in question. Earlier versions had a
+dependence of the time of P-256 and P-384 on the secret scalar (|t| up to 175 with this harness);
+masks in the field arithmetic had been compiled into jumps.
 
 ## Backends
 

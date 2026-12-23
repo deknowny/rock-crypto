@@ -1,0 +1,7 @@
+# ML-KEM key generation derives rho, a part of the public key, from the secret seed by hashing.
+# Memcheck cannot know that rho is public, and sampling the matrix from it rejects some candidates.
+{
+   mlkem-matrix-from-public-rho
+   Memcheck:Cond
+   fun:*take_two*
+}

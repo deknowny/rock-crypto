@@ -73,5 +73,7 @@ pub fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
         diff |= left_byte ^ right_byte;
     }
 
-    diff == 0
+    // Without the barrier LLVM may split the test of `diff` into several jumps
+    // when this function is inlined next to a branch on its result.
+    core::hint::black_box(diff) == 0
 }
