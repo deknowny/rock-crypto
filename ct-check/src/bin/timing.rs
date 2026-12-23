@@ -104,9 +104,18 @@ fn main() {
             let key = ed25519::SigningKey::from_seed_slice(bytes).unwrap();
             timed!(key.sign(black_box(&[0x4d; 64])))
         });
-        secret("mlkem768-decapsulate", scaled(20_000), 64, |bytes| {
-            let (dk, ek) = mlkem::generate(bytes.try_into().unwrap());
-            let (ciphertext, _) = ek.encapsulate(&[0x4d; 32]);
+        // The public key stays the same, because sampling the matrix from it takes a time that
+        // depends on it. Only the 1152 bytes of the secret vector change, so the ciphertext is
+        // rejected (implicitly) in both classes.
+        let (dk, ek) = mlkem::generate(&[0x77; 64]);
+        let (ciphertext, _) = ek.encapsulate(&[0x4d; 32]);
+        let mut expanded = *dk.as_bytes();
+        secret("mlkem768-decapsulate", scaled(20_000), 1152, |bytes| {
+            // Clearing the top bit of both 12-bit coefficients in 3 bytes keeps them below q.
+            for (out, chunk) in expanded.chunks_mut(3).zip(bytes.chunks(3)) {
+                out.copy_from_slice(&[chunk[0], chunk[1] & 0xf7, chunk[2] & 0x7f]);
+            }
+            let dk = mlkem::DecapsulationKey::from_bytes(&expanded).unwrap();
             timed!(dk.decapsulate(black_box(&ciphertext)).is_ok())
         });
 
