@@ -20,3 +20,4 @@ MIT OR Apache-2.0 licence does not apply to them.
 | `nist_field_tests.txt`, `nist_point_tests.txt` | Generated in this repository by `scripts/gen_nist_vectors.py` (Python big integers) | MIT (this crate) |
 | `SHA1ShortMsg.rsp`, `SHA1LongMsg.rsp` | NIST CAVP SHAVS byte-oriented SHA-1 vectors (CAVS 11.0), as vendored by ring at `cavp/third_party/NIST/SHAVS/` (pinned commit) | US Government work (public domain) |
 | `mlkem768_acvp.txt` | NIST ACVP-Server `gen-val/json-files/ML-KEM-keyGen-FIPS203` and `ML-KEM-encapDecap-FIPS203` `internalProjection.json` (master, fetched 2026-12-15), ML-KEM-768 groups only, converted by `scripts/acvp_mlkem_to_txt.py` | US Government work (public domain) |
+| `blake3_test_vectors.json` | BLAKE3-team/BLAKE3 `test_vectors/test_vectors.json`, fetched 2026-12-23 from `master` | CC0-1.0, or Apache-2.0 at the user's choice |

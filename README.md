@@ -40,11 +40,13 @@ on x86_64 yet; per-primitive notes in `audit/*.md`.
 | Module | Primitive | Backends | Notes |
 | --- | --- | --- | --- |
 | `sha1` | SHA-1, HMAC-SHA1 | portable | legacy (MTProto, TURN) |
-| `sha2` | SHA-256, SHA-384, SHA-512 | portable, AArch64 SHA2/SHA512 instructions | |
+| `md5` | MD5 (RFC 1321) | portable | broken, only where an old protocol fixes it |
+| `blake3` | BLAKE3: hash, keyed hash, key derivation | portable | for short inputs; the designers' vectors |
+| `sha2` | SHA-224, SHA-256, SHA-384, SHA-512 | portable, AArch64 SHA2/SHA512 instructions | |
 | `hmac`, `hkdf` | HMAC, HKDF (RFC 2104, RFC 5869) | generic over `hash::Hash` | constant-time tag check |
 | `chacha20` | ChaCha20 (RFC 8439) | portable, AArch64 NEON, x86_64 SIMD | |
 | `poly1305` | Poly1305 (RFC 8439) | portable | |
-| `aead` | ChaCha20-Poly1305, AES-128/256-GCM | composes the above; GHASH constant-time (BearSSL ctmul64 construction) | zeroes output on failure |
+| `aead` | ChaCha20-Poly1305, XChaCha20-Poly1305, AES-128/256-GCM | composes the above; GHASH constant-time (BearSSL ctmul64 construction) | zeroes output on failure |
 | `aes` | AES-128/256 block, IGE, CTR (seekable), CBC | bitsliced constant-time portable, AArch64 AES instructions | |
 | `x25519` | X25519 (RFC 7748) | portable | rejects all-zero shared secret |
 | `ed25519` | Ed25519 sign/verify (RFC 8032) | portable | verification accepts exactly what ring 0.17 accepts |
