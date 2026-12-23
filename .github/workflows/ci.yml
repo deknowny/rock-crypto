@@ -60,7 +60,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm]
         mode: [default, no-default-features, portable, no-std-asm]
         include:
           - mode: default
@@ -85,14 +85,30 @@ jobs:
       - name: cargo test
         run: cargo test --locked ${{ matrix.flags }}
 
+  macos:
+    # Everything on one machine: GitHub has few of them, and five jobs wait five times.
+    name: test and clippy macos-latest
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: cargo test --locked
+      - run: cargo test --locked --no-default-features
+      - run: cargo test --locked --features portable
+      - run: cargo test --locked --no-default-features --features asm
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo clippy --locked --all-targets --no-default-features -- -D warnings
+      - run: cargo clippy --locked --all-targets --features portable -- -D warnings
+      - run: cargo clippy --locked --all-targets --no-default-features --features asm -- -D warnings
+
   clippy:
-    name: clippy ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
+    name: clippy ubuntu-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -197,10 +213,23 @@ jobs:
     # The one check that main requires, besides `no private data`.
     name: all checks
     if: always()
-    needs: [private-data, fmt, test, clippy, cross-check, no-std, msrv, docs, deny]
+    permissions:
+      actions: read
+    needs: [private-data, fmt, test, macos, clippy, cross-check, no-std, msrv, docs, deny]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - run: test "$FAILED" = false
+      # `needs` says nothing about a job that never got a machine, so ask for the jobs themselves.
+      - name: every job succeeded
         env:
-          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}
+          GH_TOKEN: ${{ github.token }}
+          JOBS: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}/jobs
+          NEEDS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          set -euo pipefail
+          echo "needs: $NEEDS"
+          gh api --paginate "$JOBS?per_page=100" \
+            --jq '.jobs[] | select(.name != "all checks") | "\(.conclusion)\t\(.name)"' | tee jobs.txt
+          test -s jobs.txt
+          if grep -v '^success' jobs.txt; then exit 1; fi
+          for result in $NEEDS; do test "$result" = success; done
