@@ -18,6 +18,9 @@ use crate::poly1305;
 /// Four blocks.
 const GROUP_LEN: usize = 256;
 const PAIRS_PER_ROUND: usize = 1;
+// The ten double rounds must absorb the whole group, or a part of the ciphertext
+// would be missing from the tag.
+const _: () = assert!(10 * PAIRS_PER_ROUND * 32 >= GROUP_LEN);
 
 /// XORs whole groups and absorbs their ciphertext into `poly`, a few Poly1305
 /// blocks after each double round. The vector and the integer units work at

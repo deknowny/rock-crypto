@@ -87,8 +87,13 @@ impl Key {
     /// place.
     ///
     /// On [`Error::AuthenticationFailed`] `in_out` is zeroed: neither plaintext
-    /// nor ciphertext is left in it. On [`Error::TooLong`] the buffer is left unchanged (the
-    /// length is public and no authentication was attempted).
+    /// nor ciphertext is left in it. On [`Error::TooLong`] the buffer is left
+    /// unchanged (the length is public and no authentication was attempted).
+    ///
+    /// A long message may be decrypted in `in_out` before `tag` is checked. If
+    /// other code can read that memory while this function runs (shared memory,
+    /// a file mapping), it can see plaintext that has not been authenticated;
+    /// open a private copy instead.
     pub fn open_in_place_detached(
         &self,
         nonce: Nonce,

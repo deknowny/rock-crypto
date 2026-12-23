@@ -20,6 +20,10 @@ use crate::poly1305;
 pub(super) const GROUP_LEN: usize = 512;
 #[cfg(target_pointer_width = "64")]
 const PAIRS_PER_ROUND: usize = 2;
+// The ten double rounds must absorb the whole group, or a part of the ciphertext
+// would be missing from the tag.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(10 * PAIRS_PER_ROUND * 32 >= GROUP_LEN);
 
 /// XORs the keystream into whole groups.
 #[target_feature(enable = "avx2")]
