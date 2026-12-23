@@ -231,3 +231,41 @@ fn curve_constants_are_consistent() {
     assert_eq!(Elem::<<P256 as Curve<4>>::F, 4>::BYTES, 32);
     assert_eq!(Elem::<<P384 as Curve<6>>::F, 6>::BYTES, 48);
 }
+
+/// The Jacobian/wNAF double multiplication equals the constant-time complete-formula path
+/// on random full-width scalars and points, including `q = G` with equal scalars (the
+/// accumulator meets equal operands, exercising the add-to-double branch) and `q = -G`.
+fn check_double_mul_differential<C: Curve<N>, const N: usize>(seed: u64) {
+    let g = Point::<C, N>::generator();
+    let mut rng = TestRng::new(seed);
+    let random_scalar = |rng: &mut TestRng| {
+        let mut k = [0u64; N];
+        for limb in k.iter_mut() {
+            *limb = rng.next_u64();
+        }
+        k[N - 1] >>= 1;
+        k
+    };
+    for round in 0..24 {
+        let u1 = random_scalar(&mut rng);
+        let u2 = if round % 4 == 0 {
+            u1
+        } else {
+            random_scalar(&mut rng)
+        };
+        let q = match round % 4 {
+            0 => g,
+            1 => g.neg(),
+            _ => g.mul_ct(&random_scalar(&mut rng)),
+        };
+        let expected = g.mul_ct(&u1).add(&q.mul_ct(&u2));
+        let fast = Point::<C, N>::double_mul_vartime(&u1, &u2, &q);
+        assert_eq!(encoding(&fast), encoding(&expected), "round {round}");
+    }
+}
+
+#[test]
+fn double_mul_matches_constant_time_path() {
+    check_double_mul_differential::<P256, 4>(0x2560);
+    check_double_mul_differential::<P384, 6>(0x3840);
+}

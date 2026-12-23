@@ -112,6 +112,9 @@ impl Rng {
     }
 }
 
+/// Opens a buffer under the key and nonce of one round.
+type Opener = std::boxed::Box<dyn Fn(&mut [u8], &Tag) -> Result<(), Error>>;
+
 /// Seal and open agree with ring's AES-GCM for random keys, nonces, AAD and lengths around
 /// block boundaries; tampering with any byte fails and zeroes the buffer.
 #[test]
@@ -144,8 +147,7 @@ fn matches_ring_and_rejects_tampering() {
             .unwrap();
 
         let mut buffer = plaintext.clone();
-        type Open = std::boxed::Box<dyn Fn(&mut [u8], &Tag) -> Result<(), Error>>;
-        let (tag, open): (Tag, Open) = if wide {
+        let (tag, open): (Tag, Opener) = if wide {
             let gcm = Aes256Gcm::from_slice(&key).unwrap();
             let tag = gcm
                 .seal_in_place_detached(&nonce, &aad, &mut buffer)
@@ -188,4 +190,97 @@ fn matches_ring_and_rejects_tampering() {
         let mut copy = buffer.clone();
         assert_eq!(open(&mut copy, &bad_tag), Err(Error::AuthenticationFailed));
     }
+}
+
+/// The carry-less-multiply GHASH (eight-block aggregation, POLYVAL domain) equals the
+/// portable ctmul64 GHASH for random keys, every group remainder 0..8 and long inputs on
+/// both the AAD and the text side (each side pads and restarts the grouping).
+#[test]
+fn ghash_backends_agree() {
+    let mut rng = Rng(0x0123_4567_89ab_cdef);
+    let mut keys: Vec<[u8; 16]> = vec_of_keys(&mut rng, 40);
+    // Edge keys: zero, all ones, and only the top/bottom bit (the mulX carry path).
+    keys.push([0; 16]);
+    keys.push([0xff; 16]);
+    let mut top = [0u8; 16];
+    top[0] = 0x80;
+    keys.push(top);
+    let mut bottom = [0u8; 16];
+    bottom[15] = 0x01;
+    keys.push(bottom);
+    for (round, h) in keys.iter().enumerate() {
+        let fast = ghash::Key::new(h);
+        let slow = ghash::Key::new_portable(h);
+        for _ in 0..12 {
+            let aad_len = (rng.next() % 300) as usize;
+            let text_len = match round % 3 {
+                0 => (rng.next() % 17 * 16) as usize,
+                1 => (rng.next() % 2000) as usize,
+                _ => (rng.next() % 20000) as usize,
+            };
+            let aad = rng.bytes(aad_len);
+            let text = rng.bytes(text_len);
+            assert_eq!(
+                fast.hash(&aad, &text),
+                slow.hash(&aad, &text),
+                "key {round} aad {aad_len} text {text_len}"
+            );
+        }
+    }
+}
+
+fn vec_of_keys(rng: &mut Rng, count: usize) -> Vec<[u8; 16]> {
+    (0..count)
+        .map(|_| rng.bytes(16).try_into().expect("16 bytes"))
+        .collect()
+}
+
+/// Whole-AEAD differential test: hardware AES + GHASH (when present) against the bitsliced
+/// AES + portable GHASH, for record sizes up to a full TLS record.
+#[test]
+fn hardware_and_portable_aead_agree() {
+    let mut rng = Rng(0xfeed_face_cafe_beef);
+    for round in 0..120 {
+        let nonce: [u8; 12] = rng.bytes(12).try_into().unwrap();
+        let aad = {
+            let n = (rng.next() % 30) as usize;
+            rng.bytes(n)
+        };
+        let len = if round % 4 == 0 {
+            16384 + (rng.next() % 300) as usize
+        } else {
+            (rng.next() % 2500) as usize
+        };
+        let plaintext = rng.bytes(len);
+        let (mut a, mut b) = (plaintext.clone(), plaintext.clone());
+        let (tag_a, tag_b) = if round % 2 == 0 {
+            let key: [u8; 16] = rng.bytes(16).try_into().unwrap();
+            (
+                Aes128Gcm::new(&key).seal_in_place_detached(&nonce, &aad, &mut a),
+                Aes128Gcm::new_portable(&key).seal_in_place_detached(&nonce, &aad, &mut b),
+            )
+        } else {
+            let key: [u8; 32] = rng.bytes(32).try_into().unwrap();
+            (
+                Aes256Gcm::new(&key).seal_in_place_detached(&nonce, &aad, &mut a),
+                Aes256Gcm::new_portable(&key).seal_in_place_detached(&nonce, &aad, &mut b),
+            )
+        };
+        assert_eq!(tag_a, tag_b, "round {round}");
+        assert_eq!(a, b, "round {round}");
+    }
+}
+
+/// Apple arm64 always has PMULL, so AES-GCM must take the hardware path there.
+#[cfg(all(
+    feature = "asm",
+    not(feature = "portable"),
+    target_arch = "aarch64",
+    target_vendor = "apple"
+))]
+#[test]
+fn apple_arm64_selects_hardware_gcm() {
+    assert!(Aes128Gcm::new(&[0; 16]).is_hardware_accelerated());
+    assert!(Aes256Gcm::new(&[0; 32]).is_hardware_accelerated());
+    assert!(!Aes128Gcm::new_portable(&[0; 16]).is_hardware_accelerated());
 }

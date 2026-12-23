@@ -27,6 +27,11 @@ Not audited; not published. Licensed under MIT OR Apache-2.0.
 - Wycheproof, NIST CAVP, RFC and ring vectors in `tests/data/`; oracle tests
   against ring, OpenSSL and RustCrypto.
 - dudect-style harnesses and benchmarks for every primitive (`examples/`).
+- x86_64 kernels: AES-NI, PCLMULQDQ GHASH, SHA-256 and SHA-1 on the SHA extensions. AArch64 kernels:
+  PMULL GHASH, SHA-1.
+- `aes::modes::ige_decrypt_sha256`: AES-IGE decryption and SHA-256 of the plaintext in one pass.
+- Faster Poly1305 on 64-bit targets, ML-KEM transform, Keccak and ECDSA verification; SHA-256 on
+  AArch64 level with ring.
 - GitHub Actions: rustfmt, clippy, tests in default / no-default-features /
   portable modes on x86_64 Linux, AArch64 Linux and AArch64 macOS (macos-latest); compile
   checks for s390x (big-endian), i686 and wasm32; MSRV build; docs;

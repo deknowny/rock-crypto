@@ -13,6 +13,9 @@
 //!   (`AESE`/`AESMC`/`AESD`/`AESIMC`) via `core::arch` intrinsics, used when
 //!   the CPU reports the `aes` feature (always on Apple arm64). Parallel modes
 //!   interleave eight blocks.
+//! - x86_64 with default `asm`: AES-NI via `core::arch` intrinsics, used when
+//!   the CPU reports `aes`, `pclmulqdq` and `ssse3` (AES-GCM needs all three).
+//!   Parallel modes interleave eight blocks.
 //!
 //! The backend is chosen once per key, when the cipher is constructed, from
 //! public CPU features; both produce identical outputs.
@@ -28,7 +31,11 @@ use core::fmt;
 pub mod modes;
 mod portable;
 
-#[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
+#[cfg(all(
+    feature = "asm",
+    not(feature = "portable"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 mod asm;
 
 #[cfg(test)]
@@ -56,6 +63,8 @@ enum Backend {
     Portable(Sliced),
     #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
     Aarch64(asm::aarch64::Keys),
+    #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+    X86(asm::x86_64::Keys),
 }
 
 use sealed::Schedule;
@@ -67,6 +76,12 @@ impl Schedule {
         if let Some(keys) = asm::aarch64::Keys::new(key) {
             return Self {
                 backend: Backend::Aarch64(keys),
+            };
+        }
+        #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+        if let Some(keys) = asm::x86_64::Keys::new(key) {
+            return Self {
+                backend: Backend::X86(keys),
             };
         }
         Self::new_portable(key)
@@ -93,6 +108,8 @@ impl Schedule {
             Backend::Portable(sliced) => sliced.encrypt_blocks(blocks),
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
             Backend::Aarch64(keys) => keys.encrypt_blocks(blocks),
+            #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+            Backend::X86(keys) => keys.encrypt_blocks(blocks),
         }
     }
 
@@ -101,6 +118,8 @@ impl Schedule {
             Backend::Portable(sliced) => sliced.decrypt_blocks(blocks),
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
             Backend::Aarch64(keys) => keys.decrypt_blocks(blocks),
+            #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+            Backend::X86(keys) => keys.decrypt_blocks(blocks),
         }
     }
 
@@ -120,6 +139,8 @@ impl Schedule {
             }
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
             Backend::Aarch64(keys) => keys.ige_encrypt(iv, blocks),
+            #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+            Backend::X86(keys) => keys.ige_encrypt(iv, blocks),
         }
     }
 
@@ -139,6 +160,28 @@ impl Schedule {
             }
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
             Backend::Aarch64(keys) => keys.ige_decrypt(iv, blocks),
+            #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+            Backend::X86(keys) => keys.ige_decrypt(iv, blocks),
+        }
+    }
+
+    /// IGE decryption of 64-byte groups fused with SHA-256 of the plaintext.
+    /// Returns `false`, with nothing done, when there is no such kernel.
+    pub(crate) fn ige_decrypt_sha256(
+        &self,
+        iv: &[u8; 32],
+        groups: &mut [[u8; 64]],
+        state: &mut [u32; 8],
+    ) -> bool {
+        match &self.backend {
+            #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
+            Backend::Aarch64(keys) => keys.ige_decrypt_sha256(iv, groups, state),
+            #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+            Backend::X86(keys) => keys.ige_decrypt_sha256(iv, groups, state),
+            Backend::Portable(_) => {
+                let _ = (iv, groups, state);
+                false
+            }
         }
     }
 
@@ -153,6 +196,8 @@ impl Schedule {
             }
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
             Backend::Aarch64(keys) => keys.cbc_encrypt(iv, blocks),
+            #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+            Backend::X86(keys) => keys.cbc_encrypt(iv, blocks),
         }
     }
 
@@ -174,6 +219,8 @@ impl Schedule {
             }
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
             Backend::Aarch64(keys) => keys.cbc_decrypt(iv, blocks),
+            #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+            Backend::X86(keys) => keys.cbc_decrypt(iv, blocks),
         }
     }
 
@@ -196,6 +243,8 @@ impl Schedule {
             }
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
             Backend::Aarch64(keys) => keys.ctr_xor(counter, blocks),
+            #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+            Backend::X86(keys) => keys.ctr_xor(counter, blocks),
         }
     }
 }

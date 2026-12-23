@@ -36,7 +36,7 @@ use core::fmt;
 
 use crate::hash::Hash;
 use crate::hmac;
-use crate::nist::field::Elem;
+use crate::nist::field::{Elem, FieldParams};
 use crate::nist::p256::P256;
 use crate::nist::p384::P384;
 use crate::nist::point::{Curve, Point};
@@ -237,14 +237,29 @@ fn verify_core<C: Curve<N>, const N: usize>(
     let u1 = e.mul(&w).to_canonical_limbs();
     let u2 = r.mul(&w).to_canonical_limbs();
     let point = Point::<C, N>::double_mul_vartime(&u1, &u2, &q);
-    if point.is_identity().bit() == 1 {
-        return Err(Error::InvalidSignature);
+    // x(R) mod n == r, and x(R) < p < 2n, so x(R) is r or r + n (the latter
+    // only when r + n < p). Both are compared projectively (X == x Z) to
+    // avoid an inversion; the identity never matches.
+    let r_limbs = r.to_canonical_limbs();
+    let n = <C::S as FieldParams<N>>::MODULUS.m;
+    let mut candidates = [None, None];
+    candidates[0] = Elem::<C::F, N>::from_limbs_vartime(&r_limbs);
+    let mut sum = [0u64; N];
+    let mut carry = false;
+    for ((out, a), b) in sum.iter_mut().zip(&r_limbs).zip(&n) {
+        let (value, c1) = a.overflowing_add(*b);
+        let (value, c2) = value.overflowing_add(u64::from(carry));
+        *out = value;
+        carry = c1 || c2;
     }
-    // x(R) < p < 2n, so one conditional subtraction gives x(R) mod n.
-    let mut x = [0u8; MAX_SCALAR_LEN];
-    point.write_affine_x(&mut x[..8 * N]);
-    let x = Elem::<C::S, N>::from_be_bytes_reduced(&x[..8 * N]);
-    if x.ct_eq(&r).bit() == 1 {
+    if !carry {
+        candidates[1] = Elem::<C::F, N>::from_limbs_vartime(&sum);
+    }
+    if candidates
+        .iter()
+        .flatten()
+        .any(|x| point.x_equals_vartime(x))
+    {
         Ok(())
     } else {
         Err(Error::InvalidSignature)

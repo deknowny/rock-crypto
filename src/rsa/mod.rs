@@ -109,9 +109,11 @@ impl Digest {
 }
 
 /// The modulus at the width that fits it (fewer limbs, faster Montgomery arithmetic).
-// No allocator here, so the variants stay inline.
-#[allow(clippy::large_enum_variant)]
+///
+/// Public keys are short-lived and never boxed (no allocation in the crate), so
+/// the size difference between widths is accepted.
 #[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)]
 enum Width {
     W2048(Modulus<32>),
     W3072(Modulus<48>),

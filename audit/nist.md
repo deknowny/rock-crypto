@@ -173,3 +173,16 @@ fixed object pool for class A) before treating this as cleared.
   group-law and `mul_ct` review is summarised above; `mont_mul` and
   `reduce_once` are inlined into it).
 - Compressed point decoding is intentionally absent (ring rejects it too).
+
+## Variable-time verification path (2026-12-16)
+
+`Point::double_mul_vartime` (ECDSA verify only, public inputs) now runs on
+Jacobian coordinates with dbl-2001-b and add-2007-bl (EFD, `a = -3`) and an
+interleaved width-5 wNAF of both scalars. Exceptional cases (identity, equal
+operands, opposite operands) are handled by branches, which is acceptable
+because every input is public; the constant-time `mul_ct` path keeps the
+complete formulas. The final check compares `X == x Z` for `x = r` and, when
+`r + n < p`, `x = r + n`, so no field inversion is needed. Tests:
+`double_mul_matches_constant_time_path` (random scalars and points, `q = G`
+with equal scalars, `q = -G`), the existing point vectors and group-law
+edges, and the Wycheproof/RFC 6979 ECDSA suites. P-256 verify: 92.9 -> 61.7 us.

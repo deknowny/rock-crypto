@@ -311,3 +311,36 @@ fn sha224_fips_examples() {
         );
     }
 }
+
+#[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+#[test]
+fn sha_extensions_match_portable_compression() {
+    // Random chaining values and extreme words, independent of buffering.
+    // CPUs without the extensions never select the kernel.
+    if !shani::available() {
+        std::eprintln!("SHA extensions are not available: kernel not tested");
+        return;
+    }
+    let mut rng = TestRng::new(0x7836_7368_616e_6921);
+    for blocks in [0usize, 1, 2, 3, 7, 16] {
+        for round in 0..64 {
+            let mut data = vec![[0u8; SHA256_BLOCK_LEN]; blocks];
+            for block in &mut data {
+                match round {
+                    0 => block.fill(0),
+                    1 => block.fill(0xff),
+                    _ => rng.fill(block),
+                }
+            }
+            let mut state: [u32; 8] = match round {
+                0 => [0; 8],
+                1 => [u32::MAX; 8],
+                _ => core::array::from_fn(|_| rng.next_u64() as u32),
+            };
+            let mut expected = state;
+            portable::compress256(&mut expected, &data);
+            shani::compress256(&mut state, &data);
+            assert_eq!(state, expected, "blocks={blocks} round={round}");
+        }
+    }
+}

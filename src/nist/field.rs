@@ -303,6 +303,16 @@ impl<F: FieldParams<N>, const N: usize> Elem<F, N> {
         if ok.bit() == 1 { Some(value) } else { None }
     }
 
+    /// Canonical little-endian limbs to an element, or `None` if they are
+    /// `>= m`. For public values (the canonical check is the public result).
+    pub(crate) fn from_limbs_vartime(limbs: &[u64; N]) -> Option<Self> {
+        if Self::is_canonical(limbs).bit() == 1 {
+            Some(Self::from_canonical_limbs(*limbs))
+        } else {
+            None
+        }
+    }
+
     /// Decodes any `8 N` big-endian bytes, reducing mod `m` (one masked
     /// subtraction suffices because `2^(64 N) < 2m`).
     pub(crate) fn from_be_bytes_reduced(bytes: &[u8]) -> Self {

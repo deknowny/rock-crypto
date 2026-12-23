@@ -7,8 +7,9 @@
 //! construction of the key exchange all specify SHA-1. Use it only where a
 //! protocol leaves no choice.
 //!
-//! The implementation is portable Rust with fixed 32-bit add/rotate/xor/and
-//! operations. It has no secret-indexed tables and no branches on message
+//! The portable compression uses fixed 32-bit add/rotate/xor/and operations;
+//! with the default `asm` feature the ARMv8 and x86 SHA instructions run it
+//! where runtime detection finds them. The code has no secret-indexed tables and no branches on message
 //! bytes; buffering and padding branch only on the public message length.
 //! See `audit/sha1.md`.
 
@@ -16,6 +17,16 @@ use crate::hash::{self, Digest, Hash};
 use crate::zeroize;
 
 mod hmac;
+
+#[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
+mod armv8;
+#[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+mod shani;
+
+#[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
+use armv8 as asm;
+#[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+use shani as asm;
 
 #[cfg(test)]
 mod tests;
@@ -89,13 +100,13 @@ impl Sha1 {
             if self.buffered < BLOCK_LEN {
                 return;
             }
-            compress(&mut self.state, &self.buffer);
+            compress(&mut self.state, core::slice::from_ref(&self.buffer));
             self.buffered = 0;
         }
 
         let (blocks, tail) = data.as_chunks::<BLOCK_LEN>();
-        for block in blocks {
-            compress(&mut self.state, block);
+        if !blocks.is_empty() {
+            compress(&mut self.state, blocks);
         }
         self.buffer[..tail.len()].copy_from_slice(tail);
         self.buffered = tail.len();
@@ -116,12 +127,12 @@ impl Sha1 {
         index += 1;
         if index > BLOCK_LEN - 8 {
             self.buffer[index..].fill(0);
-            compress(&mut self.state, &self.buffer);
+            compress(&mut self.state, core::slice::from_ref(&self.buffer));
             index = 0;
         }
         self.buffer[index..BLOCK_LEN - 8].fill(0);
         self.buffer[BLOCK_LEN - 8..].copy_from_slice(&bit_len.to_be_bytes());
-        compress(&mut self.state, &self.buffer);
+        compress(&mut self.state, core::slice::from_ref(&self.buffer));
 
         let mut out = [0u8; OUTPUT_LEN];
         for (chunk, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(self.state) {
@@ -170,12 +181,29 @@ pub fn digest(data: &[u8]) -> [u8; OUTPUT_LEN] {
     hasher.finalize()
 }
 
+/// Compression dispatch: depends only on the machine, never on data.
+#[inline]
+fn compress(state: &mut [u32; 5], blocks: &[[u8; BLOCK_LEN]]) {
+    #[cfg(all(
+        feature = "asm",
+        not(feature = "portable"),
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    if asm::available() {
+        asm::compress(state, blocks);
+        return;
+    }
+    for block in blocks {
+        compress_portable(state, block);
+    }
+}
+
 /// FIPS 180-4 section 6.1.2 compression of one 64-byte block.
 ///
 /// The message schedule is kept in a 16-word ring so `w` stays in registers or
 /// one small stack array; it is wiped before returning because it is a direct
 /// function of the (possibly secret) block.
-fn compress(state: &mut [u32; 5], block: &[u8; BLOCK_LEN]) {
+fn compress_portable(state: &mut [u32; 5], block: &[u8; BLOCK_LEN]) {
     let mut w = [0u32; 16];
     for (word, bytes) in w.iter_mut().zip(block.as_chunks::<4>().0) {
         *word = u32::from_be_bytes(*bytes);

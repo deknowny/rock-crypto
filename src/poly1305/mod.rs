@@ -33,6 +33,15 @@ use core::fmt;
 use crate::zeroize;
 
 mod portable;
+#[cfg(target_pointer_width = "64")]
+mod wide;
+
+#[cfg(not(target_pointer_width = "64"))]
+use portable as scalar;
+/// The scalar backend: 44-bit limbs with 128-bit products on 64-bit targets,
+/// 26-bit limbs elsewhere (the 5x26 code stays the differential-test oracle).
+#[cfg(target_pointer_width = "64")]
+use wide as scalar;
 
 #[cfg(test)]
 mod tests;
@@ -186,7 +195,7 @@ where
     K: Into<Key>,
 {
     let key = key.into();
-    Tag(portable::sign(&key.0, message))
+    Tag(scalar::sign(&key.0, message))
 }
 
 /// Verifies that `expected` is the Poly1305 tag for `message` under `key`.
@@ -215,7 +224,7 @@ where
 ///
 /// The context owns derived key material and the accumulator. It should not be
 /// cloned or reused for another message.
-pub struct Context(portable::Context);
+pub struct Context(scalar::Context);
 
 impl Context {
     /// Starts a Poly1305 computation with a one-time `key`.
@@ -230,7 +239,7 @@ impl Context {
         K: Into<Key>,
     {
         let key = key.into();
-        Self(portable::Context::new(&key.0))
+        Self(scalar::Context::new(&key.0))
     }
 
     /// Adds message bytes to the authenticator.

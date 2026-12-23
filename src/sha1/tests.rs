@@ -267,3 +267,42 @@ fn hmac_verify_rejects_wrong_and_truncated_tags() {
     other_key.update(b"message");
     assert_eq!(other_key.verify(&tag), Err(VerifyError));
 }
+
+#[cfg(all(
+    feature = "asm",
+    not(feature = "portable"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn hardware_matches_portable_compression() {
+    use super::{asm, compress_portable};
+
+    // Random chaining values and extreme words, independent of buffering.
+    // CPUs without the instructions never select the kernel.
+    if !asm::available() {
+        std::eprintln!("SHA-1 instructions are not available: kernel not tested");
+        return;
+    }
+    let mut rng = Rng(0x7368_6131_6877_2121);
+    for blocks in [0usize, 1, 2, 3, 7, 16] {
+        for round in 0..64 {
+            let bytes = match round {
+                0 => std::vec![0u8; blocks * BLOCK_LEN],
+                1 => std::vec![0xffu8; blocks * BLOCK_LEN],
+                _ => rng.bytes(blocks * BLOCK_LEN),
+            };
+            let data = bytes.as_chunks::<BLOCK_LEN>().0;
+            let mut state: [u32; 5] = match round {
+                0 => [0; 5],
+                1 => [u32::MAX; 5],
+                _ => core::array::from_fn(|_| rng.next() as u32),
+            };
+            let mut expected = state;
+            for block in data {
+                compress_portable(&mut expected, block);
+            }
+            asm::compress(&mut state, data);
+            assert_eq!(state, expected, "blocks={blocks} round={round}");
+        }
+    }
+}

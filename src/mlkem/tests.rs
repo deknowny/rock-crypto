@@ -3,6 +3,7 @@
 //! implicit rejection), and the encapsulation/decapsulation key checks.
 
 use std::string::String;
+use std::vec;
 use std::vec::Vec;
 
 use super::*;
@@ -215,4 +216,84 @@ fn ntt_round_trip() {
     ntt(&mut poly);
     ntt_inverse(&mut poly);
     assert_eq!(poly.0, original.0);
+}
+
+/// FIPS 203 Algorithm 9 written directly with `% q` arithmetic: the oracle for the
+/// Montgomery-form [`ntt`].
+fn reference_ntt(f: &mut [u16; N]) {
+    let q = Q as u64;
+    let mut k = 1;
+    let mut len = 128;
+    while len >= 2 {
+        let mut start = 0;
+        while start < N {
+            let zeta = u64::from(ZETAS[k]);
+            k += 1;
+            for j in start..start + len {
+                let t = zeta * u64::from(f[j + len]) % q;
+                f[j + len] = ((u64::from(f[j]) + q - t) % q) as u16;
+                f[j] = ((u64::from(f[j]) + t) % q) as u16;
+            }
+            start += 2 * len;
+        }
+        len /= 2;
+    }
+}
+
+/// FIPS 203 Algorithm 10 with `% q` arithmetic.
+fn reference_ntt_inverse(f: &mut [u16; N]) {
+    let q = Q as u64;
+    let mut k = 127;
+    let mut len = 2;
+    while len <= 128 {
+        let mut start = 0;
+        while start < N {
+            let zeta = u64::from(ZETAS[k]);
+            k -= 1;
+            for j in start..start + len {
+                let t = u64::from(f[j]);
+                f[j] = ((t + u64::from(f[j + len])) % q) as u16;
+                f[j + len] = (zeta * ((u64::from(f[j + len]) + q - t) % q) % q) as u16;
+            }
+            start += 2 * len;
+        }
+        len *= 2;
+    }
+    for coefficient in f.iter_mut() {
+        *coefficient = (u64::from(*coefficient) * 3303 % q) as u16;
+    }
+}
+
+/// The Montgomery NTT and its inverse match the textbook definitions on random inputs and
+/// on the extremes (all zero, all `q - 1`, alternating), where lazy reduction is closest to
+/// its `8q < 2^15` bound.
+#[test]
+fn ntt_matches_reference_definition() {
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut inputs: Vec<[u16; N]> = vec![
+        [0; N],
+        [(Q - 1) as u16; N],
+        core::array::from_fn(|i| if i % 2 == 0 { (Q - 1) as u16 } else { 0 }),
+    ];
+    for _ in 0..200 {
+        inputs.push(core::array::from_fn(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % u64::from(Q)) as u16
+        }));
+    }
+    for input in inputs {
+        let mut fast = Poly(input);
+        let mut expected = input;
+        ntt(&mut fast);
+        reference_ntt(&mut expected);
+        assert_eq!(fast.0, expected);
+
+        let mut fast = Poly(input);
+        let mut expected = input;
+        ntt_inverse(&mut fast);
+        reference_ntt_inverse(&mut expected);
+        assert_eq!(fast.0, expected);
+    }
 }

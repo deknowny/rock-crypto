@@ -73,6 +73,12 @@ pub(crate) fn u16s(values: &mut [u16]) {
     imp::u16s(values);
 }
 
+/// Clears an `i16` slice with one wipe boundary (ML-KEM NTT working copies).
+#[inline(never)]
+pub(crate) fn i16s(values: &mut [i16]) {
+    imp::i16s(values);
+}
+
 /// Clears a single `usize` scalar.
 ///
 /// This is used for public-length state such as buffer cursors. It is not
@@ -146,6 +152,18 @@ mod imp {
         fence();
     }
 
+    pub(super) fn i16s(values: &mut [i16]) {
+        fence();
+        for value in values {
+            // SAFETY: `value` is a valid, uniquely borrowed `i16` location from
+            // the caller-provided mutable slice. Writing zero preserves validity.
+            unsafe {
+                ptr::write_volatile(value, 0);
+            }
+        }
+        fence();
+    }
+
     pub(super) fn usize(value: &mut usize) {
         fence();
         // SAFETY: `value` is a valid, uniquely borrowed `usize` location.
@@ -182,6 +200,10 @@ mod imp {
     }
 
     pub(super) fn u16s(values: &mut [u16]) {
+        values.fill(0);
+    }
+
+    pub(super) fn i16s(values: &mut [i16]) {
         values.fill(0);
     }
 

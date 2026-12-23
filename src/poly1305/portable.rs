@@ -23,6 +23,10 @@
 //! historical observations live in `audit/poly1305.md`. Codegen observations for
 //! audited builds are tracked there rather than promised in rustdoc.
 
+// On 64-bit targets `wide.rs` is the scalar backend and this one is kept as
+// the reference implementation for differential tests.
+#![cfg_attr(target_pointer_width = "64", allow(dead_code))]
+
 use crate::zeroize;
 
 const MASK_26: u64 = (1 << 26) - 1;
