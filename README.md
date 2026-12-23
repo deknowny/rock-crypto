@@ -7,7 +7,7 @@ implementation boundary:
 
 - **`no_std`, zero dependencies**: the library has no Cargo dependencies and
   uses no heap allocation. Test oracles and benchmarks are dev-only.
-- **no C**: portable code paths are Rust; hot kernels are Rust `global_asm!` or
+- **no C**: portable code paths are Rust; hot kernels are Rust inline assembly or
   intrinsics, each with a portable fallback (`--features portable` builds safe
   Rust only, with `forbid(unsafe_code)`);
 - constant-time handling of secrets by default, checked in the compiled code and by
