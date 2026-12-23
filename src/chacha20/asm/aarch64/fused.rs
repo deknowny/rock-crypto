@@ -8,8 +8,8 @@
 use core::arch::aarch64::{
     uint32x4_t, vaddq_u32, vdupq_n_u32, veorq_u8, veorq_u32, vld1q_u8, vld1q_u32, vqtbl1q_u8,
     vreinterpretq_u8_u32, vreinterpretq_u16_u32, vreinterpretq_u32_u8, vreinterpretq_u32_u16,
-    vreinterpretq_u32_u64, vreinterpretq_u64_u32, vrev32q_u16, vshlq_n_u32, vsriq_n_u32, vst1q_u8,
-    vtrn1q_u32, vtrn1q_u64, vtrn2q_u32, vtrn2q_u64,
+    vreinterpretq_u32_u64, vreinterpretq_u64_u32, vrev32q_u16, vst1q_u8, vtrn1q_u32, vtrn1q_u64,
+    vtrn2q_u32, vtrn2q_u64,
 };
 
 use crate::chacha20::{KEY_LEN, NONCE_LEN};
@@ -98,51 +98,38 @@ fn initial_state(key: &[u8; KEY_LEN], nonce: &[u8; NONCE_LEN], counter: u32) -> 
     state
 }
 
+/// Four quarter rounds side by side, written out with constant indices so that
+/// the state is not kept in memory.
+macro_rules! quarter_rounds {
+    ($x:ident, $([$a:literal, $b:literal, $c:literal, $d:literal]),*) => {
+        $($x[$a] = add($x[$a], $x[$b]);)*
+        $($x[$d] = rotl16(xor($x[$d], $x[$a]));)*
+        $($x[$c] = add($x[$c], $x[$d]);)*
+        $($x[$b] = rotl::<12, 20>(xor($x[$b], $x[$c]));)*
+        $($x[$a] = add($x[$a], $x[$b]);)*
+        $($x[$d] = rotl8(xor($x[$d], $x[$a]));)*
+        $($x[$c] = add($x[$c], $x[$d]);)*
+        $($x[$b] = rotl::<7, 25>(xor($x[$b], $x[$c]));)*
+    };
+}
+
 #[inline]
 #[target_feature(enable = "neon")]
 fn double_round(x: &mut [uint32x4_t; 16]) {
-    quarter_rounds(
+    quarter_rounds!(
         x,
-        [0, 1, 2, 3],
-        [4, 5, 6, 7],
-        [8, 9, 10, 11],
-        [12, 13, 14, 15],
+        [0, 4, 8, 12],
+        [1, 5, 9, 13],
+        [2, 6, 10, 14],
+        [3, 7, 11, 15]
     );
-    quarter_rounds(
+    quarter_rounds!(
         x,
-        [0, 1, 2, 3],
-        [5, 6, 7, 4],
-        [10, 11, 8, 9],
-        [15, 12, 13, 14],
+        [0, 5, 10, 15],
+        [1, 6, 11, 12],
+        [2, 7, 8, 13],
+        [3, 4, 9, 14]
     );
-}
-
-/// Four quarter rounds side by side.
-#[inline]
-#[target_feature(enable = "neon")]
-fn quarter_rounds(
-    x: &mut [uint32x4_t; 16],
-    a: [usize; 4],
-    b: [usize; 4],
-    c: [usize; 4],
-    d: [usize; 4],
-) {
-    for i in 0..4 {
-        x[a[i]] = add(x[a[i]], x[b[i]]);
-        x[d[i]] = rotl16(xor(x[d[i]], x[a[i]]));
-    }
-    for i in 0..4 {
-        x[c[i]] = add(x[c[i]], x[d[i]]);
-        x[b[i]] = rotl::<12, 20>(xor(x[b[i]], x[c[i]]));
-    }
-    for i in 0..4 {
-        x[a[i]] = add(x[a[i]], x[b[i]]);
-        x[d[i]] = rotl8(xor(x[d[i]], x[a[i]]));
-    }
-    for i in 0..4 {
-        x[c[i]] = add(x[c[i]], x[d[i]]);
-        x[b[i]] = rotl::<7, 25>(xor(x[b[i]], x[c[i]]));
-    }
 }
 
 #[inline]
@@ -181,7 +168,22 @@ fn rotl8(a: uint32x4_t) -> uint32x4_t {
 #[inline]
 #[target_feature(enable = "neon")]
 fn rotl<const LEFT: i32, const RIGHT: i32>(a: uint32x4_t) -> uint32x4_t {
-    vsriq_n_u32::<RIGHT>(vshlq_n_u32::<LEFT>(a), a)
+    let out: uint32x4_t;
+    // LLVM turns the shift-and-insert intrinsic into a shift-and-accumulate,
+    // which has a longer latency on some cores.
+    // SAFETY: register-only NEON instructions; the output is declared.
+    unsafe {
+        core::arch::asm!(
+            "shl {out:v}.4s, {a:v}.4s, #{left}",
+            "sri {out:v}.4s, {a:v}.4s, #{right}",
+            out = out(vreg) out,
+            a = in(vreg) a,
+            left = const LEFT,
+            right = const RIGHT,
+            options(pure, nomem, nostack, preserves_flags),
+        );
+    }
+    out
 }
 
 #[inline]

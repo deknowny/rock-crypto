@@ -121,46 +121,35 @@ fn initial_state(key: &[u8; KEY_LEN], nonce: &[u8; NONCE_LEN], counter: u32) -> 
     state
 }
 
+/// The quarter rounds run one after the other: AVX2 has 16 registers, all taken
+/// by the state. The indices are constants so that the state is not kept in
+/// memory.
 #[inline]
 #[target_feature(enable = "avx2")]
 fn double_round(x: &mut [__m256i; 16]) {
-    quarter_rounds(
-        x,
-        [0, 1, 2, 3],
-        [4, 5, 6, 7],
-        [8, 9, 10, 11],
-        [12, 13, 14, 15],
-    );
-    quarter_rounds(
-        x,
-        [0, 1, 2, 3],
-        [5, 6, 7, 4],
-        [10, 11, 8, 9],
-        [15, 12, 13, 14],
-    );
+    quarter_round::<0, 4, 8, 12>(x);
+    quarter_round::<1, 5, 9, 13>(x);
+    quarter_round::<2, 6, 10, 14>(x);
+    quarter_round::<3, 7, 11, 15>(x);
+    quarter_round::<0, 5, 10, 15>(x);
+    quarter_round::<1, 6, 11, 12>(x);
+    quarter_round::<2, 7, 8, 13>(x);
+    quarter_round::<3, 4, 9, 14>(x);
 }
 
-/// Four quarter rounds, one after the other: AVX2 has 16 registers, so running
-/// them side by side spills the state at every step.
 #[inline]
 #[target_feature(enable = "avx2")]
-fn quarter_rounds(
+fn quarter_round<const A: usize, const B: usize, const C: usize, const D: usize>(
     x: &mut [__m256i; 16],
-    a: [usize; 4],
-    b: [usize; 4],
-    c: [usize; 4],
-    d: [usize; 4],
 ) {
-    for i in 0..4 {
-        x[a[i]] = add(x[a[i]], x[b[i]]);
-        x[d[i]] = rotl16(xor(x[d[i]], x[a[i]]));
-        x[c[i]] = add(x[c[i]], x[d[i]]);
-        x[b[i]] = rotl::<12, 20>(xor(x[b[i]], x[c[i]]));
-        x[a[i]] = add(x[a[i]], x[b[i]]);
-        x[d[i]] = rotl8(xor(x[d[i]], x[a[i]]));
-        x[c[i]] = add(x[c[i]], x[d[i]]);
-        x[b[i]] = rotl::<7, 25>(xor(x[b[i]], x[c[i]]));
-    }
+    x[A] = add(x[A], x[B]);
+    x[D] = rotl16(xor(x[D], x[A]));
+    x[C] = add(x[C], x[D]);
+    x[B] = rotl::<12, 20>(xor(x[B], x[C]));
+    x[A] = add(x[A], x[B]);
+    x[D] = rotl8(xor(x[D], x[A]));
+    x[C] = add(x[C], x[D]);
+    x[B] = rotl::<7, 25>(xor(x[B], x[C]));
 }
 
 #[inline]
