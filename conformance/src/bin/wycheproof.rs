@@ -125,13 +125,13 @@ fn aes_cbc(_: &Value, case: &Value) -> Outcome {
         ($cipher:ident) => {{
             let cipher = aes::$cipher::from_slice(&key).unwrap();
             let mut data = ciphertext.clone();
-            if aes::cbc_decrypt(&cipher, &mut iv.clone(), &mut data).is_err()
+            if aes::modes::cbc_decrypt(&cipher, &mut iv.clone(), &mut data).is_err()
                 || !valid_padding(&data)
             {
                 return Some(false);
             }
             let mut sealed = padded.clone();
-            aes::cbc_encrypt(&cipher, &mut iv.clone(), &mut sealed).unwrap();
+            aes::modes::cbc_encrypt(&cipher, &mut iv.clone(), &mut sealed).unwrap();
             Some(data == padded && sealed == ciphertext)
         }};
     }

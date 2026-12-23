@@ -224,7 +224,7 @@ fn blocks(rng: &mut Rng) {
     let cipher = rock::aes::Aes256::new(&key);
     let mut ours = message.clone();
     let cut = rng.below(len + 1);
-    let mut stream = rock::aes::Ctr::new(&cipher, &iv);
+    let mut stream = rock::aes::modes::Ctr::new(&cipher, &iv);
     stream.apply_keystream(&mut ours[..cut]);
     stream.apply_keystream(&mut ours[cut..]);
     let mut theirs = message.clone();
@@ -236,7 +236,7 @@ fn blocks(rng: &mut Rng) {
     let whole = &message[..len / 16 * 16];
     let double: [u8; 32] = rng.array();
     let mut ours = whole.to_vec();
-    rock::aes::ige_encrypt(&cipher, &double, &mut ours).unwrap();
+    rock::aes::modes::ige_encrypt(&cipher, &double, &mut ours).unwrap();
     let mut theirs = vec![0; whole.len()];
     let schedule = openssl::aes::AesKey::new_encrypt(&key).unwrap();
     openssl::aes::aes_ige(
@@ -247,7 +247,7 @@ fn blocks(rng: &mut Rng) {
         symm::Mode::Encrypt,
     );
     assert_eq!(ours, theirs);
-    rock::aes::ige_decrypt(&cipher, &double, &mut ours).unwrap();
+    rock::aes::modes::ige_decrypt(&cipher, &double, &mut ours).unwrap();
     assert_eq!(ours, whole);
 }
 
@@ -337,7 +337,7 @@ macro_rules! nist {
             let number = BigNum::from_slice(&private).unwrap();
             let mut third_public = EcPoint::new(&group).unwrap();
             third_public
-                .mul_generator(&group, &number, &context)
+                .mul_generator2(&group, &number, &mut context)
                 .unwrap();
             let bytes = third_public
                 .to_bytes(&group, PointConversionForm::UNCOMPRESSED, &mut context)
@@ -349,7 +349,9 @@ macro_rules! nist {
                     $curve::ecdh::diffie_hellman(theirs.to_nonzero_scalar(), point.as_affine());
                 assert_eq!(shared.as_bytes()[..], other.raw_secret_bytes()[..]);
                 let mut product = EcPoint::new(&group).unwrap();
-                product.mul(&group, &third_peer, &number, &context).unwrap();
+                product
+                    .mul2(&group, &third_peer, &number, &mut context)
+                    .unwrap();
                 let bytes = product
                     .to_bytes(&group, PointConversionForm::UNCOMPRESSED, &mut context)
                     .unwrap();
