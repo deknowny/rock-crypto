@@ -17,7 +17,7 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rock::aead::{aes_gcm, chacha20poly1305 as aead};
-use rock::aes::Aes256;
+use rock::aes::{Aes256, modes};
 use rock::sha2::Sha256;
 use rock::{dh, ecdh, ecdsa, ed25519, hkdf, hmac, mlkem, x25519};
 
@@ -85,6 +85,23 @@ fn main() -> ExitCode {
         eprintln!("run this program under valgrind");
         return ExitCode::FAILURE;
     }
+    // Valgrind emulates only some instructions, and the kernels that need others are not checked.
+    #[cfg(target_arch = "x86_64")]
+    println!(
+        "seen by the library: aes {}, pclmulqdq {}, ssse3 {}, avx2 {}, sha {}",
+        std::arch::is_x86_feature_detected!("aes"),
+        std::arch::is_x86_feature_detected!("pclmulqdq"),
+        std::arch::is_x86_feature_detected!("ssse3"),
+        std::arch::is_x86_feature_detected!("avx2"),
+        std::arch::is_x86_feature_detected!("sha"),
+    );
+    #[cfg(target_arch = "aarch64")]
+    println!(
+        "seen by the library: aes {}, sha2 {}, sha3 {}",
+        std::arch::is_aarch64_feature_detected!("aes"),
+        std::arch::is_aarch64_feature_detected!("sha2"),
+        std::arch::is_aarch64_feature_detected!("sha3"),
+    );
     // The check itself must work: a branch on a secret has to be reported.
     check("self-test", 1, |s: &[u8; 1]| {
         if black_box(s[0]) == 0x42 {
@@ -193,15 +210,36 @@ fn main() -> ExitCode {
     });
     check("aes256gcm", 1, |s| {
         let key = aes_gcm::Aes256Gcm::new(s);
-        let mut data = [7u8; 100];
-        let tag = key.seal_in_place_detached(&[1; 12], b"aad", &mut data);
-        let opened = key.open_in_place_detached(&[1; 12], b"aad", &mut data, &tag.unwrap());
+        // Long enough for every wide loop, and with a tail.
+        let mut data = [7u8; 700];
+        let tag = key.seal_in_place_detached(&[1; 12], &[3; 300], &mut data);
+        let opened = key.open_in_place_detached(&[1; 12], &[3; 300], &mut data, &tag.unwrap());
         (data, opened)
+    });
+    check("aes256 modes", 0, |s| {
+        let cipher = Aes256::new(s);
+        let mut data = [7u8; 688];
+        modes::Ctr::new(&cipher, &[1; 16]).apply_keystream(&mut data);
+        let results = [
+            modes::ige_encrypt(&cipher, &[2; 32], &mut data).is_ok(),
+            modes::ige_decrypt(&cipher, &[2; 32], &mut data).is_ok(),
+            modes::cbc_encrypt(&cipher, &mut [3; 16], &mut data).is_ok(),
+            modes::cbc_decrypt(&cipher, &mut [3; 16], &mut data).is_ok(),
+        ];
+        (data, results)
+    });
+    check("hashes", 0, |s: &[u8; 700]| {
+        (
+            rock::sha1::digest(s),
+            rock::sha2::sha256(s),
+            rock::sha2::sha512(s),
+            rock::sha3::sha3_256(s),
+        )
     });
     check("chacha20poly1305", 1, |s| {
         let key = aead::Key::new(*s);
         let nonce = aead::Nonce::new([1; 12]);
-        let mut data = [7u8; 300];
+        let mut data = [7u8; 1500];
         let tag = key.seal_in_place_detached(nonce, b"aad", &mut data);
         let opened = key.open_in_place_detached(nonce, b"aad", &mut data, &tag.unwrap());
         (data, opened)

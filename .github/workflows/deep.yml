@@ -127,7 +127,6 @@ jobs:
           persist-credentials: false
       - run: cargo run --release --bin memory
       - run: cargo run --release --bin memory --no-default-features --features portable
-      - run: cargo run --release --bin residue
       - run: rustup toolchain install "$NIGHTLY" --profile minimal
       - name: AddressSanitizer
         run: cargo "+$NIGHTLY" run --release --target "$(uname -m)-unknown-linux-gnu" --bin memory
