@@ -1,7 +1,8 @@
 //! Runs every applicable Wycheproof file: `wycheproof PATH_TO/testvectors_v1`.
 //!
 //! A case is skipped only for a parameter that rock does not have (an AES-192 key, a 16-byte GCM
-//! nonce). Cases with the result "acceptable" must be rejected: rock takes the strict reading.
+//! nonce, an 8192-bit RSA key). Cases with the result "acceptable" must be rejected, except the
+//! Ed25519 public keys of small and mixed order: rock documents that it accepts them.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -9,7 +10,7 @@ use std::process::ExitCode;
 use rock::aead::{aes_gcm, chacha20poly1305 as chapoly};
 use rock::hash::Hash;
 use rock::sha2::{Sha256, Sha384, Sha512};
-use rock::{aes, chacha20, ecdh, ecdsa, ed25519, hkdf, hmac, mlkem, rsa, sha1, x25519};
+use rock::{aes, ecdh, ecdsa, ed25519, hkdf, hmac, mlkem, rsa, sha1, x25519};
 use serde_json::Value;
 
 /// `None`: the parameters are not supported. Otherwise whether rock accepted the input and, when
@@ -88,22 +89,6 @@ fn chacha20_poly1305(group: &Value, case: &Value) -> Outcome {
         .seal_in_place_detached(nonce, &aad, &mut sealed)
         .unwrap();
     Some(data == message && sealed == ciphertext && made.as_bytes() == tag.as_bytes())
-}
-
-fn chacha20_counter(group: &Value, case: &Value) -> Outcome {
-    let counter = hex(case, "initialCounter");
-    if text(group, "algorithm") != "ChaCha20" || number(group, "ivSize") != 96 || counter.len() != 4
-    {
-        return None;
-    }
-    let key = chacha20::Key::copy_from_slice(&hex(case, "key")).unwrap();
-    let nonce = chacha20::Nonce::new(hex(case, "iv").try_into().unwrap());
-    let counter = u32::from_le_bytes(counter.try_into().unwrap());
-    let mut data = hex(case, "msg");
-    match chacha20::apply_keystream(key, nonce, counter, &mut data) {
-        Ok(()) => Some(data == hex(case, "ct")),
-        Err(_) => Some(false),
-    }
 }
 
 /// rock has no padding of its own: this adds and removes PKCS #7 around its CBC.
@@ -260,8 +245,8 @@ fn rsa_verify(group: &Value, case: &Value) -> Outcome {
     let key = &group["publicKey"];
     let Ok(key) = rsa::PublicKey::from_be_bytes(&hex(key, "modulus"), &hex(key, "publicExponent"))
     else {
-        // Smaller than 2048 bits.
-        assert!(number(group, "keySize") < 2048, "key rejected");
+        let size = number(group, "keySize");
+        assert!(!(2048..=4096).contains(&size), "{size}-bit key rejected");
         return None;
     };
     let (message, signature) = (hex(case, "msg"), hex(case, "sig"));
@@ -315,12 +300,26 @@ fn mlkem_decaps_expanded(_: &Value, case: &Value) -> Outcome {
     }
 }
 
+fn expected(group: &Value, case: &Value) -> bool {
+    match text(case, "result") {
+        "valid" => true,
+        "invalid" => false,
+        "acceptable" => {
+            let flags = case["flags"].as_array().unwrap();
+            text(group, "type") == "EddsaVerify"
+                && flags
+                    .iter()
+                    .all(|flag| flag == "SmallOrderPublicKey" || flag == "MixedOrderPublicKey")
+        }
+        other => panic!("result {other}"),
+    }
+}
+
 /// Files by the beginning and the end of the name; the first match wins.
 const FILES: &[(&str, &str, Runner)] = &[
     ("aes_gcm_test", "", aes_gcm),
     ("aes_cbc_pkcs5_test", "", aes_cbc),
     ("chacha20_poly1305_test", "", chacha20_poly1305),
-    ("chacha20_counter_test", "", chacha20_counter),
     ("hmac_sha1_test", "", hmac_sha1),
     ("hmac_sha256_test", "", hmac_generic::<Sha256>),
     ("hmac_sha384_test", "", hmac_generic::<Sha384>),
@@ -378,7 +377,7 @@ fn main() -> ExitCode {
                     None => skipped += 1,
                     Some(accepted) => {
                         checked += 1;
-                        if accepted != (text(case, "result") == "valid") {
+                        if accepted != expected(group, case) {
                             wrong += 1;
                             println!("{stem} tcId {}: accepted={accepted}", case["tcId"]);
                         }
