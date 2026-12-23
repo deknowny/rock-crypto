@@ -80,19 +80,24 @@ fn pieces(memory: &[u8], secret: &[u8]) -> usize {
 
 /// `operation` gets the secret and the place for its result, both on the heap.
 fn check(name: &str, secret: &[u8], operation: fn(&[u8], &mut Vec<u8>)) {
+    check_part(name, secret, secret, operation);
+}
+
+/// The same when only `part` of the operation's input is secret.
+fn check_part(name: &str, input: &[u8], part: &[u8], operation: fn(&[u8], &mut Vec<u8>)) {
     let operation = black_box(operation);
     let mut stack = vec![0u8; DEPTH];
     let mut registers = Box::new([0u8; REGISTERS]);
     let mut result = Vec::with_capacity(4096);
     paint();
-    operation(secret, &mut result);
+    operation(input, &mut result);
     copy_registers(&mut registers);
     copy_stack(&mut stack);
-    let total = secret.len() / 8;
+    let total = part.len() / 8;
     println!(
         "{name}: secret {}/{total} on the stack, {}/{total} in registers; result {}/{} on the stack",
-        pieces(&stack, secret),
-        pieces(&registers[..], secret),
+        pieces(&stack, part),
+        pieces(&registers[..], part),
         pieces(&stack, &result),
         result.len() / 8,
     );
@@ -157,7 +162,9 @@ fn main() {
     let expanded = dk.as_bytes().to_vec();
     static CIPHERTEXT: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
     CIPHERTEXT.get_or_init(|| ek.encapsulate(&[0x24; 32]).0.to_vec());
-    check("mlkem decapsulate", &expanded, |s, out| {
+    // The encapsulation key and its hash in the middle are public.
+    let part = [&expanded[..1152], &expanded[expanded.len() - 32..]].concat();
+    check_part("mlkem decapsulate", &expanded, &part, |s, out| {
         let key = mlkem::DecapsulationKey::from_bytes(s).unwrap();
         let shared = key.decapsulate(CIPHERTEXT.get().unwrap()).unwrap();
         out.extend_from_slice(shared.as_bytes());

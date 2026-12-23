@@ -130,16 +130,18 @@ impl PrivateKey {
     /// Wraps 32 private key bytes. The bytes should come from a CSPRNG; any
     /// value is valid because the scalar is clamped on use.
     #[must_use]
-    pub fn from_bytes(bytes: [u8; KEY_LEN]) -> Self {
-        Self(bytes)
+    pub fn from_bytes(mut bytes: [u8; KEY_LEN]) -> Self {
+        let key = Self(bytes);
+        zeroize::bytes(&mut bytes);
+        key
     }
 
     /// Wraps a private key from a slice.
     ///
     /// Returns [`Error::InvalidLength`] unless `bytes` is exactly 32 bytes.
     pub fn from_slice(bytes: &[u8]) -> Result<Self, Error> {
-        let array: [u8; KEY_LEN] = bytes.try_into().map_err(|_| Error::InvalidLength)?;
-        Ok(Self(array))
+        let array: &[u8; KEY_LEN] = bytes.try_into().map_err(|_| Error::InvalidLength)?;
+        Ok(Self(*array))
     }
 
     /// The 32 private key bytes (secret; copies made by the caller are not wiped). Protocols
@@ -171,16 +173,17 @@ impl PrivateKey {
         let mut k = clamp(&self.0);
         let mut out = scalar_mult(&k, &peer.0);
         zeroize::bytes(&mut k);
+        let shared = SharedSecret(out);
         let mut acc = 0u64;
         for &byte in &out {
             acc |= byte as u64;
         }
+        zeroize::bytes(&mut out);
         // The zero/non-zero outcome is public (it is reported to the caller).
         if Mask::eq_u64(acc, 0).bit() == 1 {
-            zeroize::bytes(&mut out);
             return Err(Error::SmallOrderPublicKey);
         }
-        Ok(SharedSecret(out))
+        Ok(shared)
     }
 }
 

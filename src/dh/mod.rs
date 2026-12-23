@@ -147,8 +147,10 @@ pub struct PrivateExponent([u8; PRIME_LEN]);
 impl PrivateExponent {
     /// Wraps 256 random bytes as a secret exponent.
     #[must_use]
-    pub fn from_bytes(bytes: [u8; PRIME_LEN]) -> Self {
-        Self(bytes)
+    pub fn from_bytes(mut bytes: [u8; PRIME_LEN]) -> Self {
+        let exponent = Self(bytes);
+        zeroize::bytes(&mut bytes);
+        exponent
     }
 
     /// Returns the exponent bytes for crate-internal protocol code.
@@ -301,7 +303,10 @@ impl Group {
             .modulus
             .pow_ct(&peer, secret.expose())
             .map_err(|_| Error::PublicValueOutOfRange)?;
-        let out = SharedSecret(shared.to_be_array());
+        // Written in place: a separate array would stay on the stack.
+        let mut out = SharedSecret([0; PRIME_LEN]);
+        let written = shared.write_be_bytes(&mut out.0);
+        debug_assert!(written.is_ok());
         shared.zeroize();
         Ok(out)
     }

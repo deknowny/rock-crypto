@@ -7,11 +7,12 @@
 
 use std::sync::OnceLock;
 
+use ecdsa::RecoveryId;
 use libfuzzer_sys::fuzz_target;
 use openssl::ecdsa::EcdsaSig;
 use openssl::pkey::Private;
 use openssl::rsa::{Padding, Rsa};
-use p256::ecdsa::{RecoveryId, Signature, VerifyingKey};
+use p256::ecdsa::{Signature, VerifyingKey};
 
 const MESSAGE: &[u8] = b"message";
 /// DigestInfo of SHA-256 (RFC 8017, section 9.2).

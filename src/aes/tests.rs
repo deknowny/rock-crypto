@@ -146,10 +146,12 @@ fn hardware_key_expansion_matches_portable() {
     for _ in 0..200 {
         let key16: [u8; 16] = rng.array();
         let key32: [u8; 32] = rng.array();
-        if let Some(keys) = Keys::new(&key16) {
+        if let Some(mut keys) = Keys::empty() {
+            keys.expand(&key16);
             assert_eq!(keys.enc_round_keys(), &portable::expand_key(&key16, 10));
         }
-        if let Some(keys) = Keys::new(&key32) {
+        if let Some(mut keys) = Keys::empty() {
+            keys.expand(&key32);
             assert_eq!(keys.enc_round_keys(), &portable::expand_key(&key32, 14));
         }
     }

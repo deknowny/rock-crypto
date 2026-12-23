@@ -64,10 +64,14 @@ impl Schedule {
     /// Expands a 16- or 32-byte key with the best available backend.
     fn new(key: &[u8]) -> Self {
         #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
-        if let Some(keys) = asm::aarch64::Keys::new(key) {
-            return Self {
+        if let Some(keys) = asm::aarch64::Keys::empty() {
+            let mut schedule = Self {
                 backend: Backend::Aarch64(keys),
             };
+            if let Backend::Aarch64(keys) = &mut schedule.backend {
+                keys.expand(key);
+            }
+            return schedule;
         }
         Self::new_portable(key)
     }

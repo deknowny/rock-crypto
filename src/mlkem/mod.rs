@@ -378,18 +378,15 @@ fn decompress_poly(f: &Poly, d: usize) -> Poly {
 }
 
 /// G(c) = SHA3-512(c) split into two 32-byte halves.
-fn g(parts: &[&[u8]]) -> ([u8; 32], [u8; 32]) {
+fn g(parts: &[&[u8]], first: &mut [u8; 32], second: &mut [u8; 32]) {
     let mut context = Sha3_512::new();
     for part in parts {
         context.update(part);
     }
     let mut digest = context.finish();
-    let mut first = [0u8; 32];
-    let mut second = [0u8; 32];
     first.copy_from_slice(&digest[..32]);
     second.copy_from_slice(&digest[32..]);
     zeroize::bytes(&mut digest);
-    (first, second)
 }
 
 /// H(s) = SHA3-256(s).
@@ -417,7 +414,8 @@ fn matrix(rho: &[u8; 32], transpose: bool) -> [[Poly; K]; K] {
 
 /// Algorithm 13, K-PKE.KeyGen: writes ek_pke and dk_pke.
 fn pke_keygen(d: &[u8; 32], ek: &mut [u8; ENCAPSULATION_KEY_LEN], dk_pke: &mut [u8]) {
-    let (rho, mut sigma) = g(&[d.as_slice(), &[K as u8][..]]);
+    let (mut rho, mut sigma) = ([0u8; 32], [0u8; 32]);
+    g(&[d, &[K as u8]], &mut rho, &mut sigma);
     let a = matrix(&rho, false);
     let mut nonce = 0u8;
     let mut s = [Poly::ZERO; K];
@@ -512,7 +510,7 @@ fn pke_encrypt(
 }
 
 /// Algorithm 15, K-PKE.Decrypt.
-fn pke_decrypt(dk_pke: &[u8], ciphertext: &[u8; CIPHERTEXT_LEN]) -> [u8; 32] {
+fn pke_decrypt(dk_pke: &[u8], ciphertext: &[u8; CIPHERTEXT_LEN], m: &mut [u8; 32]) {
     let mut w = decompress_poly(&byte_decode_raw(&ciphertext[K * 32 * DU..], DV), DV);
     let mut product = Poly::ZERO;
     for i in 0..K {
@@ -530,12 +528,10 @@ fn pke_decrypt(dk_pke: &[u8], ciphertext: &[u8; CIPHERTEXT_LEN]) -> [u8; 32] {
         *x = sub(*x, y);
     }
     let mut bits = compress_poly(&w, 1);
-    let mut m = [0u8; 32];
-    byte_encode(&bits, 1, &mut m);
+    byte_encode(&bits, 1, m);
     w.wipe();
     product.wipe();
     bits.wipe();
-    m
 }
 
 /// An ML-KEM-768 encapsulation key that passed the modulus check.
@@ -579,10 +575,12 @@ impl EncapsulationKey {
     /// CSPRNG: the ciphertext and the shared secret.
     #[must_use]
     pub fn encapsulate(&self, m: &[u8; MESSAGE_LEN]) -> ([u8; CIPHERTEXT_LEN], SharedSecret) {
-        let (key, mut r) = g(&[m.as_slice(), &h(&self.0)[..]]);
+        let mut shared = SharedSecret([0; SHARED_SECRET_LEN]);
+        let mut r = [0u8; 32];
+        g(&[m, &h(&self.0)], &mut shared.0, &mut r);
         let ciphertext = pke_encrypt(&self.0, m, &r);
         zeroize::bytes(&mut r);
-        (ciphertext, SharedSecret(key))
+        (ciphertext, shared)
     }
 }
 
@@ -609,15 +607,14 @@ impl DecapsulationKey {
     /// Loads a key, running the FIPS 203 §7.3 hash check: `H(ek)` stored in the key matches
     /// its encapsulation key.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
-        let bytes: [u8; DECAPSULATION_KEY_LEN] = bytes
+        let bytes: &[u8; DECAPSULATION_KEY_LEN] = bytes
             .try_into()
             .map_err(|_| Error::InvalidDecapsulationKey)?;
-        let key = Self(bytes);
-        let hash = h(&key.0[EK_OFFSET..HASH_OFFSET]);
-        if !crate::constant_time_eq(&hash, &key.0[HASH_OFFSET..Z_OFFSET]) {
+        let hash = h(&bytes[EK_OFFSET..HASH_OFFSET]);
+        if !crate::constant_time_eq(&hash, &bytes[HASH_OFFSET..Z_OFFSET]) {
             return Err(Error::InvalidDecapsulationKey);
         }
-        Ok(key)
+        Ok(Self(*bytes))
     }
 
     /// The key bytes (secret).
@@ -646,8 +643,11 @@ impl DecapsulationKey {
         let hash = &self.0[HASH_OFFSET..Z_OFFSET];
         let z = &self.0[Z_OFFSET..];
 
-        let mut m = pke_decrypt(dk_pke, ciphertext);
-        let (mut key, mut r) = g(&[&m[..], hash]);
+        let mut m = [0u8; 32];
+        pke_decrypt(dk_pke, ciphertext, &mut m);
+        let mut shared = SharedSecret([0; SHARED_SECRET_LEN]);
+        let mut r = [0u8; 32];
+        g(&[&m, hash], &mut shared.0, &mut r);
         let mut rejection = [0u8; 32];
         let mut j = Shake256::new();
         j.absorb(z);
@@ -661,13 +661,13 @@ impl DecapsulationKey {
         // mask = 0xff when the ciphertexts differ.
         let differ = core::hint::black_box(((u16::from(equal) + 0xff) >> 8) as u8);
         let mask = 0u8.wrapping_sub(differ);
-        for (k, rejected) in key.iter_mut().zip(&rejection) {
+        for (k, rejected) in shared.0.iter_mut().zip(&rejection) {
             *k = (*k & !mask) | (rejected & mask);
         }
         zeroize::bytes(&mut m);
         zeroize::bytes(&mut r);
         zeroize::bytes(&mut rejection);
-        Ok(SharedSecret(key))
+        Ok(shared)
     }
 }
 
@@ -678,13 +678,14 @@ pub fn generate(seed: &[u8; KEY_SEED_LEN]) -> (DecapsulationKey, EncapsulationKe
     let mut d = [0u8; 32];
     d.copy_from_slice(&seed[..32]);
     let mut ek = [0u8; ENCAPSULATION_KEY_LEN];
-    let mut dk = [0u8; DECAPSULATION_KEY_LEN];
+    let mut key = DecapsulationKey([0u8; DECAPSULATION_KEY_LEN]);
+    let dk = &mut key.0;
     pke_keygen(&d, &mut ek, &mut dk[..EK_OFFSET]);
     dk[EK_OFFSET..HASH_OFFSET].copy_from_slice(&ek);
     dk[HASH_OFFSET..Z_OFFSET].copy_from_slice(&h(&ek));
     dk[Z_OFFSET..].copy_from_slice(&seed[32..]);
     zeroize::bytes(&mut d);
-    (DecapsulationKey(dk), EncapsulationKey(ek))
+    (key, EncapsulationKey(ek))
 }
 
 /// A 32-byte ML-KEM shared secret, wiped on drop.
