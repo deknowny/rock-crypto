@@ -1,6 +1,7 @@
 //! AArch64 ChaCha20 block backend.
 //!
-//! The hot block transform is implemented in `block.s` with `global_asm!`.
+//! The hot block transform is implemented in the `.s` files as naked functions, whose names are
+//! mangled: two versions of this crate can be linked into one program.
 //! Rust owns the public API, counter checks, streaming, tail handling, and
 //! key zeroization; assembly receives only valid pointers to one output block,
 //! the 32-byte key, the public block counter, and the 12-byte nonce.
@@ -8,11 +9,9 @@
 #[cfg(target_pointer_width = "64")]
 pub(crate) mod fused;
 
-use core::arch::global_asm;
+use core::arch::naked_asm;
 
 use crate::chacha20::{BLOCK_LEN, KEY_LEN, NONCE_LEN, portable};
-
-global_asm!(include_str!("block.s"), options(raw));
 
 pub(super) fn block(key: &[u8; KEY_LEN], counter: u32, nonce: &[u8; NONCE_LEN]) -> [u8; BLOCK_LEN] {
     let mut out = [0u8; BLOCK_LEN];
@@ -22,7 +21,7 @@ pub(super) fn block(key: &[u8; KEY_LEN], counter: u32, nonce: &[u8; NONCE_LEN]) 
     // exactly one 64-byte block to `out`, reads exactly 32 key bytes and 12
     // nonce bytes, and does not retain pointers after returning.
     unsafe {
-        rock_chacha20_block_aarch64(out.as_mut_ptr(), key.as_ptr(), counter, nonce.as_ptr());
+        block_kernel(out.as_mut_ptr(), key.as_ptr(), counter, nonce.as_ptr());
     }
 
     out
@@ -51,7 +50,7 @@ pub(super) fn apply_keystream(
         // SAFETY: `buffer` covers at least `groups8 * 512` bytes and the
         // assembly only mutates those complete 8-block groups.
         unsafe {
-            rock_chacha20_xor8_aarch64(
+            xor8_kernel(
                 buffer.as_mut_ptr(),
                 key.as_ptr(),
                 counter,
@@ -72,7 +71,7 @@ pub(super) fn apply_keystream(
         // This path is intentionally used only as a tail smoother; the mixed
         // 6+2 `xor8` kernel remains faster for long streams.
         unsafe {
-            rock_chacha20_xor6_aarch64(
+            xor6_kernel(
                 buffer.as_mut_ptr(),
                 key.as_ptr(),
                 counter,
@@ -102,7 +101,7 @@ pub(super) fn apply_keystream(
         // caller has already checked that the 32-bit ChaCha20 counter range is
         // sufficient. The assembly only mutates those complete 5-block groups.
         unsafe {
-            rock_chacha20_xor5_aarch64(
+            xor5_kernel(
                 buffer.as_mut_ptr(),
                 key.as_ptr(),
                 counter,
@@ -119,7 +118,7 @@ pub(super) fn apply_keystream(
         // SAFETY: the remainder slice covers at least `groups4 * 256` bytes,
         // starting at the already-advanced public counter.
         unsafe {
-            rock_chacha20_xor4_aarch64(
+            xor4_kernel(
                 remainder.as_mut_ptr(),
                 key.as_ptr(),
                 counter.wrapping_add(processed_blocks as u32),
@@ -154,7 +153,7 @@ pub(super) fn apply_keystream_xor8_for_tests(
         // references as production asm and only processes complete 8-block
         // groups.
         unsafe {
-            rock_chacha20_xor8_aarch64(
+            xor8_kernel(
                 buffer.as_mut_ptr(),
                 key.as_ptr(),
                 counter,
@@ -179,39 +178,81 @@ pub(super) fn apply_keystream_xor8_for_tests(
     }
 }
 
-unsafe extern "C" {
-    fn rock_chacha20_block_aarch64(out: *mut u8, key: *const u8, counter: u32, nonce: *const u8);
+/// The body of a kernel. The macros are assembler-global, so each function removes them again.
+macro_rules! kernel {
+    ($file:literal) => {
+        naked_asm!(
+            concat!(
+                include_str!("macros.s"),
+                include_str!($file),
+                include_str!("purge.s")
+            ),
+            options(raw)
+        )
+    };
+}
 
-    fn rock_chacha20_xor4_aarch64(
-        buffer: *mut u8,
-        key: *const u8,
-        counter: u32,
-        nonce: *const u8,
-        groups: usize,
-    );
+/// # Safety
+///
+/// The pointers must be valid for the lengths given in `block.s`.
+#[unsafe(naked)]
+unsafe extern "C" fn block_kernel(out: *mut u8, key: *const u8, counter: u32, nonce: *const u8) {
+    kernel!("block.s")
+}
 
-    fn rock_chacha20_xor5_aarch64(
-        buffer: *mut u8,
-        key: *const u8,
-        counter: u32,
-        nonce: *const u8,
-        groups: usize,
-    );
+/// # Safety
+///
+/// The pointers must be valid for the lengths given in `xor4.s`.
+#[unsafe(naked)]
+unsafe extern "C" fn xor4_kernel(
+    buffer: *mut u8,
+    key: *const u8,
+    counter: u32,
+    nonce: *const u8,
+    groups: usize,
+) {
+    kernel!("xor4.s")
+}
 
-    fn rock_chacha20_xor6_aarch64(
-        buffer: *mut u8,
-        key: *const u8,
-        counter: u32,
-        nonce: *const u8,
-        groups: usize,
-    );
+/// # Safety
+///
+/// The pointers must be valid for the lengths given in `xor5.s`.
+#[unsafe(naked)]
+unsafe extern "C" fn xor5_kernel(
+    buffer: *mut u8,
+    key: *const u8,
+    counter: u32,
+    nonce: *const u8,
+    groups: usize,
+) {
+    kernel!("xor5.s")
+}
 
-    fn rock_chacha20_xor8_aarch64(
-        buffer: *mut u8,
-        key: *const u8,
-        counter: u32,
-        nonce: *const u8,
-        groups: usize,
-        tail1: usize,
-    );
+/// # Safety
+///
+/// The pointers must be valid for the lengths given in `xor6.s`.
+#[unsafe(naked)]
+unsafe extern "C" fn xor6_kernel(
+    buffer: *mut u8,
+    key: *const u8,
+    counter: u32,
+    nonce: *const u8,
+    groups: usize,
+) {
+    kernel!("xor6.s")
+}
+
+/// # Safety
+///
+/// The pointers must be valid for the lengths given in `xor8.s`.
+#[unsafe(naked)]
+unsafe extern "C" fn xor8_kernel(
+    buffer: *mut u8,
+    key: *const u8,
+    counter: u32,
+    nonce: *const u8,
+    groups: usize,
+    tail1: usize,
+) {
+    kernel!("xor8.s")
 }

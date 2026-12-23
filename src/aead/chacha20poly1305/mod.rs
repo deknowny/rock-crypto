@@ -72,6 +72,10 @@ impl Key {
         aad: &[u8],
         in_out: &mut [u8],
     ) -> Result<Tag, Error> {
+        if in_out.len() < SHORT {
+            let _clear = zeroize::ClearStack::<SHORT_WORK_STACK>;
+            return self.seal_core(nonce, aad, in_out);
+        }
         let _clear = zeroize::ClearStack::<WORK_STACK>;
         self.seal_core(nonce, aad, in_out)
     }
@@ -107,6 +111,10 @@ impl Key {
         in_out: &mut [u8],
         tag: &Tag,
     ) -> Result<(), Error> {
+        if in_out.len() < SHORT {
+            let _clear = zeroize::ClearStack::<SHORT_WORK_STACK>;
+            return self.open_core(nonce, aad, in_out, tag);
+        }
         let _clear = zeroize::ClearStack::<WORK_STACK>;
         self.open_core(nonce, aad, in_out, tag)
     }
@@ -245,6 +253,10 @@ const ZEROS: [u8; 16] = [0u8; 16];
 /// Stack that sealing and opening use, overwritten afterwards: the vector kernels keep the key and
 /// the keystream there.
 const WORK_STACK: usize = 3072;
+
+/// Payloads below this length never reach the vector kernels and need less stack.
+const SHORT: usize = 256;
+const SHORT_WORK_STACK: usize = 1024;
 
 /// Starts the RFC 8439 §2.8 MAC data: the padded AAD.
 fn start_tag(poly_key: poly1305::Key, aad: &[u8]) -> poly1305::Context {

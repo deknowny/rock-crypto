@@ -1,18 +1,25 @@
 //! Two-class timing comparison with controls, for the secret-key operations and the tag checks.
 //!
 //! Unlike a plain fixed-versus-random run, both classes do the same preparation: a random value is
-//! drawn for every sample, the class's value is written to one shared buffer and the key is built
-//! there, all outside the timed region. The classes therefore do not differ in the address or the
-//! cache state of the secret, only in its value. Every operation is measured in three scenarios:
+//! drawn for every sample, the class's value is written to one shared buffer by the same loads and
+//! stores, and the key is built there, all outside the timed region. The classes therefore do not
+//! differ in the address or the cache state of the secret, only in its value. The scenarios:
 //!
 //! - `null`: both classes are random. Any signal here is noise of the machine or of the harness;
 //! - `low`: the value 1 (or zero bytes) against random values;
-//! - `fixed`: one fixed random value against random values.
+//! - `fixed`: one fixed random value against random values;
+//! - `pair`: two fixed random values against each other. A signal in `fixed` without one here comes
+//!   from repeating a value, not from which value it is;
+//! - `swapped`: the same two values with the classes exchanged. A dependence on the value has opposite
+//!   signs in `pair` and here; the same sign in both comes from the harness.
 //!
-//! For the tag checks the classes are the position of the wrong byte: first or last.
+//! For the tag checks the classes are the position of the wrong byte: first or last, then `swapped`.
+//! A dependence on the position has opposite signs in the two.
 //!
 //! `cargo run --release --bin timing -- [GROUP]`, where GROUP is `p256`, `p384`, `other` or
 //! absent for all. `ROCK_DUDECT_SAMPLES` scales the number of samples in percent (default 100).
+//! `ROCK_DUDECT_SEED` changes the values and the order of the classes: repeat a suspicious result
+//! with other seeds. `ROCK_DUDECT_ONLY` limits the run to the operations whose name contains it.
 
 use std::hint::black_box;
 use std::time::Instant;
@@ -38,6 +45,24 @@ impl Rng {
         }
         out[0] &= 0x7f;
     }
+}
+
+/// A generator for one use, from the seed of the run.
+fn rng(purpose: &str) -> Rng {
+    let seed = std::env::var("ROCK_DUDECT_SEED").unwrap_or_default();
+    let mut state = 0xcbf2_9ce4_8422_2325_u64;
+    for byte in seed.bytes().chain([0]).chain(purpose.bytes()) {
+        state = (state ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    let mut rng = Rng(state | 1);
+    for _ in 0..16 {
+        rng.next();
+    }
+    rng
+}
+
+fn skipped(name: &str) -> bool {
+    std::env::var("ROCK_DUDECT_ONLY").is_ok_and(|only| !name.contains(&only))
 }
 
 macro_rules! timed {
@@ -150,23 +175,44 @@ fn main() {
     }
 }
 
+/// Writes `a` or `b` to `out` with the same loads and stores for both. Copying the chosen one is not
+/// enough: a value that was just written and one that has long been in memory leave the processor in
+/// different states, and that shows in the time of the operation after it.
+fn select(first: bool, a: &[u8], b: &[u8], fresh: &[u8], out: &mut [u8]) {
+    let mask = black_box(0u8.wrapping_sub(u8::from(first)));
+    for (i, out) in out.iter_mut().enumerate() {
+        // `fresh` cancels out; it is read in every scenario.
+        let fresh = black_box(fresh[i]);
+        *out = ((a[i] ^ fresh) & mask) ^ ((b[i] ^ fresh) & !mask) ^ fresh;
+    }
+}
+
 /// Compares secret values: random against random, a low value, and one fixed random value.
 fn secret(name: &str, samples: usize, len: usize, mut run: impl FnMut(&[u8]) -> f64) {
-    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+    if skipped(name) {
+        return;
+    }
+    let mut rng = rng(name);
     let mut low = vec![0u8; len];
     low[len - 1] = 1;
     let mut fixed = vec![0u8; len];
     rng.fill(&mut fixed);
+    let mut other = vec![0u8; len];
+    rng.fill(&mut other);
     let mut slot = vec![0u8; len];
     let mut random = vec![0u8; len];
-    for (scenario, value) in [("null", None), ("low", Some(low)), ("fixed", Some(fixed))] {
+    for (scenario, value, against) in [
+        ("null", None, None),
+        ("low", Some(&low), None),
+        ("fixed", Some(&fixed), None),
+        ("pair", Some(&fixed), Some(&other)),
+        ("swapped", Some(&other), Some(&fixed)),
+    ] {
         measure(name, scenario, samples, |class_a| {
             rng.fill(&mut random);
-            let source = match &value {
-                Some(value) if class_a => value,
-                _ => &random,
-            };
-            slot.copy_from_slice(source);
+            let a = value.unwrap_or(&random);
+            let b = against.unwrap_or(&random);
+            select(class_a, a, b, &random, &mut slot);
             run(black_box(&slot))
         });
     }
@@ -174,12 +220,17 @@ fn secret(name: &str, samples: usize, len: usize, mut run: impl FnMut(&[u8]) -> 
 
 /// Compares the position of the wrong byte of a tag.
 fn wrong_byte(name: &str, samples: usize, good: &[u8], mut run: impl FnMut(&[u8]) -> f64) {
+    if skipped(name) {
+        return;
+    }
     let mut slot = good.to_vec();
     let last = good.len() - 1;
     for (scenario, a, b) in [("null", 0, 0), ("position", 0, last), ("swapped", last, 0)] {
+        let [mut wrong_a, mut wrong_b] = [good.to_vec(), good.to_vec()];
+        wrong_a[a] ^= 1;
+        wrong_b[b] ^= 1;
         measure(name, scenario, samples, |class_a| {
-            slot.copy_from_slice(good);
-            slot[black_box(if class_a { a } else { b })] ^= 1;
+            select(class_a, &wrong_a, &wrong_b, good, &mut slot);
             run(black_box(&slot))
         });
     }
@@ -188,7 +239,7 @@ fn wrong_byte(name: &str, samples: usize, good: &[u8], mut run: impl FnMut(&[u8]
 /// Interleaves the classes pseudorandomly and prints Welch's t for the fastest 50% and 95% of the
 /// samples: a real difference shows in both, interrupts mostly in the second.
 fn measure(name: &str, scenario: &str, samples: usize, mut run: impl FnMut(bool) -> f64) {
-    let mut order = Rng(0x6374_7469_6d69_6e67);
+    let mut order = rng(&format!("{name} {scenario}"));
     let mut classes = [Vec::new(), Vec::new()];
     for i in 0..samples + samples / 50 {
         let class_a = (order.next() >> 40) & 1 == 0;

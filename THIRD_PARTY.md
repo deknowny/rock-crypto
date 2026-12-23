@@ -36,10 +36,10 @@ The 44/44/42-bit limb split of `wide.rs` is the one of its 64-bit version; the t
 follow the Kyber reference implementation, [pq-crystals/kyber](https://github.com/pq-crystals/kyber),
 which its authors offer under CC0 1.0 or Apache-2.0, at the user's choice. rock uses it under CC0.
 
-## ChaCha20 on AArch64 (`src/chacha20/asm/aarch64/block.s`)
+## ChaCha20 on AArch64 (`src/chacha20/asm/aarch64/*.s`)
 
-The code is written for rock. The plan of its 512-byte loop, six NEON blocks interleaved with two
-scalar blocks, is known from the CRYPTOGAMS implementation used by OpenSSL, AWS-LC, BoringSSL and
+The code is written for rock. The plan of its 512-byte loop (`xor8.s`, with `macros.s`), six NEON blocks
+interleaved with two scalar blocks, is known from the CRYPTOGAMS implementation used by OpenSSL, AWS-LC, BoringSSL and
 ring, which was studied while writing it. `audit/chacha20.md` describes the comparison.
 
 ## Test vectors

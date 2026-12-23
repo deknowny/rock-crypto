@@ -43,7 +43,7 @@ registers, and of the old place after the caller moves a value (`unwrap` and `?`
 | Random and boundary inputs against OpenSSL and RustCrypto | `conformance/src/bin/random.rs` | hashes, AEADs, AES modes, curves, ML-KEM, modexp | SRP |
 | Field arithmetic at boundary values against `num-bigint` | unit tests | P-256, P-384, Curve25519 and its scalars; the ML-KEM reductions over their whole domains | a formal proof |
 | Jumps and addresses that depend on secrets | `ct-check/src/bin/memcheck.rs` | compiled code, 13 builds on Linux | SRP, other systems, instructions that Valgrind does not know, variable-time instructions |
-| Timing | `ct-check/src/bin/timing.rs`, by hand | Linux x86_64 and AArch64 | Apple Silicon |
+| Timing | `ct-check/src/bin/timing.rs`, by hand | Linux x86_64 and AArch64, Apple Silicon | a proof: the machines are shared, Apple Silicon is very noisy |
 | Memory accesses: inaccessible pages, AddressSanitizer, Miri | `ct-check/src/bin/memory.rs` | the bulk code | Miri does not run the AArch64 assembly |
 | Secrets left on the stack | `ct-check/src/bin/residue.rs` | keys and results of the main operations, one optimized build on Linux x86_64 and AArch64 | registers, derived values such as nonces and round keys |
 | Fuzzing | `fuzz/` | parsing of keys, ciphertexts and signatures | |

@@ -7,7 +7,7 @@ implementation boundary:
 
 - **`no_std`, zero dependencies**: the library has no Cargo dependencies and
   uses no heap allocation. Test oracles and benchmarks are dev-only.
-- **no C**: portable code paths are Rust; hot kernels are Rust `global_asm!` or
+- **no C**: portable code paths are Rust; hot kernels are Rust inline assembly or
   intrinsics, each with a portable fallback (`--features portable` builds safe
   Rust only, with `forbid(unsafe_code)`);
 - constant-time handling of secrets by default, checked in the compiled code and by
@@ -125,7 +125,7 @@ CSVs are in the `bench.yml` run logs.
 | --- | --- | ---: | ---: | ---: |
 | SHA-256, 16 KiB | ring | 7.37× → 1.00× | 1.30× → 1.02× | 1.14× |
 | SHA-512, 16 KiB | ring | 1.49× → 1.37× | 1.02× → 1.03× | 0.99× |
-| ChaCha20-Poly1305 seal, 64 B | ring | 1.29× | 1.82× | — |
+| ChaCha20-Poly1305 seal, 64 B | ring | 1.29× → 1.85× | 1.82× → 1.74× | — |
 | ChaCha20-Poly1305 seal, 16 KiB | ring | 1.57× → 1.36× | 1.39× → 1.09× | — |
 | AES-256-CTR, 16 KiB | OpenSSL | 44.06× → 0.84× | 0.73× → 0.66× | 0.72× |
 | AES-256-IGE decrypt, 16 KiB | OpenSSL | 3.19× → 0.06× | 0.16× → 0.13× | 0.18× |
@@ -157,6 +157,14 @@ Takeaways:
 - The IGE gap says more about OpenSSL than about rock: OpenSSL's IGE does not use the AES
   instructions. The `aes` crate, which does, is 1.2–1.4× slower than rock on the same runners.
 - P-256 with a secret scalar is 2–10× slower than ring: there is no precomputed generator table.
+- Keeping the masks of the field arithmetic out of the optimizer's sight, which closed the leak
+  described below, costs 16–19% in P-256 agreement, 12–15% in P-256 signing and 5% in P-384 agreement
+  (Apple Silicon, both versions in one program).
+- Clearing the stack after an operation is part of these times. In one program on one x86_64 machine
+  (Xeon 6975P-C), before and after: a new AES-256 key 0.83 → 0.94 µs, a new
+  AES-256-GCM key 0.91 → 1.06 µs, X25519, P-256, P-384 and ML-KEM within 1%. ChaCha20-Poly1305 of
+  64 B did not change by more than 1% there either, so the larger ratio in the table is probably
+  due to the other CPU of that run.
 - ChaCha20-Poly1305 computes both parts in one pass on messages of 512 bytes (AArch64) or 1 KiB
   (x86_64, AVX2) and more. The earlier figures for it here were wrong: the benchmark also timed a
   copy and a checksum of the whole buffer. The table has the corrected ones; Apple Silicon was not
@@ -174,31 +182,36 @@ Two checks, both in `ct-check/`:
   other operating systems, or the instructions that Valgrind does not emulate (the x86 SHA
   extensions, the AArch64 SHA-3 instructions), nor variable-time instructions.
 - **The time** (`timing`): Welch's t between two classes of secrets, in the manual `bench.yml`
-  workflow. Next to each test runs a control with two equal classes; |t| above 4.5 that the control
-  does not show is a signal to investigate.
+  workflow: few bits set against random, one fixed value against random, two fixed values against
+  each other; for tags, a wrong first byte against a wrong last one. Next to each runs a control with
+  two equal classes. |t| above 4.5 is a signal to investigate, unless the control shows it too.
 
-The larger |t| of two tests per operation (a fixed random secret, and a secret with few bits set or
-a tag with a wrong first or last byte), 2026-12-23, before the new ML-KEM transform and Poly1305 of
-the same day:
+The largest |t| over these tests, and that of the control in brackets, 2026-12-23:
 
-| operation | x86_64 Linux | AArch64 Linux |
-| --- | ---: | ---: |
-| P-256 agree | 1.4 | 0.9 |
-| P-256 public key | 0.9 | 0.7 |
-| P-256 sign | 0.5 | 1.8 |
-| P-384 agree | 0.4 | 0.3 |
-| P-384 public key | 1.5 | 0.7 |
-| X25519 agree | 1.8 | 2.8 |
-| X25519 public key | 2.8 | 0.4 |
-| Ed25519 sign | 2.6 | 2.9 |
-| ML-KEM-768 decapsulate | 2.9 | 2.4 |
-| HMAC-SHA-256 verify | 0.7 | 4.1 (control 3.8) |
-| ChaCha20-Poly1305 open | 1.0 | 1.8 |
+| operation | x86_64 Linux | AArch64 Linux | Apple Silicon |
+| --- | ---: | ---: | ---: |
+| P-256 agree | 1.0 (2.8) | 0.8 (1.9) | 3.0 (1.1) |
+| P-256 public key | 2.2 (2.0) | 3.8 (2.3) | 1.6 (1.6) |
+| P-256 sign | 1.8 (1.3) | 2.0 (2.3) | 3.2 (0.5) |
+| P-384 agree | 1.6 (1.2) | 2.3 (1.4) | 1.6 (1.3) |
+| P-384 public key | 1.4 (3.0) | 4.5 (3.8) | 3.4 (3.1) |
+| X25519 agree | 4.7 (2.9) | 3.9 (4.8) | 2.4 (1.0) |
+| X25519 public key | 3.6 (0.6) | 1.9 (0.4) | 3.2 (1.3) |
+| Ed25519 sign | 5.1 (0.7) | 1.6 (1.0) | 4.4 (1.0) |
+| ML-KEM-768 decapsulate | 1.3 (1.6) | 0.8 (1.1) | 4.3 (1.8) |
+| HMAC-SHA-256 verify | 2.2 (1.1) | 1.9 (1.1) | 0.9 (0.7) |
+| ChaCha20-Poly1305 open | 1.1 (1.6) | 2.8 (2.0) | 1.4 (0.6) |
 
-The runners are shared machines, so this is no proof, and there is no usable result for Apple
-Silicon yet: the noise there was larger than the effects in question. Earlier versions had a
-dependence of the time of P-256 and P-384 on the secret scalar (|t| up to 175 with this harness);
-masks in the field arithmetic had been compiled into jumps.
+Three values reached 4.5 here: Ed25519 and X25519 on x86_64, the P-384 public key on AArch64. Each was
+measured again with other secrets and another order, in five rounds of twice as many samples, and did
+not repeat. In those rounds the comparison of two fixed values leaned to one side for P-384 and X25519
+(5 to 7 over all rounds together); in eight more rounds, which also exchanged the two values, that was
+gone (1 or less). An earlier signal in X25519 and Ed25519 on AArch64 came from the harness, which
+prepared the two classes with different memory operations.
+
+The runners are shared machines and the noise on Apple Silicon is much larger than on the others, so
+this is no proof. Earlier versions had a dependence of the time of P-256 and P-384 on the secret scalar
+(|t| up to 175 with this harness); masks in the field arithmetic had been compiled into jumps.
 
 ## Backends
 
@@ -212,7 +225,7 @@ See `audit/poly1305.md`.
 ### ChaCha20 Backend Policy
 
 ChaCha20 currently provides an RFC 8439 portable implementation and an AArch64
-`global_asm!` NEON backend when default `asm` is enabled. Rust owns counter
+NEON assembly backend (naked functions) when default `asm` is enabled. Rust owns counter
 overflow checks, tail handling, and key zeroization; the AArch64 backend
 processes complete 4-block groups in assembly and falls back to the portable
 block function for the public-length tail. Portable-only builds use the safe

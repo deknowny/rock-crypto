@@ -43,6 +43,10 @@ Not audited; not published. Licensed under MIT OR Apache-2.0.
   checks for s390x (big-endian), i686 and wasm32; MSRV build; docs;
   cargo-deny (advisories, bans, licences, sources); manual bench/dudect
   workflow.
+- The timing check prepares both classes with the same memory operations, and compares two fixed
+  secrets with each other in both orders.
+- Fixed: a program with two versions of this crate did not link on AArch64 Linux, because the
+  ChaCha20 kernels had global names. They are naked functions with mangled names now.
 - Fixed: copies of keys and shared secrets stayed on the stack after many operations.
 - Fixed: the time of P-256 and P-384 operations depended on the secret scalar in optimized builds.
 - Dual licence MIT OR Apache-2.0 (LICENSE-MIT, LICENSE-APACHE).
