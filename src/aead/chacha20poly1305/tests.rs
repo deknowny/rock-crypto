@@ -315,3 +315,48 @@ fn key_slice_constructor_rejects_wrong_lengths() {
     assert!(Key::copy_from_slice(&[0u8; 33]).is_err());
     assert!(Key::copy_from_slice(&[0u8; 32]).is_ok());
 }
+
+#[test]
+fn interleaved_kernels_match_ring_around_group_boundaries() {
+    use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce as RingNonce, UnboundKey};
+
+    // Groups are 256 or 512 bytes; the kernels start at two groups.
+    let mut rng = crate::test_util::TestRng::new(0x6675_7365_6463_6332);
+    let mut lengths: Vec<usize> = (0..=9)
+        .flat_map(|groups| [0usize, 1, 15, 16, 63, 64, 65, 255].map(|extra| groups * 256 + extra))
+        .collect();
+    lengths.extend([4096, 16384, 16385, 65536 + 17]);
+    for len in lengths {
+        for fill in [None, Some(0u8), Some(0xff)] {
+            let key: [u8; 32] = rng.bytes(32).try_into().unwrap();
+            let nonce: [u8; 12] = rng.bytes(12).try_into().unwrap();
+            let aad = rng.bytes(len % 37);
+            let plain = fill.map_or_else(|| rng.bytes(len), |byte| std::vec![byte; len]);
+
+            let oracle = LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, &key).unwrap());
+            let mut expected = plain.clone();
+            let expected_tag = oracle
+                .seal_in_place_separate_tag(
+                    RingNonce::assume_unique_for_key(nonce),
+                    Aad::from(&aad),
+                    &mut expected,
+                )
+                .unwrap();
+
+            let (sealed, tag) = seal(&key, &nonce, &aad, &plain);
+            assert_eq!(sealed, expected, "len={len}");
+            assert_eq!(tag, expected_tag.as_ref(), "len={len}");
+            assert_eq!(
+                open(&key, &nonce, &aad, &sealed, &tag),
+                (Ok(()), plain),
+                "len={len}"
+            );
+
+            if len != 0 {
+                let mut forged = sealed;
+                forged[rng.next_u64() as usize % len] ^= 1;
+                assert_rejected(&key, &nonce, &aad, &forged, &tag);
+            }
+        }
+    }
+}

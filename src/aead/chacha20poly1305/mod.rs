@@ -12,10 +12,10 @@
 //!
 //! - A `(key, nonce)` pair must never be used to seal two different
 //!   messages; reuse reveals the XOR of plaintexts and permits forgeries.
-//! - [`Key::open_in_place_detached`] authenticates the ciphertext *before*
-//!   decrypting it, compares tags with [`crate::constant_time_eq`], and on
-//!   failure zeroes the whole buffer, so no plaintext and no unauthenticated
-//!   ciphertext is left for the caller.
+//! - [`Key::open_in_place_detached`] may decrypt long messages while it
+//!   authenticates them. It compares tags with [`crate::constant_time_eq`] and
+//!   on failure zeroes the whole buffer before it returns, so no plaintext and
+//!   no unauthenticated ciphertext is left for the caller.
 //! - Lengths of the AAD and payload are public. Payloads are limited to
 //!   [`MAX_IN_OUT_LEN`] bytes by the 32-bit block counter.
 //! - The key is best-effort zeroized on drop; the per-message Poly1305 key
@@ -73,17 +73,27 @@ impl Key {
         in_out: &mut [u8],
     ) -> Result<Tag, Error> {
         check_len(in_out)?;
-        let poly_key = self.poly1305_key(nonce);
-        chacha20::apply_keystream(self.0, nonce, 1, in_out).map_err(|_| Error::TooLong)?;
-        Ok(compute_tag(poly_key, aad, in_out))
+        let len = in_out.len();
+        let mut poly = start_tag(self.poly1305_key(nonce), aad);
+        let done = chacha20::xor_and_authenticate::<false>(&self.0, &nonce, 1, in_out, &mut poly);
+        let rest = &mut in_out[done..];
+        chacha20::apply_keystream(self.0, nonce, counter_after(done), rest)
+            .map_err(|_| Error::TooLong)?;
+        poly.update(rest);
+        Ok(finish_tag(poly, aad.len(), len))
     }
 
-    /// Verifies `tag` over `aad` and the ciphertext in `in_out`, then decrypts
-    /// in place.
+    /// Verifies `tag` over `aad` and the ciphertext in `in_out` and decrypts in
+    /// place.
     ///
-    /// On [`Error::AuthenticationFailed`] nothing is decrypted and `in_out`
-    /// is zeroed. On [`Error::TooLong`] the buffer is left unchanged (the
-    /// length is public and no authentication was attempted).
+    /// On [`Error::AuthenticationFailed`] `in_out` is zeroed: neither plaintext
+    /// nor ciphertext is left in it. On [`Error::TooLong`] the buffer is left
+    /// unchanged (the length is public and no authentication was attempted).
+    ///
+    /// A long message may be decrypted in `in_out` before `tag` is checked. If
+    /// other code can read that memory while this function runs (shared memory,
+    /// a file mapping), it can see plaintext that has not been authenticated;
+    /// open a private copy instead.
     pub fn open_in_place_detached(
         &self,
         nonce: Nonce,
@@ -92,13 +102,19 @@ impl Key {
         tag: &Tag,
     ) -> Result<(), Error> {
         check_len(in_out)?;
-        let poly_key = self.poly1305_key(nonce);
-        let expected = compute_tag(poly_key, aad, in_out);
+        let len = in_out.len();
+        let mut poly = start_tag(self.poly1305_key(nonce), aad);
+        // Each group is hashed before it is decrypted. Until the comparison
+        // below the plaintext stays inside this function.
+        let done = chacha20::xor_and_authenticate::<true>(&self.0, &nonce, 1, in_out, &mut poly);
+        poly.update(&in_out[done..]);
+        let expected = finish_tag(poly, aad.len(), len);
         if !crate::constant_time_eq(expected.as_bytes(), tag.as_bytes()) {
             in_out.fill(0);
             return Err(Error::AuthenticationFailed);
         }
-        chacha20::apply_keystream(self.0, nonce, 1, in_out).map_err(|_| Error::TooLong)
+        chacha20::apply_keystream(self.0, nonce, counter_after(done), &mut in_out[done..])
+            .map_err(|_| Error::TooLong)
     }
 
     /// Derives the one-time Poly1305 key from ChaCha20 block 0.
@@ -198,17 +214,30 @@ fn check_len_value(len: usize) -> Result<(), Error> {
     }
 }
 
-/// Poly1305 over the RFC 8439 §2.8 MAC data layout.
-fn compute_tag(poly_key: poly1305::Key, aad: &[u8], ciphertext: &[u8]) -> Tag {
-    const ZEROS: [u8; 16] = [0u8; 16];
+/// The block counter of the payload byte `offset`, a multiple of the block
+/// length. The payload starts at counter 1.
+fn counter_after(offset: usize) -> u32 {
+    // At most 2^32 - 1 blocks (`check_len`). When the whole maximum is done,
+    // the counter wraps to 0 and nothing is left to encrypt with it.
+    1u32.wrapping_add((offset / chacha20::BLOCK_LEN) as u32)
+}
+
+const ZEROS: [u8; 16] = [0u8; 16];
+
+/// Starts the RFC 8439 §2.8 MAC data: the padded AAD.
+fn start_tag(poly_key: poly1305::Key, aad: &[u8]) -> poly1305::Context {
     let mut context = poly1305::Context::new(poly_key);
     context.update(aad);
     context.update(&ZEROS[..(16 - aad.len() % 16) % 16]);
-    context.update(ciphertext);
-    context.update(&ZEROS[..(16 - ciphertext.len() % 16) % 16]);
+    context
+}
+
+/// Completes the MAC data after the ciphertext: its padding and the lengths.
+fn finish_tag(mut context: poly1305::Context, aad_len: usize, len: usize) -> Tag {
+    context.update(&ZEROS[..(16 - len % 16) % 16]);
     let mut lengths = [0u8; 16];
-    lengths[..8].copy_from_slice(&(aad.len() as u64).to_le_bytes());
-    lengths[8..].copy_from_slice(&(ciphertext.len() as u64).to_le_bytes());
+    lengths[..8].copy_from_slice(&(aad_len as u64).to_le_bytes());
+    lengths[8..].copy_from_slice(&(len as u64).to_le_bytes());
     context.update(&lengths);
     Tag(*context.finish().as_bytes())
 }

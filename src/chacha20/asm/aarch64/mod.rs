@@ -5,6 +5,9 @@
 //! key zeroization; assembly receives only valid pointers to one output block,
 //! the 32-byte key, the public block counter, and the 12-byte nonce.
 
+#[cfg(target_pointer_width = "64")]
+pub(crate) mod fused;
+
 use core::arch::global_asm;
 
 use crate::chacha20::{BLOCK_LEN, KEY_LEN, NONCE_LEN, portable};

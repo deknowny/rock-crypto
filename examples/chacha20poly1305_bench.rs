@@ -118,7 +118,7 @@ fn bench_openssl_rs_seal(input: &[u8], min_time: Duration) -> BenchResult {
             .finalize(&mut scratch[written..])
             .expect("OpenSSL ChaCha20-Poly1305 finalize");
         let total = written + finalized;
-        buffer.copy_from_slice(&scratch[..total]);
+        black_box(&scratch[..total]);
 
         let mut tag = [0u8; 16];
         crypter.get_tag(&mut tag).expect("OpenSSL tag");
@@ -136,13 +136,9 @@ where
     let mut checksum = 0u64;
 
     for iteration in 0..iterations {
-        buffer.copy_from_slice(input);
         let counter = iteration as u32;
         let tag_checksum = seal(black_box(&mut buffer), black_box(counter));
-        checksum = checksum
-            .wrapping_add(checksum_bytes(&buffer))
-            .wrapping_add(tag_checksum)
-            .rotate_left(1);
+        checksum = checksum.wrapping_add(tag_checksum).rotate_left(1);
     }
 
     bench_result(
@@ -164,17 +160,13 @@ where
     let mut checksum = 0u64;
 
     for iteration in 0..iterations {
-        buffer.copy_from_slice(input);
         let counter = iteration as u32;
         let tag_checksum = seal(
             black_box(&mut buffer),
             black_box(&mut scratch),
             black_box(counter),
         );
-        checksum = checksum
-            .wrapping_add(checksum_bytes(&buffer))
-            .wrapping_add(tag_checksum)
-            .rotate_left(1);
+        checksum = checksum.wrapping_add(tag_checksum).rotate_left(1);
     }
 
     bench_result(
