@@ -44,8 +44,34 @@ use core::fmt;
 
 use crate::zeroize;
 
+// Miri does not run assembly.
+#[cfg(all(
+    feature = "asm",
+    not(any(feature = "portable", miri)),
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    target_pointer_width = "64"
+))]
+mod blocks;
 #[cfg(test)]
 pub(crate) mod tests;
+
+/// Returns the value of a function of `blocks` from the function around it, where there are
+/// kernels and they take integers of this width.
+macro_rules! return_by_blocks {
+    ($width:expr, $call:expr) => {
+        #[cfg(all(
+            feature = "asm",
+            not(any(feature = "portable", miri)),
+            any(target_arch = "aarch64", target_arch = "x86_64"),
+            target_pointer_width = "64"
+        ))]
+        {
+            if blocks::available($width) {
+                return $call;
+            }
+        }
+    };
+}
 
 /// 2048-bit unsigned integer (32 limbs), the MTProto RSA/DH/SRP width.
 pub type U2048 = Uint<32>;
@@ -505,8 +531,9 @@ pub(crate) fn add_product(acc: &mut [u64], x: &[u64], y: &[u64]) -> u64 {
 #[derive(Clone)]
 pub struct Modulus<const L: usize> {
     m: Uint<L>,
-    /// `-m^{-1} mod 2^64`.
-    m0inv: u64,
+    /// `-m^{-1} mod 2^256`, for `L < 4` modulo `2^(64 L)`. The word by word code needs only the
+    /// first word, `-m^{-1} mod 2^64`.
+    m_inv: [u64; 4],
     /// `R^2 mod m`.
     r2: Uint<L>,
     /// `R mod m`, the Montgomery form of one.
@@ -546,10 +573,20 @@ impl<const L: usize> Modulus<L> {
         }
         debug_assert_eq!(m0.wrapping_mul(inv), 1);
         let m0inv = inv.wrapping_neg();
+        // The other words of -m^{-1}, by long division: each one makes a word of 1 + m_inv m zero.
+        let mut m_inv = [0; 4];
+        let mut rest = [1, 0, 0, 0];
+        for i in 0..L.min(4) {
+            m_inv[i] = rest[i].wrapping_mul(m0inv);
+            let mut carry = 0;
+            for j in i..L.min(4) {
+                (rest[j], carry) = mac(rest[j], m_inv[i], m.limbs[j - i], carry);
+            }
+        }
 
         let mut modulus = Self {
             m,
-            m0inv,
+            m_inv,
             r2: Uint::ZERO,
             one: Uint::ZERO,
         };
@@ -575,7 +612,7 @@ impl<const L: usize> Modulus<L> {
         }
         modulus.r2 = r2;
         // R mod m = REDC(R^2 * 1).
-        modulus.one = modulus.mont_mul(&r2, &Uint::ONE);
+        modulus.one = modulus.mont_reduce(&r2);
         Ok(modulus)
     }
 
@@ -605,7 +642,7 @@ impl<const L: usize> Modulus<L> {
     #[must_use]
     pub fn reduce(&self, x: &Uint<L>) -> Uint<L> {
         let x_mont = self.mont_mul(x, &self.r2);
-        self.mont_mul(&x_mont, &Uint::ONE)
+        self.mont_reduce(&x_mont)
     }
 
     /// Returns `(a + b) mod m`, constant time. Both operands must be `< m`.
@@ -671,7 +708,11 @@ impl<const L: usize> Modulus<L> {
         table[0] = self.one;
         table[1] = self.mont_mul(base, &self.r2);
         for index in 2..TABLE_LEN {
-            table[index] = self.mont_mul(&table[index - 1], &table[1]);
+            table[index] = if index % 2 == 0 {
+                self.mont_sqr(&table[index / 2])
+            } else {
+                self.mont_mul(&table[index - 1], &table[1])
+            };
         }
 
         let windows = bits.div_ceil(WINDOW_BITS);
@@ -695,7 +736,7 @@ impl<const L: usize> Modulus<L> {
             acc = self.mont_mul(&acc, &entry);
         }
 
-        let result = self.mont_mul(&acc, &Uint::ONE);
+        let result = self.mont_reduce(&acc);
         for value in &mut table {
             value.zeroize();
         }
@@ -711,21 +752,26 @@ impl<const L: usize> Modulus<L> {
     /// exponent's bit length and Hamming weight. `base` must be `< m`.
     pub fn pow_public_vartime(&self, base: &Uint<L>, exponent_be: &[u8]) -> Result<Uint<L>, Error> {
         self.check_reduced(base)?;
+        let bit = |index: usize| {
+            let byte = exponent_be[exponent_be.len() - 1 - index / 8];
+            (byte >> (index % 8)) & 1 == 1
+        };
+        let Some(top) = (0..exponent_be.len() * 8).rev().find(|&index| bit(index)) else {
+            return Ok(Uint::ONE);
+        };
         let base_mont = self.mont_mul(base, &self.r2);
-        let mut acc = self.one;
-        let mut started = false;
-        for &byte in exponent_be {
-            for shift in (0..8).rev() {
-                if started {
-                    acc = self.mont_sqr(&acc);
+        let mut acc = base_mont;
+        for index in (0..top).rev() {
+            acc = self.mont_sqr(&acc);
+            if bit(index) {
+                if index == 0 {
+                    // The plain base takes the result out of Montgomery form at once.
+                    return Ok(self.mont_mul(&acc, base));
                 }
-                if (byte >> shift) & 1 == 1 {
-                    acc = self.mont_mul(&acc, &base_mont);
-                    started = true;
-                }
+                acc = self.mont_mul(&acc, &base_mont);
             }
         }
-        Ok(self.mont_mul(&acc, &Uint::ONE))
+        Ok(self.mont_reduce(&acc))
     }
 
     /// `(a + b) mod m` for reduced operands, constant time.
@@ -744,15 +790,22 @@ impl<const L: usize> Modulus<L> {
         Uint::ct_select(&wrapped, &diff, Choice::from_bit(borrow))
     }
 
-    /// Montgomery multiplication `a * b * R^-1 mod m`, constant time.
+    /// Montgomery multiplication `a * b * R^-1 mod m`, constant time. Requires `b < m`; `a` may be
+    /// any integer of this width.
+    #[must_use]
+    pub fn mont_mul(&self, a: &Uint<L>, b: &Uint<L>) -> Uint<L> {
+        return_by_blocks!(L, blocks::mul(a, b, self));
+        self.mont_mul_portable(a, b)
+    }
+
+    /// [`Self::mont_mul`] word by word.
     ///
     /// Fused CIOS: each outer step adds `a_i * b` and `u_i * m` in one pass
     /// over the limbs and shifts by one limb. Requires `b < m` and `a < R`;
     /// then every intermediate stays below `2m`, so the running value fits in
     /// `L` limbs plus one carry bit, and the final masked subtraction gives a
     /// fully reduced result.
-    #[must_use]
-    pub fn mont_mul(&self, a: &Uint<L>, b: &Uint<L>) -> Uint<L> {
+    fn mont_mul_portable(&self, a: &Uint<L>, b: &Uint<L>) -> Uint<L> {
         let m = &self.m.limbs;
         let b = &b.limbs;
         let mut t = [0u64; L];
@@ -760,7 +813,7 @@ impl<const L: usize> Modulus<L> {
         let mut t_hi = 0u64;
         for &ai in &a.limbs {
             let (s0, mut c1) = mac(t[0], ai, b[0], 0);
-            let u = s0.wrapping_mul(self.m0inv);
+            let u = s0.wrapping_mul(self.m_inv[0]);
             // Low word of s0 + u * m0 is zero by the choice of u.
             let (_, mut c2) = mac(s0, u, m[0], 0);
             for j in 1..L {
@@ -778,13 +831,19 @@ impl<const L: usize> Modulus<L> {
 
     /// Montgomery squaring `a^2 * R^-1 mod m`, constant time. Requires `a < m`.
     ///
-    /// Currently delegates to the fused CIOS multiplier: a dedicated squaring
-    /// (half the partial products plus a separate reduction pass) measured
-    /// slower in portable Rust; see `audit/bignum.md`.
+    /// With assembly kernels this takes half the partial products. In portable Rust a dedicated
+    /// squaring measured slower than the multiplier, so there it is one; see `audit/bignum.md`.
     #[inline]
     #[must_use]
     pub fn mont_sqr(&self, a: &Uint<L>) -> Uint<L> {
-        self.mont_mul(a, a)
+        return_by_blocks!(L, blocks::square(a, self));
+        self.mont_mul_portable(a, a)
+    }
+
+    /// `a * R^-1 mod m`, constant time: takes any `a < R` out of Montgomery form.
+    fn mont_reduce(&self, a: &Uint<L>) -> Uint<L> {
+        return_by_blocks!(L, blocks::from_montgomery(a, self));
+        self.mont_mul_portable(a, &Uint::ONE)
     }
 
     /// Maps `value + high * R` (known to be `< 2m`, `high ∈ {0, 1}`) into

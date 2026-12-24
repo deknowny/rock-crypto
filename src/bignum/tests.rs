@@ -209,6 +209,94 @@ fn modular_ops_match_num_bigint_2048_and_4096() {
     }
 }
 
+/// Montgomery multiplication, squaring and reduction at the values where carries go furthest:
+/// against num-bigint, and the kernels against the Rust code, which nothing else runs with them.
+#[test]
+fn montgomery_operations_at_boundary_values() {
+    fn check<const L: usize>(m: &Uint<L>, a: &Uint<L>, b: &Uint<L>, wide: &Uint<L>) {
+        let modulus = Modulus::new(*m).unwrap();
+        let bm = big(m);
+        let times_r = |x: &Uint<L>| (big(x) << (64 * L)) % &bm;
+        for (x, y) in [(a, b), (b, a), (a, a), (wide, a), (wide, b)] {
+            let product = modulus.mont_mul(x, y);
+            assert!(product.ct_lt(m).declassify());
+            assert_eq!(times_r(&product), big(x) * big(y) % &bm);
+            assert_eq!(product, modulus.mont_mul_portable(x, y));
+        }
+        for x in [a, b] {
+            assert_eq!(modulus.mont_sqr(x), modulus.mont_mul_portable(x, x));
+        }
+        for x in [a, b, wide] {
+            let reduced = modulus.mont_reduce(x);
+            assert!(reduced.ct_lt(m).declassify());
+            assert_eq!(times_r(&reduced), big(x) % &bm);
+        }
+    }
+    fn width<const L: usize>(rng: &mut TestRng, rounds: usize) {
+        let full = Uint::from_limbs([u64::MAX; L]);
+        let mut top = Uint::<L>::ZERO;
+        top.limbs[L - 1] = 1 << 63;
+        let mut zeros_in_the_middle = Uint::<L>::ONE;
+        zeros_in_the_middle.limbs[L - 1] = u64::MAX;
+        let mut moduli = vec![
+            // Just below 2^(64 L), then on both sides of 2^(64 L - 1).
+            full,
+            full.sub_borrow(&Uint::from_u64(188)).0,
+            zeros_in_the_middle,
+            top.add_carry(&Uint::ONE).0,
+            top.sub_borrow(&Uint::ONE).0,
+            Uint::from_u64(3),
+        ];
+        for _ in 0..rounds {
+            let mut m = rng.odd_modulus::<L>();
+            moduli.push(m);
+            m.limbs[L - 1] |= 1 << 63;
+            moduli.push(m);
+        }
+        for m in &moduli {
+            let last = m.sub_borrow(&Uint::ONE).0;
+            // All ones in the lower words, as many as fit below m.
+            let mut ones = full;
+            ones.limbs[L - 1] = m.limbs[L - 1].wrapping_sub(1) & (m.limbs[L - 1] >> 1);
+            let ones = from_big(&(big(&ones) % big(m)));
+            for a in [Uint::ZERO, Uint::ONE, last, ones, below(rng, m)] {
+                for b in [last, below(rng, m)] {
+                    check(m, &a, &b, &full);
+                    check(m, &a, &b, &rng.uint());
+                }
+            }
+        }
+    }
+    let mut rng = TestRng::new(0xb10c);
+    width::<3>(&mut rng, 20);
+    width::<4>(&mut rng, 200);
+    width::<8>(&mut rng, 50);
+    width::<12>(&mut rng, 50);
+    width::<32>(&mut rng, 10);
+    width::<48>(&mut rng, 5);
+    width::<64>(&mut rng, 5);
+}
+
+/// The words of `-1 / m` that the blocks use, and the first one that the Rust code uses.
+#[test]
+fn negated_inverse_of_the_modulus() {
+    fn check<const L: usize>(rng: &mut TestRng) {
+        let m = rng.odd_modulus::<L>();
+        let inverse = big(&Uint::from_limbs(Modulus::new(m).unwrap().m_inv));
+        let words = L.min(4);
+        let r = BigUint::one() << (64 * words);
+        assert!(inverse < r);
+        assert_eq!((inverse * big(&m) + 1u32) % r, BigUint::zero());
+    }
+    let mut rng = TestRng::new(0x1417);
+    for _ in 0..200 {
+        check::<1>(&mut rng);
+        check::<3>(&mut rng);
+        check::<4>(&mut rng);
+        check::<32>(&mut rng);
+    }
+}
+
 #[test]
 fn pow_matches_num_bigint_small_widths() {
     let mut rng = TestRng::new(3);
@@ -238,8 +326,13 @@ fn pow_matches_num_bigint_2048() {
 }
 
 #[test]
-fn pow_matches_num_bigint_4096() {
+fn pow_matches_num_bigint_3072_and_4096() {
     let mut rng = TestRng::new(5);
+    for exp_len in [384, 3, 1] {
+        let mut m = rng.odd_modulus::<48>();
+        m.limbs[47] |= 1 << 63;
+        check_pow(&mut rng, &m, exp_len);
+    }
     for _ in 0..4 {
         let mut m = rng.odd_modulus::<64>();
         m.limbs[63] |= 1 << 63;
