@@ -107,8 +107,8 @@ fn message<const R: usize, const OPEN: bool>(
     } else {
         encrypt_some::<R, { 1 + LANES }>(round_keys, &mut x);
     }
-    let [mask, x @ ..] = x;
-    for (block, &stream) in blocks.iter_mut().zip(&x) {
+    let (mask, x) = (x[0], &x[1..]);
+    for (block, &stream) in blocks.iter_mut().zip(x) {
         store(block, _mm_xor_si128(load(block), stream));
     }
     if !partial.is_empty() {
@@ -207,26 +207,27 @@ fn groups128<const R: usize, const OPEN: bool>(
     groups: &mut [[[u8; 16]; LANES]],
 ) -> __m128i {
     let (powers, folds) = hash.operands::<LANES>();
-    let mut next_counters = || {
-        let mut x = [*counter; LANES];
+    // One array for all groups, filled and read in place. A closure that returns it, or a loop that
+    // takes it by value, adds copies to the frame in builds for size. The same in the wider kernels.
+    let mut x = [_mm_setzero_si128(); LANES];
+    let mut next_counters = |x: &mut [__m128i; LANES]| {
         for (step, lane) in x.iter_mut().enumerate() {
-            *lane = reverse(_mm_add_epi32(*lane, _mm_set_epi32(0, 0, 0, step as i32)));
+            *lane = reverse(_mm_add_epi32(*counter, _mm_set_epi32(0, 0, 0, step as i32)));
         }
         *counter = _mm_add_epi32(*counter, _mm_set_epi32(0, 0, 0, LANES as i32));
-        x
     };
     if !OPEN && let Some(group) = groups.first_mut() {
-        let mut x = next_counters();
+        next_counters(&mut x);
         encrypt::<R, LANES>(round_keys, &mut x);
-        for (block, stream) in group.iter_mut().zip(x) {
-            store(block, _mm_xor_si128(load(block), stream));
+        for (block, stream) in group.iter_mut().zip(&x) {
+            store(block, _mm_xor_si128(load(block), *stream));
         }
     }
     for index in usize::from(!OPEN)..groups.len() {
         let (before, rest) = groups.split_at_mut(index);
         let group = &mut rest[0];
         let source = if OPEN { &*group } else { &before[index - 1] };
-        let mut x = next_counters();
+        next_counters(&mut x);
         let key = load(&round_keys[0]);
         for lane in &mut x {
             *lane = _mm_xor_si128(*lane, key);
@@ -250,8 +251,8 @@ fn groups128<const R: usize, const OPEN: bool>(
             }
         });
         let key = load(&round_keys[R]);
-        for (lane, block) in x.into_iter().zip(group) {
-            let stream = _mm_aesenclast_si128(lane, key);
+        for (lane, block) in x.iter().zip(group) {
+            let stream = _mm_aesenclast_si128(*lane, key);
             store(block, _mm_xor_si128(load(block), stream));
         }
     }
@@ -281,23 +282,22 @@ fn groups256<const R: usize, const OPEN: bool>(
         *counter,
         _mm_set_epi32(0, 0, 0, (groups.len() * 16) as u32 as i32),
     );
-    let mut next_counters = || {
-        let mut x = [base; LANES];
+    let mut x = [_mm256_setzero_si256(); LANES];
+    let mut next_counters = |x: &mut [__m256i; LANES]| {
         for (step, lane) in x.iter_mut().enumerate() {
             let step = 2 * step as i32;
             *lane = reverse256(_mm256_add_epi32(
-                *lane,
+                base,
                 _mm256_set_epi32(0, 0, 0, step, 0, 0, 0, step),
             ));
         }
         base = _mm256_add_epi32(base, _mm256_set_epi32(0, 0, 0, 16, 0, 0, 0, 16));
-        x
     };
     if !OPEN && let Some(group) = groups.first_mut() {
-        let mut x = next_counters();
+        next_counters(&mut x);
         encrypt256::<R>(round_keys, &mut x);
-        for (lane, part) in x.into_iter().zip(group.as_chunks_mut::<2>().0) {
-            store256(part, _mm256_xor_si256(load256(part), lane));
+        for (lane, part) in x.iter().zip(group.as_chunks_mut::<2>().0) {
+            store256(part, _mm256_xor_si256(load256(part), *lane));
         }
     }
     for index in usize::from(!OPEN)..groups.len() {
@@ -305,7 +305,7 @@ fn groups256<const R: usize, const OPEN: bool>(
         let group = &mut rest[0];
         let source = if OPEN { &*group } else { &before[index - 1] };
         let source = source.as_chunks::<2>().0;
-        let mut x = next_counters();
+        next_counters(&mut x);
 
         let key = _mm256_broadcastsi128_si256(load(&round_keys[0]));
         for lane in &mut x {
@@ -330,8 +330,8 @@ fn groups256<const R: usize, const OPEN: bool>(
             }
         });
         let key = _mm256_broadcastsi128_si256(load(&round_keys[R]));
-        for (lane, pair) in x.into_iter().zip(group.as_chunks_mut::<2>().0) {
-            let stream = _mm256_aesenclast_epi128(lane, key);
+        for (lane, pair) in x.iter().zip(group.as_chunks_mut::<2>().0) {
+            let stream = _mm256_aesenclast_epi128(*lane, key);
             store256(pair, _mm256_xor_si256(load256(pair), stream));
         }
     }
@@ -463,19 +463,18 @@ fn groups512<const R: usize, const OPEN: bool>(
         *counter,
         _mm_set_epi32(0, 0, 0, (groups.len() * 32) as u32 as i32),
     );
-    let mut next_counters = || {
-        let mut x = [base; LANES];
+    let mut x = [_mm512_setzero_si512(); LANES];
+    let mut next_counters = |x: &mut [__m512i; LANES]| {
         for (step, lane) in x.iter_mut().enumerate() {
-            *lane = reverse512(_mm512_add_epi32(*lane, splat_counter(4 * step as i32)));
+            *lane = reverse512(_mm512_add_epi32(base, splat_counter(4 * step as i32)));
         }
         base = _mm512_add_epi32(base, splat_counter(32));
-        x
     };
     if !OPEN && let Some(group) = groups.first_mut() {
-        let mut x = next_counters();
+        next_counters(&mut x);
         encrypt512::<R>(round_keys, &mut x);
-        for (lane, part) in x.into_iter().zip(group.as_chunks_mut::<4>().0) {
-            store512(part, _mm512_xor_si512(load512(part), lane));
+        for (lane, part) in x.iter().zip(group.as_chunks_mut::<4>().0) {
+            store512(part, _mm512_xor_si512(load512(part), *lane));
         }
     }
     for index in usize::from(!OPEN)..groups.len() {
@@ -483,7 +482,7 @@ fn groups512<const R: usize, const OPEN: bool>(
         let group = &mut rest[0];
         let source = if OPEN { &*group } else { &before[index - 1] };
         let source = source.as_chunks::<4>().0;
-        let mut x = next_counters();
+        next_counters(&mut x);
 
         let key = _mm512_broadcast_i32x4(load(&round_keys[0]));
         for lane in &mut x {
@@ -515,8 +514,8 @@ fn groups512<const R: usize, const OPEN: bool>(
         });
         y = acc.halves().reduce();
         let key = _mm512_broadcast_i32x4(load(&round_keys[R]));
-        for (lane, four) in x.into_iter().zip(group.as_chunks_mut::<4>().0) {
-            let stream = _mm512_aesenclast_epi128(lane, key);
+        for (lane, four) in x.iter().zip(group.as_chunks_mut::<4>().0) {
+            let stream = _mm512_aesenclast_epi128(*lane, key);
             store512(four, _mm512_xor_si512(load512(four), stream));
         }
     }
