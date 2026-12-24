@@ -30,17 +30,70 @@ placed in the public domain (or MIT, at the user's choice). `audit/poly1305.md` 
 The 44/44/42-bit limb split of `wide.rs` is the one of its 64-bit version; the two-block step with
 `r^2` is written for rock.
 
+Copies of that code in other libraries were read as well, at the commits named under ChaCha20:
+`crypto/poly1305/poly1305.c` of ring and AWS-LC (Copyright (c) 2014, Google Inc.; ISC, text below),
+`crypto/poly1305/poly1305.cc` of BoringSSL (Copyright 2014 The BoringSSL Authors; Apache-2.0) and
+`crypto/poly1305/poly1305.c` of OpenSSL (Copyright 2015-2025 The OpenSSL Project Authors; Apache-2.0).
+
 ## ML-KEM number-theoretic transform (`src/mlkem/mod.rs`)
 
 `montgomery_reduce`, `fqmul`, `barrett_reduce` and the lazy reduction plan of the two transforms
 follow the Kyber reference implementation, [pq-crystals/kyber](https://github.com/pq-crystals/kyber),
 which its authors offer under CC0 1.0 or Apache-2.0, at the user's choice. rock uses it under CC0.
 
-## ChaCha20 on AArch64 (`src/chacha20/asm/aarch64/*.s`)
+## ChaCha20 (`src/chacha20/`)
 
-The code is written for rock. The plan of its 512-byte loop (`xor8.s`, with `macros.s`), six NEON blocks
-interleaved with two scalar blocks, is known from the CRYPTOGAMS implementation used by OpenSSL, AWS-LC, BoringSSL and
-ring, which was studied while writing it. `audit/chacha20.md` describes the comparison.
+The AArch64 kernels in `src/chacha20/asm/aarch64/*.s` were written for rock after and while studying other
+implementations, so they are not an independent design. Taken from them as ideas: one or two scalar blocks
+interleaved with four or six NEON blocks, the 512-byte loop of `xor8.s` with six NEON and two scalar blocks and an
+in-frame tail block, rotation by 8 bits with `tbl`, constants kept in registers between groups, and the transposition
+before the output is stored. `audit/chacha20.md` describes the comparison. The portable
+code and the first one-block kernel were committed shortly before the notes of that study; whether the files had been
+read by then is not recorded. The x86_64 code came after it, with its results at hand.
+
+Files studied, at the versions used:
+
+| Project, commit | File | Copyright and licence stated in the file |
+| --- | --- | --- |
+| [OpenSSL](https://github.com/openssl/openssl) `83ef5622a64d` | `crypto/chacha/asm/chacha-armv8.pl` | Copyright 2016-2025 The OpenSSL Project Authors; Apache-2.0 |
+| [AWS-LC](https://github.com/aws/aws-lc) `44766fa7daa8` | `crypto/chacha/asm/chacha-armv8.pl` | Copyright 2016 The OpenSSL Project Authors; Apache-2.0 |
+| | `crypto/chacha/chacha.c` | Copyright (c) 2014, Google Inc.; ISC |
+| [BoringSSL](https://github.com/google/boringssl) `956bac6e4db9` | `crypto/chacha/asm/chacha-armv8.pl` | Copyright 2016 The OpenSSL Project Authors; Apache-2.0 |
+| | `crypto/chacha/chacha.cc` | Copyright 2014 The BoringSSL Authors; Apache-2.0 |
+| [ring](https://github.com/briansmith/ring) `2723abbca9e8` | `crypto/chacha/asm/chacha-armv8.pl` | Copyright 2016 The OpenSSL Project Authors; Apache-2.0 |
+| | `src/aead/chacha.rs` | Copyright 2016 Brian Smith, portions Copyright (c) 2016, Google Inc.; ISC |
+
+The four `chacha-armv8.pl` come from [CRYPTOGAMS](https://github.com/dot-asm/cryptogams) by Andy Polyakov and are
+dual-licensed there; the copies studied were the ones above, under the Apache License 2.0. The two C files say that
+they are adapted from public domain eSTREAM code by D. J. Bernstein.
+
+A mechanical comparison of the AArch64 kernels, with macros expanded, against the assembly generated from the
+OpenSSL file finds no common run of more than two identical instructions, and none of more than nine when registers
+are ignored. It says that lines were not copied, not that the design is independent.
+
+The Apache License 2.0 is in [LICENSE-APACHE](LICENSE-APACHE). AWS-LC has a `NOTICE` file:
+
+> AWS-LC
+> Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+
+The ISC licence of `src/aead/chacha.rs` (ring) and `crypto/chacha/chacha.c` (AWS-LC):
+
+> Copyright 2016 Brian Smith.
+> Portions Copyright (c) 2016, Google Inc.
+>
+> Copyright (c) 2014, Google Inc.
+>
+> Permission to use, copy, modify, and/or distribute this software for any
+> purpose with or without fee is hereby granted, provided that the above
+> copyright notice and this permission notice appear in all copies.
+>
+> THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+> WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+> MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY
+> SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+> WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION
+> OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
+> CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ## Test vectors
 
