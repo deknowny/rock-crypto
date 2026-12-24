@@ -10,9 +10,11 @@ its MTProto users `src/rsa_raw`, `src/dh`, `src/srp`.
   limbs; there is no normalisation or length tracking, so numerically small
   values cost the same as full-width ones.
 - `Modulus<L>`: odd modulus (zero, one, even rejected with typed errors),
-  `m0inv = -m^-1 mod 2^64` by Newton iteration, `R^2 mod m` by `2·64L`
-  modular doublings (variable time; the modulus is public by contract),
-  `R mod m`.
+  `m0inv = -m^-1 mod 2^64` by Newton iteration, `R^2 mod m`, then
+  `R mod m` (variable time; the modulus is public by contract). `R^2` takes
+  modular doublings from the top bit of `m` to `R·2^k`, `k = 64·(odd part of
+  L)`, and `log2(L / odd part)` Montgomery squarings, each of which doubles
+  `k`: about 65 doublings and 5 squarings for a 2048-bit modulus.
 - Montgomery multiplication is fused CIOS: per limb `a_i`, one pass adds
   `a_i·b` and `u_i·m` (with `u_i = (t_0 + a_i b_0)·(−m^−1) mod 2^64`) and
   shifts by one limb. With `a < R`, `b < m` the running value stays `< 2m`,
