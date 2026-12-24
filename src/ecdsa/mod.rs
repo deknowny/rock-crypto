@@ -547,7 +547,7 @@ fn der_write_integer(out: &mut [u8], pos: &mut usize, value: &[u8]) {
 
 /// `HMAC_K(parts[0] || parts[1] || ...)` written to `out[..H::OUTPUT_LEN]`.
 fn hmac_parts<H: Hash>(key: &[u8], parts: &[&[u8]], out: &mut [u8]) {
-    let key = hmac::Key::<H>::new(key);
+    let key = hmac::Key::<H>::new_inner(key);
     let mut context = hmac::Context::with_key(&key);
     for part in parts {
         context.update(part);

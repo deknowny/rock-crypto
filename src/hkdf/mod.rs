@@ -66,9 +66,20 @@ impl core::error::Error for OutputTooLong {}
 /// specifies for an absent salt.
 #[must_use]
 pub fn extract<H: Hash>(salt: &[u8], ikm: &[u8]) -> Prk<H> {
-    let salt_key = hmac::Key::<H>::new(salt);
-    let prk = hmac::sign(&salt_key, ikm);
-    Prk::from_secret(prk.as_bytes())
+    let _clear = zeroize::ClearStack::<WORK_STACK>;
+    extract_core(salt, ikm)
+}
+
+/// Stack that one call uses, overwritten afterwards: that of HMAC below a frame with its states.
+const WORK_STACK: usize = 2 * hmac::WORK_STACK;
+
+#[inline(never)]
+fn extract_core<H: Hash>(salt: &[u8], ikm: &[u8]) -> Prk<H> {
+    let salt_key = hmac::Key::<H>::new_inner(salt);
+    let prk = hmac::sign_inner(&salt_key, ikm);
+    Prk {
+        key: hmac::Key::new_inner(prk.as_bytes()),
+    }
 }
 
 impl<H: Hash> Prk<H> {
@@ -105,7 +116,14 @@ impl<H: Hash> Prk<H> {
                 max,
             });
         }
+        let _clear = zeroize::ClearStack::<WORK_STACK>;
+        self.expand_core(info, out);
+        Ok(())
+    }
 
+    /// [`Self::expand`] for a valid length.
+    #[inline(never)]
+    fn expand_core(&self, info: &[&[u8]], out: &mut [u8]) {
         // T(0) = empty; T(i) = HMAC(PRK, T(i-1) || info || i).
         let mut previous = [0u8; MAX_OUTPUT_LEN];
         let mut previous_len = 0;
@@ -122,6 +140,5 @@ impl<H: Hash> Prk<H> {
             chunk.copy_from_slice(&previous[..chunk.len()]);
         }
         zeroize::bytes(&mut previous);
-        Ok(())
     }
 }
