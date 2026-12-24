@@ -188,3 +188,30 @@ jobs:
       - run: cargo "+$NIGHTLY" fuzz run signatures -- $LIMITS
       - run: cargo "+$NIGHTLY" fuzz run keys -- $LIMITS
         if: always()
+
+  all:
+    # GitHub counts a skipped check as passed, so main also requires this one, which does not. A
+    # comparison of chosen groups skips most jobs and must not stand for the whole run: other name.
+    name: ${{ inputs.groups && 'chosen groups only' || 'all deep checks' }}
+    if: always()
+    permissions:
+      actions: read
+    needs: [constant-time, conformance, memory, miri, fuzz]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # `needs` says nothing about a job that never got a machine, so ask for the jobs themselves.
+      - name: every job succeeded
+        if: ${{ !inputs.groups }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOBS: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}/jobs
+          NEEDS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          set -euo pipefail
+          echo "needs: $NEEDS"
+          gh api --paginate "$JOBS?per_page=100" \
+            --jq '.jobs[] | select(.name != "all deep checks") | "\(.conclusion)\t\(.name)"' | tee jobs.txt
+          test -s jobs.txt
+          if grep -v '^success' jobs.txt; then exit 1; fi
+          for result in $NEEDS; do test "$result" = success; done
