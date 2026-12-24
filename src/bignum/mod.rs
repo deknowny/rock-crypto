@@ -859,13 +859,25 @@ impl<const L: usize> Modulus<L> {
 
 /// Copies `table[index]` into `out` by scanning every entry with masks.
 ///
-/// The memory access pattern is independent of `index`.
+/// The memory access pattern is independent of `index`. Eight words of all entries at a time stay
+/// in registers until they are complete; this order took less time than entry by entry.
 fn ct_lookup<const L: usize>(table: &[Uint<L>; TABLE_LEN], index: u64, out: &mut Uint<L>) {
-    *out = Uint::ZERO;
-    for (position, entry) in table.iter().enumerate() {
-        let mask = ct_eq_u64(position as u64, index);
-        for (dst, &src) in out.limbs.iter_mut().zip(&entry.limbs) {
-            *dst |= src & mask;
+    let masks: [u64; TABLE_LEN] =
+        core::array::from_fn(|position| ct_eq_u64(position as u64, index));
+    let (blocks, rest) = out.limbs.as_chunks_mut::<8>();
+    for (at, block) in blocks.iter_mut().enumerate() {
+        let mut words = [0u64; 8];
+        for (entry, mask) in table.iter().zip(&masks) {
+            for (word, value) in words.iter_mut().zip(&entry.limbs.as_chunks::<8>().0[at]) {
+                *word |= value & mask;
+            }
+        }
+        *block = words;
+    }
+    for (at, word) in rest.iter_mut().enumerate() {
+        *word = 0;
+        for (entry, mask) in table.iter().zip(&masks) {
+            *word |= entry.limbs[L - L % 8 + at] & mask;
         }
     }
 }
