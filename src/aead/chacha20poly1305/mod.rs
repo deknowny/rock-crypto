@@ -90,7 +90,7 @@ impl Key {
         let mut poly = start_tag(poly1305_key(&first), aad);
         let (start, rest) = in_out.split_at_mut(start_len(len));
         xor_bytes(start, &first[chacha20::BLOCK_LEN..]);
-        poly.update(start);
+        poly.update(whole_blocks(start));
         let counter = counter_after(start.len());
         let done =
             chacha20::xor_and_authenticate::<false>(&self.0, &nonce, counter, rest, &mut poly);
@@ -98,9 +98,9 @@ impl Key {
         if !rest.is_empty() {
             chacha20::apply_keystream(self.0, nonce, counter_after(start.len() + done), rest)
                 .map_err(|_| Error::TooLong)?;
-            poly.update(rest);
+            poly.update(whole_blocks(rest));
         }
-        Ok(finish_tag(poly, aad.len(), len))
+        Ok(finish_tag(poly, &in_out[len - len % 16..], aad.len(), len))
     }
 
     /// Verifies `tag` over `aad` and the ciphertext in `in_out` and decrypts in
@@ -144,7 +144,7 @@ impl Key {
         chacha20::first_blocks(&self.0, &nonce, used, &mut first);
         let mut poly = start_tag(poly1305_key(&first), aad);
         let start = start_len(len);
-        poly.update(&in_out[..start]);
+        poly.update(whole_blocks(&in_out[..start]));
         // Each group is hashed before it is decrypted. Until the comparison
         // below the plaintext stays inside this function.
         let done = chacha20::xor_and_authenticate::<true>(
@@ -154,8 +154,8 @@ impl Key {
             &mut in_out[start..],
             &mut poly,
         );
-        poly.update(&in_out[start + done..]);
-        let expected = finish_tag(poly, aad.len(), len);
+        poly.update(whole_blocks(&in_out[start + done..]));
+        let expected = finish_tag(poly, &in_out[len - len % 16..], aad.len(), len);
         if !crate::constant_time_eq(expected.as_bytes(), tag.as_bytes()) {
             in_out.fill(0);
             return Err(Error::AuthenticationFailed);
@@ -292,8 +292,6 @@ fn counter_after(offset: usize) -> u32 {
     1u32.wrapping_add((offset / chacha20::BLOCK_LEN) as u32)
 }
 
-const ZEROS: [u8; 16] = [0u8; 16];
-
 /// Stack that sealing and opening use, overwritten afterwards: the vector kernels keep the key and
 /// the keystream there.
 const WORK_STACK: usize = 3072;
@@ -305,17 +303,31 @@ const SHORT_WORK_STACK: usize = 1024;
 /// Starts the RFC 8439 §2.8 MAC data: the padded AAD.
 fn start_tag(poly_key: poly1305::Key, aad: &[u8]) -> poly1305::Context {
     let mut context = poly1305::Context::new(poly_key);
-    context.update(aad);
-    context.update(&ZEROS[..(16 - aad.len() % 16) % 16]);
+    let (blocks, rest) = aad.as_chunks::<16>();
+    if !blocks.is_empty() {
+        context.update(blocks.as_flattened());
+    }
+    if !rest.is_empty() {
+        let mut block = [0u8; 16];
+        block[..rest.len()].copy_from_slice(rest);
+        context.update(&block);
+    }
     context
 }
 
-/// Completes the MAC data after the ciphertext: its padding and the lengths.
-fn finish_tag(mut context: poly1305::Context, aad_len: usize, len: usize) -> Tag {
-    context.update(&ZEROS[..(16 - len % 16) % 16]);
-    let mut lengths = [0u8; 16];
-    lengths[..8].copy_from_slice(&(aad_len as u64).to_le_bytes());
-    lengths[8..].copy_from_slice(&(len as u64).to_le_bytes());
-    context.update(&lengths);
+/// `bytes` without a last block shorter than 16 bytes, which [`finish_tag`] pads.
+fn whole_blocks(bytes: &[u8]) -> &[u8] {
+    bytes.as_chunks::<16>().0.as_flattened()
+}
+
+/// Completes the MAC data after the whole blocks of the ciphertext: the padded rest of it,
+/// shorter than a block, and the lengths.
+fn finish_tag(mut context: poly1305::Context, rest: &[u8], aad_len: usize, len: usize) -> Tag {
+    let mut blocks = [0u8; 32];
+    blocks[..rest.len()].copy_from_slice(rest);
+    blocks[16..24].copy_from_slice(&(aad_len as u64).to_le_bytes());
+    blocks[24..].copy_from_slice(&(len as u64).to_le_bytes());
+    let start = if rest.is_empty() { 16 } else { 0 };
+    context.update(&blocks[start..]);
     Tag(*context.finish().as_bytes())
 }

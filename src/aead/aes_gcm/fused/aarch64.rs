@@ -6,7 +6,7 @@
 
 use core::arch::aarch64::{
     uint8x16_t, uint32x4_t, uint64x2_t, vaddq_u32, vaeseq_u8, vaesmcq_u8, vcombine_u64,
-    vcreate_u64, vdupq_n_u64, veorq_u8, veorq_u64, vld1q_u32, vreinterpretq_u8_u32,
+    vcreate_u64, vdupq_n_u8, vdupq_n_u64, veorq_u8, veorq_u64, vld1q_u32, vreinterpretq_u8_u32,
     vreinterpretq_u8_u64, vreinterpretq_u32_u8, vreinterpretq_u64_u8, vrev32q_u8,
 };
 
@@ -66,45 +66,31 @@ fn message<const R: usize, const OPEN: bool>(
 
     let (blocks, partial) = in_out.as_chunks_mut::<16>();
     let (groups, blocks) = blocks.as_chunks_mut::<LANES>();
-    for index in 0..groups.len() {
-        let (before, rest) = groups.split_at_mut(index);
-        let group = &mut rest[0];
-        let mut x = counters(counter);
-        counter = advance(counter, LANES as u32);
-        match if OPEN { Some(&*group) } else { before.last() } {
-            Some(source) => y = encrypt_and_absorb::<R>(round_keys, &mut x, hash, y, source),
-            None => encrypt::<R>(round_keys, &mut x),
-        }
-        for (block, stream) in group.iter_mut().zip(x) {
-            xor_into(block, stream);
-        }
-    }
+    y = groups_of_eight::<R, OPEN>(round_keys, hash, &mut counter, y, groups);
 
-    // The mask of the tag takes the first lane, the rest of the message the others.
     let mut last = padded(partial);
     if OPEN {
         y = finish(hash, y, blocks, &last, !partial.is_empty(), lengths);
     }
-    let mut x = counters(advance(counter, u32::MAX));
-    x[0] = vrev32q_u8(vreinterpretq_u8_u32(advance(first, 1)));
-    match groups.last() {
-        Some(source) if !OPEN => y = encrypt_and_absorb::<R>(round_keys, &mut x, hash, y, source),
-        _ => encrypt::<R>(round_keys, &mut x),
+    // The mask of the tag and the keystream for the rest of the message, encrypted together.
+    let mut x = [vreinterpretq_u8_u32(advance(first, 1)); 1 + LANES];
+    for (step, lane) in x[1..].iter_mut().enumerate() {
+        *lane = vreinterpretq_u8_u32(advance(counter, step as u32));
     }
-    for (block, &stream) in blocks.iter_mut().zip(&x[1..]) {
+    let used = 1 + blocks.len() + usize::from(!partial.is_empty());
+    if used <= 2 {
+        encrypt_some::<R, 2>(round_keys, &mut x);
+    } else if used <= 4 {
+        encrypt_some::<R, 4>(round_keys, &mut x);
+    } else {
+        encrypt_some::<R, { 1 + LANES }>(round_keys, &mut x);
+    }
+    let [mask, x @ ..] = x;
+    for (block, &stream) in blocks.iter_mut().zip(&x) {
         xor_into(block, stream);
     }
     if !partial.is_empty() {
-        let stream = match x.get(1 + blocks.len()) {
-            Some(&stream) => stream,
-            // Seven whole blocks and a partial one: one lane too few.
-            None => {
-                let mut x = counters(advance(counter, 7));
-                encrypt::<R>(round_keys, &mut x);
-                x[0]
-            }
-        };
-        xor_into(&mut last, stream);
+        xor_into(&mut last, x[blocks.len() % LANES]);
         let (used, padding) = last.split_at_mut(partial.len());
         partial.copy_from_slice(used);
         padding.fill(0);
@@ -115,7 +101,7 @@ fn message<const R: usize, const OPEN: bool>(
     let mut tag = [0u8; TAG_LEN];
     store(
         &mut tag,
-        veorq_u64(reverse_halves(y), vreinterpretq_u64_u8(x[0])),
+        veorq_u64(reverse_halves(y), vreinterpretq_u64_u8(mask)),
     );
     tag
 }
@@ -177,20 +163,24 @@ fn advance(counter: uint32x4_t, step: u32) -> uint32x4_t {
     vaddq_u32(counter, unsafe { vld1q_u32(step.as_ptr()) })
 }
 
-/// The counter blocks from `counter` on, ready to be encrypted.
+/// Encrypts the first `N` counter blocks of `x`, given as native words.
 #[inline]
 #[target_feature(enable = "aes")]
-fn counters(counter: uint32x4_t) -> [uint8x16_t; LANES] {
-    let mut x = [vreinterpretq_u8_u32(counter); LANES];
-    for (step, lane) in x.iter_mut().enumerate() {
-        *lane = vrev32q_u8(vreinterpretq_u8_u32(advance(counter, step as u32)));
+fn encrypt_some<const R: usize, const N: usize>(
+    round_keys: &RoundKeys,
+    x: &mut [uint8x16_t; 1 + LANES],
+) {
+    let mut lanes = [vdupq_n_u8(0); N];
+    for (lane, counter) in lanes.iter_mut().zip(x.iter()) {
+        *lane = vrev32q_u8(*counter);
     }
-    x
+    encrypt::<R, N>(round_keys, &mut lanes);
+    x[..N].copy_from_slice(&lanes);
 }
 
 #[inline]
 #[target_feature(enable = "aes")]
-fn encrypt<const R: usize>(round_keys: &RoundKeys, x: &mut [uint8x16_t; LANES]) {
+fn encrypt<const R: usize, const N: usize>(round_keys: &RoundKeys, x: &mut [uint8x16_t; N]) {
     // `AESE` adds its key before the round, unlike the description in FIPS 197.
     let key = bytes(&round_keys[0]);
     for lane in x.iter_mut() {
@@ -212,47 +202,70 @@ fn encrypt<const R: usize>(round_keys: &RoundKeys, x: &mut [uint8x16_t; LANES]) 
     }
 }
 
-/// [`encrypt`], and the GHASH of `source`: one block in each of the rounds 1 to 8, the
-/// reduction in round 9.
-#[inline]
+/// Encrypts or decrypts groups of eight blocks and absorbs their ciphertext: a block in each of
+/// the rounds 1 to 8, the reduction in round 9.
 #[target_feature(enable = "aes")]
-fn encrypt_and_absorb<const R: usize>(
+fn groups_of_eight<const R: usize, const OPEN: bool>(
     round_keys: &RoundKeys,
-    x: &mut [uint8x16_t; LANES],
     hash: &Key,
+    counter: &mut uint32x4_t,
     mut y: uint64x2_t,
-    source: &[[u8; 16]; LANES],
+    groups: &mut [[[u8; 16]; LANES]],
 ) -> uint64x2_t {
     let (powers, folds) = hash.operands();
-    let mut acc = Acc::new();
-    let key = bytes(&round_keys[0]);
-    for lane in x.iter_mut() {
-        *lane = vaesmcq_u8(vaeseq_u8(*lane, key));
+    let mut next_counters = || {
+        let mut x = [vdupq_n_u8(0); LANES];
+        for (step, lane) in x.iter_mut().enumerate() {
+            *lane = vrev32q_u8(vreinterpretq_u8_u32(advance(*counter, step as u32)));
+        }
+        *counter = advance(*counter, LANES as u32);
+        x
+    };
+    if !OPEN && let Some(group) = groups.first_mut() {
+        let mut x = next_counters();
+        encrypt::<R, LANES>(round_keys, &mut x);
+        for (block, stream) in group.iter_mut().zip(x) {
+            xor_into(block, stream);
+        }
     }
-    middle_rounds!(R, ROUND, {
-        let key = bytes(&round_keys[ROUND]);
-        for lane in x.iter_mut() {
-            *lane = if ROUND == R - 1 {
-                vaeseq_u8(*lane, key)
-            } else {
-                vaesmcq_u8(vaeseq_u8(*lane, key))
-            };
+    for index in usize::from(!OPEN)..groups.len() {
+        let (before, rest) = groups.split_at_mut(index);
+        let group = &mut rest[0];
+        let source = if OPEN { &*group } else { &before[index - 1] };
+        let mut x = next_counters();
+        let key = bytes(&round_keys[0]);
+        for lane in &mut x {
+            *lane = vaesmcq_u8(vaeseq_u8(*lane, key));
         }
-        if ROUND <= LANES {
-            let index = (ROUND - 1) % LANES;
-            let mut block = reverse_halves(load(&source[index]));
-            if index == 0 {
-                block = veorq_u64(block, y);
+        let mut acc = Acc::new();
+        middle_rounds!(R, ROUND, {
+            let key = bytes(&round_keys[ROUND]);
+            for lane in &mut x {
+                *lane = if ROUND == R - 1 {
+                    vaeseq_u8(*lane, key)
+                } else {
+                    vaesmcq_u8(vaeseq_u8(*lane, key))
+                };
             }
-            acc.mul_add(block, load(&powers[index]), load(&folds[index]));
+            if ROUND <= LANES {
+                let index = (ROUND - 1) % LANES;
+                let mut block = reverse_halves(load(&source[index]));
+                if index == 0 {
+                    block = veorq_u64(block, y);
+                }
+                acc.mul_add(block, load(&powers[index]), load(&folds[index]));
+            }
+            if ROUND == LANES + 1 {
+                y = swap(acc.reduce());
+            }
+        });
+        let key = bytes(&round_keys[R]);
+        for (lane, block) in x.into_iter().zip(group) {
+            xor_into(block, veorq_u8(lane, key));
         }
-        if ROUND == LANES + 1 {
-            y = swap(acc.reduce());
-        }
-    });
-    let key = bytes(&round_keys[R]);
-    for lane in x.iter_mut() {
-        *lane = veorq_u8(*lane, key);
+    }
+    if !OPEN && let Some(source) = groups.last() {
+        y = absorb(hash, y, source);
     }
     y
 }

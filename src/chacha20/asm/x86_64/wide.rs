@@ -70,27 +70,53 @@ pub(super) fn xor_four(
         add(start[3], _mm256_setr_epi32(0, 0, 0, 0, 1, 0, 0, 0)),
         add(start[3], _mm256_setr_epi32(2, 0, 0, 0, 3, 0, 0, 0)),
     ];
-    let mut x = [
-        [start[0], start[1], start[2], counters[0]],
-        [start[0], start[1], start[2], counters[1]],
-    ];
-    for _ in 0..10 {
-        four_quarter_rounds(&mut x);
-        // The diagonals become columns, and back.
-        for [_, b, c, d] in &mut x {
-            *b = _mm256_shuffle_epi32::<0b00_11_10_01>(*b);
-            *c = _mm256_shuffle_epi32::<0b01_00_11_10>(*c);
-            *d = _mm256_shuffle_epi32::<0b10_01_00_11>(*d);
-        }
-        four_quarter_rounds(&mut x);
-        for [_, b, c, d] in &mut x {
-            *b = _mm256_shuffle_epi32::<0b10_01_00_11>(*b);
-            *c = _mm256_shuffle_epi32::<0b01_00_11_10>(*c);
-            *d = _mm256_shuffle_epi32::<0b00_11_10_01>(*d);
-        }
+    // Two pairs of blocks, each row in a variable of its own so that it stays in a register.
+    let (mut a, mut b, mut c, mut d) = (start[0], start[1], start[2], counters[0]);
+    let (mut e, mut f, mut g, mut h) = (start[0], start[1], start[2], counters[1]);
+    macro_rules! quarter_rounds {
+        () => {
+            (a, e) = (add(a, b), add(e, f));
+            (d, h) = (rotl16(xor(d, a)), rotl16(xor(h, e)));
+            (c, g) = (add(c, d), add(g, h));
+            (b, f) = (rotl::<12, 20>(xor(b, c)), rotl::<12, 20>(xor(f, g)));
+            (a, e) = (add(a, b), add(e, f));
+            (d, h) = (rotl8(xor(d, a)), rotl8(xor(h, e)));
+            (c, g) = (add(c, d), add(g, h));
+            (b, f) = (rotl::<7, 25>(xor(b, c)), rotl::<7, 25>(xor(f, g)));
+        };
     }
+    for _ in 0..10 {
+        quarter_rounds!();
+        // The diagonals become columns, and back.
+        (b, f) = (
+            rotate_row::<0b00_11_10_01>(b),
+            rotate_row::<0b00_11_10_01>(f),
+        );
+        (c, g) = (
+            rotate_row::<0b01_00_11_10>(c),
+            rotate_row::<0b01_00_11_10>(g),
+        );
+        (d, h) = (
+            rotate_row::<0b10_01_00_11>(d),
+            rotate_row::<0b10_01_00_11>(h),
+        );
+        quarter_rounds!();
+        (b, f) = (
+            rotate_row::<0b10_01_00_11>(b),
+            rotate_row::<0b10_01_00_11>(f),
+        );
+        (c, g) = (
+            rotate_row::<0b01_00_11_10>(c),
+            rotate_row::<0b01_00_11_10>(g),
+        );
+        (d, h) = (
+            rotate_row::<0b00_11_10_01>(d),
+            rotate_row::<0b00_11_10_01>(h),
+        );
+    }
+    let rows = [[a, b, c, d], [e, f, g, h]];
     let pairs = blocks.as_chunks_mut::<128>().0;
-    for ((pair, [a, b, c, d]), counters) in pairs.iter_mut().zip(x).zip(counters) {
+    for ((pair, [a, b, c, d]), counters) in pairs.iter_mut().zip(rows).zip(counters) {
         let a = add(a, start[0]);
         let b = add(b, start[1]);
         let c = add(c, start[2]);
@@ -105,31 +131,15 @@ pub(super) fn xor_four(
 
 #[inline]
 #[target_feature(enable = "avx2")]
+fn rotate_row<const ORDER: i32>(row: __m256i) -> __m256i {
+    _mm256_shuffle_epi32::<ORDER>(row)
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
 fn both_halves(bytes: &[u8; 16]) -> __m256i {
     // SAFETY: `bytes` is 16 readable bytes; the unaligned form has no other requirement.
     _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(bytes.as_ptr().cast::<__m128i>()) })
-}
-
-/// Four quarter rounds on the columns of both pairs of blocks, step by step in turn.
-#[inline]
-#[target_feature(enable = "avx2")]
-fn four_quarter_rounds(x: &mut [[__m256i; 4]; 2]) {
-    for [a, b, _, d] in x.iter_mut() {
-        *a = add(*a, *b);
-        *d = rotl16(xor(*d, *a));
-    }
-    for [_, b, c, d] in x.iter_mut() {
-        *c = add(*c, *d);
-        *b = rotl::<12, 20>(xor(*b, *c));
-    }
-    for [a, b, _, d] in x.iter_mut() {
-        *a = add(*a, *b);
-        *d = rotl8(xor(*d, *a));
-    }
-    for [_, b, c, d] in x.iter_mut() {
-        *c = add(*c, *d);
-        *b = rotl::<7, 25>(xor(*b, *c));
-    }
 }
 
 /// XORs whole groups and absorbs their ciphertext into `poly`, a few Poly1305
