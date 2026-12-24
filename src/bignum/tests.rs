@@ -164,7 +164,7 @@ fn setup_matches_num_bigint_and_doubling() {
             check_setup(&m);
             m.limbs[L - 1] |= 1 << 63;
             check_setup(&m);
-            m.limbs[L - 1] = (m.limbs[L - 1] >> 1) | (1 << 62);
+            m.limbs[L - 1] = (m.limbs[L - 1] & !(1 << 63)) | (1 << 62);
             check_setup(&m);
         }
     }
