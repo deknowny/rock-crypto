@@ -35,7 +35,7 @@ use crate::zeroize;
 
 /// `a + b + carry`, returning `(sum, carry_out)` with `carry_out` in `{0, 1}`.
 #[inline(always)]
-const fn adc(a: u64, b: u64, carry: u64) -> (u64, u64) {
+pub(super) const fn adc(a: u64, b: u64, carry: u64) -> (u64, u64) {
     let sum = a as u128 + b as u128 + carry as u128;
     (sum as u64, (sum >> 64) as u64)
 }
@@ -43,7 +43,7 @@ const fn adc(a: u64, b: u64, carry: u64) -> (u64, u64) {
 /// `a - b - borrow`, returning `(difference, borrow_out)` with `borrow_out`
 /// in `{0, 1}`.
 #[inline(always)]
-const fn sbb(a: u64, b: u64, borrow: u64) -> (u64, u64) {
+pub(super) const fn sbb(a: u64, b: u64, borrow: u64) -> (u64, u64) {
     let diff = (a as u128)
         .wrapping_sub(b as u128)
         .wrapping_sub(borrow as u128);
@@ -53,7 +53,7 @@ const fn sbb(a: u64, b: u64, borrow: u64) -> (u64, u64) {
 /// `acc + a * b + carry` as `(low, high)`; cannot overflow `u128`
 /// (`(2^64 - 1) + (2^64 - 1)^2 + (2^64 - 1) = 2^128 - 1`).
 #[inline(always)]
-const fn mac(acc: u64, a: u64, b: u64, carry: u64) -> (u64, u64) {
+pub(super) const fn mac(acc: u64, a: u64, b: u64, carry: u64) -> (u64, u64) {
     let sum = acc as u128 + (a as u128) * (b as u128) + carry as u128;
     (sum as u64, (sum >> 64) as u64)
 }
@@ -173,7 +173,7 @@ pub(crate) struct Modulus<const N: usize> {
     /// The modulus `m` (odd, top bit set), little-endian limbs.
     pub(crate) m: [u64; N],
     /// `-m^-1 mod 2^64`.
-    n0: u64,
+    pub(super) n0: u64,
     /// `R mod m`: the Montgomery form of 1.
     r: [u64; N],
     /// `R^2 mod m`: converts canonical values into Montgomery form.
@@ -226,6 +226,24 @@ impl<const N: usize> Modulus<N> {
 pub(crate) trait FieldParams<const N: usize>: Copy + 'static {
     /// The modulus and its Montgomery constants.
     const MODULUS: Modulus<N>;
+
+    /// `a b / R mod m` for `a, b < m`, below `m`, in constant time.
+    #[inline(always)]
+    fn mont_mul(a: &[u64; N], b: &[u64; N]) -> [u64; N] {
+        mont_mul(a, b, &Self::MODULUS)
+    }
+
+    /// `a^2 / R mod m` for `a < m`, below `m`, in constant time.
+    #[inline(always)]
+    fn mont_square(a: &[u64; N]) -> [u64; N] {
+        Self::mont_mul(a, a)
+    }
+
+    /// `x^(m - 2)`, in constant time.
+    #[inline(always)]
+    fn invert(x: &Elem<Self, N>) -> Elem<Self, N> {
+        x.invert_by_windows()
+    }
 }
 
 /// An element of the field described by `F`, in Montgomery form, fully
@@ -394,23 +412,28 @@ impl<F: FieldParams<N>, const N: usize> Elem<F, N> {
     /// `self * rhs`.
     #[inline]
     pub(crate) fn mul(&self, rhs: &Self) -> Self {
-        Self::from_mont_limbs(mont_mul(&self.limbs, &rhs.limbs, &F::MODULUS))
+        Self::from_mont_limbs(F::mont_mul(&self.limbs, &rhs.limbs))
     }
 
     /// `self^2`.
     #[inline]
     pub(crate) fn square(&self) -> Self {
-        self.mul(self)
+        Self::from_mont_limbs(F::mont_square(&self.limbs))
     }
 
     /// `self^(m - 2)`, which is `self^-1` for non-zero `self` (`m` prime)
     /// and zero for zero.
+    pub(crate) fn invert(&self) -> Self {
+        F::invert(self)
+    }
+
+    /// [`Elem::invert`] for every modulus.
     ///
     /// Fixed 4-bit window over the public exponent: 16 table entries, then
     /// 4 squarings and one multiplication per exponent nibble. Table indices
     /// come from the exponent only, so the access pattern is independent of
     /// `self`.
-    pub(crate) fn invert(&self) -> Self {
+    pub(super) fn invert_by_windows(&self) -> Self {
         let mut exponent = F::MODULUS.m;
         // m is odd and > 2, so subtracting 2 from the low limb cannot borrow
         // (m[0] is odd and every modulus here has m[0] >= 3).

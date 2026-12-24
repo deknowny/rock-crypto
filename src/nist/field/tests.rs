@@ -5,7 +5,7 @@ use num_bigint::BigUint;
 use super::*;
 use crate::nist::point::Curve;
 use crate::nist::{p256, p384};
-use crate::test_util::{read_data, records};
+use crate::test_util::{TestRng, read_data, records};
 
 fn encode<F: FieldParams<N>, const N: usize>(value: &Elem<F, N>) -> Vec<u8> {
     let mut out = vec![0u8; 8 * N];
@@ -231,6 +231,7 @@ fn check<F: FieldParams<N>, const N: usize>(patterns: &[u64]) {
     let reduced: Vec<_> = all.iter().filter(|value| big(value) < m).collect();
     for a in &reduced {
         let x = big(a);
+        assert_eq!(F::mont_square(a), mont_mul(a, a, modulus));
         for b in &reduced {
             let y = big(b);
             assert_eq!(big(&add_mod(a, b, &modulus.m)), (&x + &y) % &m);
@@ -238,8 +239,38 @@ fn check<F: FieldParams<N>, const N: usize>(patterns: &[u64]) {
             let product = big(&mont_mul(a, b, modulus));
             assert!(product < m);
             assert_eq!((product * &r) % &m, (&x * &y) % &m);
+            assert_eq!(F::mont_mul(a, b), mont_mul(a, b, modulus));
         }
     }
+}
+
+/// The code for one modulus against the generic one, on random values and on random words mixed
+/// with words of zeros and ones.
+fn check_special_forms<F: FieldParams<N>, const N: usize>(seed: u64) {
+    let mut rng = TestRng::new(seed);
+    let mut value = || {
+        let limbs = core::array::from_fn(|_| match rng.below(4) {
+            0 => 0,
+            1 => u64::MAX,
+            _ => rng.next_u64(),
+        });
+        reduce_once(&limbs, 0, &F::MODULUS.m)
+    };
+    for round in 0..20_000 {
+        let (a, b) = (value(), value());
+        assert_eq!(F::mont_mul(&a, &b), mont_mul(&a, &b, &F::MODULUS));
+        assert_eq!(F::mont_square(&a), mont_mul(&a, &a, &F::MODULUS));
+        if round % 100 == 0 {
+            let x = Elem::<F, N>::from_mont_limbs(a);
+            assert_eq!(x.invert().limbs, x.invert_by_windows().limbs);
+        }
+    }
+}
+
+#[test]
+fn special_forms_match_generic_code() {
+    check_special_forms::<p256::Base, 4>(0x256b);
+    check_special_forms::<p256::Scalar, 4>(0x2565);
 }
 
 #[test]

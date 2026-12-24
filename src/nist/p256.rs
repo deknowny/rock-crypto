@@ -6,6 +6,7 @@
 use super::field::{Elem, FieldParams, Modulus};
 use super::point::{Curve, Point};
 
+mod arith;
 mod mul;
 mod table;
 
@@ -28,6 +29,20 @@ impl FieldParams<4> for Base {
         0x0000000000000000,
         0xffffffff00000001,
     ]);
+
+    #[inline(always)]
+    fn mont_mul(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
+        arith::mul_base(a, b)
+    }
+
+    #[inline(always)]
+    fn mont_square(a: &[u64; 4]) -> [u64; 4] {
+        arith::square_base(a)
+    }
+
+    fn invert(x: &Elem<Self, 4>) -> Elem<Self, 4> {
+        arith::invert_base(x)
+    }
 }
 
 impl FieldParams<4> for Scalar {
@@ -37,6 +52,20 @@ impl FieldParams<4> for Scalar {
         0xffffffffffffffff,
         0xffffffff00000000,
     ]);
+
+    #[inline(always)]
+    fn mont_mul(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
+        arith::mul_scalar(a, b)
+    }
+
+    #[inline(always)]
+    fn mont_square(a: &[u64; 4]) -> [u64; 4] {
+        arith::square_scalar(a)
+    }
+
+    fn invert(x: &Elem<Self, 4>) -> Elem<Self, 4> {
+        arith::invert_scalar(x)
+    }
 }
 
 impl Curve<4> for P256 {
