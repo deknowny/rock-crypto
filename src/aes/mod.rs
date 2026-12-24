@@ -135,8 +135,8 @@ impl Schedule {
 
     pub(crate) fn encrypt_blocks(&self, blocks: &mut [[u8; 16]]) {
         if let [_] = blocks {
-            // Not cleared, to keep a single block fast: the hardware kernels have registers
-            // enough for it, and `ct-check` (`residue`) looks for the key.
+            // Not cleared, to keep a single block fast: the hardware kernels do not put keys on the
+            // stack for it, which `ct-check` (`residue`) checks.
             return self.encrypt_blocks_core(blocks);
         }
         let _clear = crate::zeroize::ClearStack::<WORK_STACK>;
@@ -156,8 +156,8 @@ impl Schedule {
 
     pub(crate) fn decrypt_blocks(&self, blocks: &mut [[u8; 16]]) {
         if let [_] = blocks {
-            // Not cleared, to keep a single block fast: the hardware kernels have registers
-            // enough for it, and `ct-check` (`residue`) looks for the key.
+            // Not cleared, to keep a single block fast: the hardware kernels do not put keys on the
+            // stack for it, which `ct-check` (`residue`) checks.
             return self.decrypt_blocks_core(blocks);
         }
         let _clear = crate::zeroize::ClearStack::<WORK_STACK>;
