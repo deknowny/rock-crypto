@@ -252,7 +252,9 @@ impl Blake3 {
     pub fn finish_into(self, out: &mut [u8]) {
         let mut node = self.node(CHUNK_END);
         for left in self.subtrees[..self.depth].iter().rev() {
-            node = Node::parent(left, &node.chaining_value(), &self.key, self.flags);
+            let mut right = node.chaining_value();
+            node = Node::parent(left, &right, &self.key, self.flags);
+            zeroize::u32s(&mut right);
         }
         node.root_output(out);
     }
@@ -287,10 +289,13 @@ impl Blake3 {
         self.chunks += 1;
         for _ in 0..self.chunks.trailing_zeros() {
             self.depth -= 1;
-            let left = &self.subtrees[self.depth];
+            // `drop` wipes the entries in use only, so an entry is wiped as it is taken off.
+            let left = &mut self.subtrees[self.depth];
             value = Node::parent(left, &value, &self.key, self.flags).chaining_value();
+            zeroize::u32s(left);
         }
         self.subtrees[self.depth] = value;
+        zeroize::u32s(&mut value);
         self.depth += 1;
         self.chaining = self.key;
         self.blocks = 0;

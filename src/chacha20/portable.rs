@@ -16,15 +16,19 @@ const CONSTANTS: [u32; 4] = [
 
 #[allow(dead_code)]
 pub(super) fn block(key: &[u8; KEY_LEN], counter: u32, nonce: &[u8; NONCE_LEN]) -> [u8; BLOCK_LEN] {
-    let state = initial_state(key, counter, nonce);
+    let mut state = initial_state(key, counter, nonce);
     let mut working = state;
     rounds(&mut working);
 
-    for (word, original) in working.iter_mut().zip(state) {
-        *word = word.wrapping_add(original);
+    for (word, original) in working.iter_mut().zip(&state) {
+        *word = word.wrapping_add(*original);
     }
 
-    serialize(working)
+    let out = serialize(&working);
+    // `state` holds the key, `working` the keystream.
+    crate::zeroize::u32s(&mut state);
+    crate::zeroize::u32s(&mut working);
+    out
 }
 
 /// HChaCha20: the rounds without the feed-forward, and only the words an
@@ -102,7 +106,7 @@ fn quarter_round(state: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize) 
     state[b] = state[b].rotate_left(7);
 }
 
-pub(super) fn serialize(state: [u32; 16]) -> [u8; BLOCK_LEN] {
+pub(super) fn serialize(state: &[u32; 16]) -> [u8; BLOCK_LEN] {
     let mut out = [0u8; BLOCK_LEN];
     for (bytes, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(state) {
         bytes.copy_from_slice(&word.to_le_bytes());
