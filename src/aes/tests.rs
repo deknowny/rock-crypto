@@ -120,18 +120,24 @@ fn bitslice_pack_round_trips() {
     }
 }
 
+fn expand_key(key: &[u8], rounds: usize) -> portable::RoundKeys {
+    let mut round_keys = [[0; 16]; portable::MAX_ROUNDS + 1];
+    portable::expand_key(key, rounds, &mut round_keys);
+    round_keys
+}
+
 #[test]
 fn fips_197_appendix_a_key_expansion() {
     // FIPS-197 Appendix A.1 and A.3: first and last round keys of the
     // reference expansions (AES-128 w[40..44], AES-256 w[56..60]).
-    let round_keys = portable::expand_key(&hex("2b7e151628aed2a6abf7158809cf4f3c"), 10);
+    let round_keys = expand_key(&hex("2b7e151628aed2a6abf7158809cf4f3c"), 10);
     assert_eq!(round_keys[0], hex16("2b7e151628aed2a6abf7158809cf4f3c"));
     assert_eq!(round_keys[1], hex16("a0fafe1788542cb123a339392a6c7605"));
     assert_eq!(round_keys[10], hex16("d014f9a8c9ee2589e13f0cc8b6630ca6"));
     assert_eq!(round_keys[11], [0; 16]);
 
     let key = hex("603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4");
-    let round_keys = portable::expand_key(&key, 14);
+    let round_keys = expand_key(&key, 14);
     assert_eq!(round_keys[2], hex16("9ba354118e6925afa51a8b5f2067fcde"));
     assert_eq!(round_keys[14], hex16("fe4890d1e6188d0b046df344706c631e"));
 }
@@ -146,11 +152,13 @@ fn hardware_key_expansion_matches_portable() {
     for _ in 0..200 {
         let key16: [u8; 16] = rng.array();
         let key32: [u8; 32] = rng.array();
-        if let Some(keys) = Keys::new(&key16) {
-            assert_eq!(keys.enc_round_keys(), &portable::expand_key(&key16, 10));
+        if let Some(mut keys) = Keys::empty(16) {
+            keys.fill(&key16);
+            assert_eq!(keys.enc_round_keys(), &expand_key(&key16, 10));
         }
-        if let Some(keys) = Keys::new(&key32) {
-            assert_eq!(keys.enc_round_keys(), &portable::expand_key(&key32, 14));
+        if let Some(mut keys) = Keys::empty(32) {
+            keys.fill(&key32);
+            assert_eq!(keys.enc_round_keys(), &expand_key(&key32, 14));
         }
     }
 }

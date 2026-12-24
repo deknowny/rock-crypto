@@ -69,6 +69,11 @@ enum Backend {
 
 use sealed::Schedule;
 
+/// Rounds for a key of 16 or 32 bytes.
+const fn rounds(key_len: usize) -> usize {
+    key_len / 4 + 6
+}
+
 #[cfg(all(
     feature = "asm",
     not(feature = "portable"),
@@ -81,33 +86,44 @@ pub(crate) use portable::RoundKeys;
 /// The `_core` functions leave the clearing to their caller.
 const WORK_STACK: usize = 2048;
 
+/// Stack that the expansion of a key uses, overwritten afterwards.
+const KEY_STACK: usize = 4096;
+
 impl Schedule {
-    /// Expands a 16- or 32-byte key with the best available backend.
-    #[inline(never)]
-    fn new(key: &[u8]) -> Self {
+    /// A schedule without a key for the best available backend. The expansion writes into it: a
+    /// schedule that is returned or wrapped in another type is copied, and until [`Self::fill`]
+    /// the copies hold no secret.
+    fn empty(key_len: usize) -> Self {
         #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
-        if let Some(keys) = asm::aarch64::Keys::new(key) {
+        if let Some(keys) = asm::aarch64::Keys::empty(key_len) {
             return Self {
                 backend: Backend::Aarch64(keys),
             };
         }
         #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
-        if let Some(keys) = asm::x86_64::Keys::new(key) {
+        if let Some(keys) = asm::x86_64::Keys::empty(key_len) {
             return Self {
                 backend: Backend::X86(keys),
             };
         }
-        Self::new_portable(key)
+        Self::empty_portable(key_len)
     }
 
-    /// Expands a key for the portable backend regardless of CPU features.
-    fn new_portable(key: &[u8]) -> Self {
-        let rounds = key.len() / 4 + 6;
-        let mut round_keys = portable::expand_key(key, rounds);
-        let sliced = Sliced::new(&round_keys, rounds);
-        crate::zeroize::bytes(round_keys.as_flattened_mut());
+    /// [`Self::empty`] for the portable backend regardless of CPU features.
+    fn empty_portable(key_len: usize) -> Self {
         Self {
-            backend: Backend::Portable(sliced),
+            backend: Backend::Portable(Sliced::empty(rounds(key_len))),
+        }
+    }
+
+    /// Expands `key`, which has the length given to [`Self::empty`].
+    fn fill(&mut self, key: &[u8]) {
+        match &mut self.backend {
+            Backend::Portable(sliced) => sliced.fill(key),
+            #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
+            Backend::Aarch64(keys) => keys.fill(key),
+            #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+            Backend::X86(keys) => keys.fill(key),
         }
     }
 
@@ -389,8 +405,8 @@ macro_rules! aes_type {
             /// Expands `key`. Never fails.
             #[must_use]
             pub fn new(key: &[u8; $key_len]) -> Self {
-                let _clear = crate::zeroize::ClearStack::<2560>;
-                Self(Schedule::new(key))
+                let _clear = crate::zeroize::ClearStack::<KEY_STACK>;
+                Self::expand(key)
             }
 
             /// Expands a key given as a slice.
@@ -398,21 +414,51 @@ macro_rules! aes_type {
             /// Returns [`InvalidKeyLength`] unless `key` is exactly
             #[doc = concat!("[`", stringify!($key_len), "`] bytes.")]
             pub fn from_slice(key: &[u8]) -> Result<Self, InvalidKeyLength> {
-                let _clear = crate::zeroize::ClearStack::<4096>;
+                let _clear = crate::zeroize::ClearStack::<KEY_STACK>;
                 Self::expand_slice(key)
             }
 
+            // Not inlined, here and below: a copy of the key in these frames is cleared by the
+            // caller, one in the frame of the caller would stay.
             #[inline(never)]
             fn expand_slice(key: &[u8]) -> Result<Self, InvalidKeyLength> {
                 let key: &[u8; $key_len] = key.try_into().map_err(|_| InvalidKeyLength)?;
-                Ok(Self(Schedule::new(key)))
+                let mut out = Self::empty();
+                out.fill(key);
+                Ok(out)
+            }
+
+            #[inline(never)]
+            fn expand(key: &[u8; $key_len]) -> Self {
+                let mut out = Self::empty();
+                out.fill(key);
+                out
+            }
+
+            /// Without a key, to be followed by [`Self::fill`].
+            pub(crate) fn empty() -> Self {
+                Self(Schedule::empty($key_len))
+            }
+
+            /// [`Self::empty`] for the portable backend even when hardware AES is available. Used
+            /// to cross-check backends.
+            #[cfg(test)]
+            pub(crate) fn empty_portable() -> Self {
+                Self(Schedule::empty_portable($key_len))
+            }
+
+            /// Expands `key` in place. The caller clears the stack.
+            pub(crate) fn fill(&mut self, key: &[u8; $key_len]) {
+                self.0.fill(key);
             }
 
             /// Expands `key` for the portable backend even when hardware AES
             /// is available. Used to cross-check backends.
             #[cfg(test)]
             pub(crate) fn new_portable(key: &[u8; $key_len]) -> Self {
-                Self(Schedule::new_portable(key))
+                let mut out = Self::empty_portable();
+                out.fill(key);
+                out
             }
 
             /// Returns whether this key runs on hardware AES instructions

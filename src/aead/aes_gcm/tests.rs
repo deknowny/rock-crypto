@@ -209,8 +209,10 @@ fn ghash_backends_agree() {
     bottom[15] = 0x01;
     keys.push(bottom);
     for (round, h) in keys.iter().enumerate() {
-        let fast = ghash::Key::new(h);
-        let slow = ghash::Key::new_portable(h);
+        let mut fast = ghash::Key::empty();
+        fast.fill(h);
+        let mut slow = ghash::Key::empty_portable();
+        slow.fill(h);
         for _ in 0..12 {
             let aad_len = (rng.next() % 300) as usize;
             let text_len = match round % 3 {
