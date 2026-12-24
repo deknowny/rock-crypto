@@ -9,11 +9,13 @@
 
 use std::hint::black_box;
 use std::mem::MaybeUninit;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use rock::aead::{aes_gcm, chacha20poly1305 as chapoly};
-use rock::sha2::Sha256;
-use rock::{aes, ecdh, ecdsa, ed25519, hkdf, hmac, mlkem, x25519};
+use rock::aes::modes;
+use rock::sha2::{Sha256, Sha512};
+use rock::{aes, chacha20, dh, ecdh, ecdsa, ed25519, hkdf, hmac, mlkem, srp, x25519};
 
 const DEPTH: usize = 256 * 1024;
 const REGISTERS: usize = 32 * 16;
@@ -154,6 +156,35 @@ fn leaves_a_copy(secret: &[u8], _: &mut Vec<u8>) {
     black_box(&copy);
 }
 
+/// `srp` gets the password hash from its hash function. This one takes it from the heap, so that
+/// only `srp` can have left what is found.
+struct FixedHashes;
+static PASSWORD_HASH: OnceLock<Vec<u8>> = OnceLock::new();
+
+impl srp::SrpHash for FixedHashes {
+    fn sha256(&self, parts: &[&[u8]]) -> [u8; 32] {
+        // The last step of PH2 is the only call with 64 bytes between two salts.
+        if parts.len() == 3 && parts[1].len() == 64 {
+            return PASSWORD_HASH.get().unwrap()[..].try_into().unwrap();
+        }
+        [0x5c; 32]
+    }
+
+    fn pbkdf2_hmac_sha512(&self, _: &[u8], _: &[u8], _: u32, out: &mut [u8; 64]) {
+        out.fill(0x3a);
+    }
+}
+
+/// The key on the heap. `chacha20` takes it by value: an array would be a copy of the caller.
+struct HeapKey<'a>(&'a [u8]);
+
+impl From<HeapKey<'_>> for chacha20::Key {
+    #[inline(never)]
+    fn from(key: HeapKey<'_>) -> Self {
+        Self::new(key.0.try_into().unwrap())
+    }
+}
+
 fn main() {
     // The search itself has to work.
     let probe = secret(32);
@@ -179,6 +210,40 @@ fn main() {
         let key = ecdh::p384::PrivateKey::from_slice(s);
         out.extend_from_slice(key.as_ref().unwrap().agree(&peer.public_key()).as_bytes());
     });
+    check("x25519 public key", &secret(32), |s, _| {
+        let key = x25519::PrivateKey::from_slice(s);
+        black_box(key.as_ref().unwrap().public_key());
+    });
+    check("p256 public key", &secret(32), |s, _| {
+        let key = ecdh::p256::PrivateKey::from_slice(s);
+        black_box(key.as_ref().unwrap().public_key());
+    });
+    check("p384 public key", &secret(48), |s, _| {
+        let key = ecdh::p384::PrivateKey::from_slice(s);
+        black_box(key.as_ref().unwrap().public_key());
+    });
+    // Without a signature, whose stack use would hide what is left by the construction.
+    check("p256 signing key", &secret(32), |s, _| {
+        let algorithm = &ecdsa::ECDSA_P256_SHA256_FIXED_SIGNING;
+        black_box(&ecdsa::SigningKey::from_private_key(algorithm, s));
+    });
+    check("p384 signing key", &secret(48), |s, _| {
+        let algorithm = &ecdsa::ECDSA_P384_SHA384_FIXED_SIGNING;
+        black_box(&ecdsa::SigningKey::from_private_key(algorithm, s));
+    });
+    // The key is the hash of the seed: the scalar, of which the ends are changed, and the prefix.
+    let seed = secret(32);
+    let mut hash = Sha512::new();
+    hash.update(&seed);
+    let hash = hash.finish();
+    let part = [&seed[..], &hash[8..24], &hash[32..]].concat();
+    check_part("ed25519 signing key", &seed, &part, |s, _| {
+        black_box(&ed25519::SigningKey::from_seed_slice(s));
+    });
+    check_part("ed25519 signing key and signature", &seed, &part, |s, _| {
+        let key = ed25519::SigningKey::from_seed(s.try_into().unwrap());
+        black_box(key.sign(b"message"));
+    });
     check("p256 sign", &secret(32), |s, _| {
         let algorithm = &ecdsa::ECDSA_P256_SHA256_FIXED_SIGNING;
         let key = ecdsa::SigningKey::from_private_key(algorithm, s);
@@ -203,6 +268,48 @@ fn main() {
         let shared = key.as_ref().unwrap().decapsulate(CIPHERTEXT.get().unwrap());
         out.extend_from_slice(shared.as_ref().unwrap().as_bytes());
     });
+    // These two are made before the stack is painted: the exponent is passed by value.
+    static GROUP: OnceLock<dh::Group> = OnceLock::new();
+    static EXPONENT: OnceLock<dh::PrivateExponent> = OnceLock::new();
+    let exponent = secret(256 + 32);
+    let (exponent, password_hash) = exponent.split_at(256);
+    GROUP.get_or_init(|| dh::Group::telegram(3).unwrap());
+    EXPONENT.get_or_init(|| dh::PrivateExponent::from_bytes(exponent.try_into().unwrap()));
+    PASSWORD_HASH.get_or_init(|| password_hash.to_vec());
+    // Only the exponent: the intermediate powers are not known here.
+    check("dh public value", exponent, |_, _| {
+        let value = GROUP.get().unwrap().public_value(EXPONENT.get().unwrap());
+        assert!(black_box(&value).is_ok());
+    });
+    check("dh agree", exponent, |_, out| {
+        let shared = GROUP
+            .get()
+            .unwrap()
+            .agree(EXPONENT.get().unwrap(), &[0x11; 256]);
+        out.extend_from_slice(shared.as_ref().unwrap().as_bytes());
+    });
+    static SRP_GROUP: OnceLock<srp::Group> = OnceLock::new();
+    SRP_GROUP.get_or_init(|| srp::Group::from_dh_group(GROUP.get().unwrap()));
+    check("srp verifier", password_hash, |_, _| {
+        let group = SRP_GROUP.get().unwrap();
+        black_box(srp::password_verifier(
+            &FixedHashes,
+            group,
+            b"password",
+            b"1",
+            b"2",
+        ));
+    });
+    check("srp proof", &[exponent, password_hash].concat(), |_, _| {
+        let group = SRP_GROUP.get().unwrap();
+        let a = EXPONENT.get().unwrap();
+        let b = [0x11; 256];
+        let proof = srp::compute_proof(&FixedHashes, group, b"password", b"1", b"2", &b, a);
+        assert!(black_box(&proof).is_ok());
+    });
+    check("chacha20 keystream block", &secret(32), |s, _| {
+        black_box(chacha20::keystream_block(HeapKey(s), 1, [1; 12]));
+    });
     check("hmac sign", &secret(32), |s, _| {
         black_box(hmac::sign(&hmac::Key::<Sha256>::new(s), b"message"));
     });
@@ -217,6 +324,66 @@ fn main() {
         cipher.as_ref().unwrap().encrypt_block(&mut block);
         black_box(block);
     });
+    // Eight blocks and one more take the wide and the narrow loop.
+    // Each operation has a case of its own: the next one would clear what is left.
+    check("aes256 decrypt block", &secret(32), |s, _| {
+        let cipher = aes::Aes256::from_slice(s);
+        let mut data = [7u8; 16];
+        cipher.as_ref().unwrap().decrypt_block(&mut data);
+        black_box(data);
+    });
+    check("aes256 encrypt blocks", &secret(32), |s, _| {
+        let cipher = aes::Aes256::from_slice(s);
+        let mut data = [7u8; 9 * 16];
+        cipher.as_ref().unwrap().encrypt_blocks(&mut data).unwrap();
+        black_box(data);
+    });
+    check("aes256 decrypt blocks", &secret(32), |s, _| {
+        let cipher = aes::Aes256::from_slice(s);
+        let mut data = [7u8; 9 * 16];
+        cipher.as_ref().unwrap().decrypt_blocks(&mut data).unwrap();
+        black_box(data);
+    });
+    // 21 blocks: the widest loops, the single blocks after them, and for the last case a SHA-256
+    // block that is not complete.
+    check("aes256 ige encrypt", &secret(32), |s, _| {
+        let cipher = aes::Aes256::from_slice(s);
+        let mut data = [7u8; 21 * 16];
+        modes::ige_encrypt(cipher.as_ref().unwrap(), &[1; 32], &mut data).unwrap();
+        black_box(data);
+    });
+    check("aes256 ige decrypt", &secret(32), |s, _| {
+        let cipher = aes::Aes256::from_slice(s);
+        let mut data = [7u8; 21 * 16];
+        modes::ige_decrypt(cipher.as_ref().unwrap(), &[1; 32], &mut data).unwrap();
+        black_box(data);
+    });
+    check("aes256 ige decrypt and sha256", &secret(32), |s, _| {
+        let cipher = aes::Aes256::from_slice(s);
+        let mut data = [7u8; 21 * 16];
+        let mut hash = Sha256::new();
+        modes::ige_decrypt_sha256(cipher.as_ref().unwrap(), &[1; 32], &mut data, &mut hash)
+            .unwrap();
+        black_box((data, hash.finish()));
+    });
+    check("aes256 cbc encrypt", &secret(32), |s, _| {
+        let cipher = aes::Aes256::from_slice(s);
+        let mut data = [7u8; 21 * 16];
+        modes::cbc_encrypt(cipher.as_ref().unwrap(), &mut [1; 16], &mut data).unwrap();
+        black_box(data);
+    });
+    check("aes256 cbc decrypt", &secret(32), |s, _| {
+        let cipher = aes::Aes256::from_slice(s);
+        let mut data = [7u8; 21 * 16];
+        modes::cbc_decrypt(cipher.as_ref().unwrap(), &mut [1; 16], &mut data).unwrap();
+        black_box(data);
+    });
+    check("aes256 ctr", &secret(32), |s, _| {
+        let cipher = aes::Aes256::from_slice(s);
+        let mut data = [7u8; 21 * 16 + 5];
+        modes::Ctr::new(cipher.as_ref().unwrap(), &[1; 16]).apply_keystream(&mut data);
+        black_box(data);
+    });
     // The round keys start with the key. The lengths reach every kernel and every kind of rest.
     for len in LENGTHS {
         LEN.store(len, Ordering::Relaxed);
@@ -225,6 +392,11 @@ fn main() {
             let key = aes_gcm::Aes256Gcm::from_slice(s);
             let key = key.as_ref().unwrap();
             black_box(key.seal_in_place_detached(&[1; 12], b"aad", out).unwrap());
+            out.clear();
+        });
+        check(&format!("chacha20 {len}"), &secret(32), |s, out| {
+            out.resize(LEN.load(Ordering::Relaxed), 7);
+            chacha20::apply_keystream(HeapKey(s), [1; 12], 1, out).unwrap();
             out.clear();
         });
         // A wrong tag: the message is decrypted all the same.

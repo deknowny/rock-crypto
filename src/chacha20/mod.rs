@@ -143,6 +143,7 @@ where
 {
     let key = key.into();
     let nonce = nonce.into();
+    let _clear = zeroize::ClearStack::<1024>;
     block(&key.0, counter, &nonce.0)
 }
 
@@ -162,15 +163,19 @@ where
 {
     let key = key.into();
     let nonce = nonce.into();
-    apply_keystream_inner(&key.0, &nonce.0, counter, buffer)
+    let _clear = zeroize::ClearStack::<3072>;
+    apply_keystream_inner(&key.0, &nonce, counter, buffer)
 }
 
-fn apply_keystream_inner(
+/// [`apply_keystream`] for the AEAD, which overwrites its stack itself.
+#[inline(never)]
+pub(crate) fn apply_keystream_inner(
     key: &[u8; KEY_LEN],
-    nonce: &[u8; NONCE_LEN],
+    nonce: &Nonce,
     counter: u32,
     buffer: &mut [u8],
 ) -> Result<(), CounterOverflow> {
+    let nonce = &nonce.0;
     let blocks = buffer.len().div_ceil(BLOCK_LEN);
     let remaining = (u64::from(u32::MAX) + 1) - u64::from(counter);
     if blocks as u64 > remaining {
@@ -274,7 +279,7 @@ pub fn hchacha20(key: &[u8; KEY_LEN], input: &[u8; 16]) -> [u8; KEY_LEN] {
     portable::hchacha20(key, input)
 }
 
-#[inline]
+#[inline(never)]
 fn block(key: &[u8; KEY_LEN], counter: u32, nonce: &[u8; NONCE_LEN]) -> [u8; BLOCK_LEN] {
     #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
     if crate::cpu::neon() {

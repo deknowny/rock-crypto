@@ -155,6 +155,12 @@ impl PrivateKey {
     /// edwards25519 fixed-base multiplication.
     #[must_use]
     pub fn public_key(&self) -> PublicKey {
+        let _clear = zeroize::ClearStack::<4096>;
+        self.public_key_core()
+    }
+
+    #[inline(never)]
+    fn public_key_core(&self) -> PublicKey {
         let mut k = clamp(&self.0);
         let mut point = edwards::mul_base(&k);
         let u = point.to_montgomery_u();

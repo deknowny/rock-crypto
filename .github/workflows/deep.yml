@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       groups:
-        description: "Only a 20-minute comparison of these groups with random inputs, for example: p384 modexp"
+        description: "Only a long comparison of these groups with random inputs, for example: p384 modexp"
         default: ""
   schedule:
     - cron: "17 3 * * 1"

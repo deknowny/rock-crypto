@@ -65,6 +65,7 @@ fn decode_private<C: Curve<N>, const N: usize>(bytes: &[u8], limbs: &mut [u64; N
 }
 
 /// Writes the uncompressed public key `d G` for an already validated `d`.
+#[inline(never)]
 fn public_key_core<C: Curve<N>, const N: usize>(private: &[u8], out: &mut [u8]) {
     let mut k = [0u64; N];
     let valid = decode_private::<C, N>(private, &mut k);
@@ -174,6 +175,7 @@ macro_rules! ecdh_curve {
                 /// Computes the public key `d G` in constant time.
                 #[must_use]
                 pub fn public_key(&self) -> PublicKey {
+                    let _clear = zeroize::ClearStack::<8192>;
                     let mut out = [0u8; PUBLIC_KEY_LEN];
                     public_key_core::<$curve, $limbs>(&self.0, &mut out);
                     PublicKey(out)
