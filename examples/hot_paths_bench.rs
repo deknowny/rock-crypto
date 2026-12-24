@@ -142,7 +142,7 @@ fn main() {
                     black_box(&mut buffer),
                 ))
                 .expect("seal");
-                black_box(tag);
+                black_box(tag.as_ref());
             });
             bench("ring chacha20poly1305-open", size, || {
                 opened.copy_from_slice(&sealed);

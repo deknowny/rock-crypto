@@ -258,7 +258,7 @@ macro_rules! operation {
     ([$($part:tt $of:ident),*] binary $name:ident) => {
         #[inline]
         #[target_feature(enable = "neon")]
-        fn $name(a: Word, b: Word) -> Word {
+        pub(super) fn $name(a: Word, b: Word) -> Word {
             ($($of::$name(a.$part, b.$part)),*)
         }
     };
@@ -307,7 +307,8 @@ pub(crate) mod five {
 
 /// Five blocks: the double round of [`xar`] and one more block in general registers.
 pub(crate) mod xar_five {
-    use super::five::{GROUP_LEN, LANES, Word, add, load, splat, xor_group};
+    pub(crate) use super::five::GROUP_LEN;
+    use super::five::{LANES, Word, add, load, splat, xor_group};
     use crate::chacha20::asm::vertical::counters_from;
     use crate::chacha20::{KEY_LEN, NONCE_LEN};
     use crate::poly1305::Blocks;
