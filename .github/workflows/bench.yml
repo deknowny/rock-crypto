@@ -58,29 +58,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-22.04, ubuntu-24.04-arm, ubuntu-22.04-arm]
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - run: grep -m1 -E 'model name|CPU part' /proc/cpuinfo
-      - run: cargo run --release --bin residue
-        working-directory: ct-check
-        continue-on-error: true
-      - run: cargo run --release --bin residue
-        working-directory: ct-check
-        continue-on-error: true
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.old }}
+          path: target/main
+      - run: python3 -I scripts/bench-compare.py target/main
         env:
-          ROCK_LAB: 1
-      - run: cargo run --release --example hot_paths_bench
-        env:
-          ROCK_BENCH_ONLY: chacha
-          ROCK_BENCH_SIZES: 16,64,256,1024,1350,4096,16384
-      - run: cargo run --release --example hot_paths_bench
-        env:
-          ROCK_LAB: 1
-          ROCK_BENCH_ONLY: chacha
-          ROCK_BENCH_SIZES: 16,64,256,1024,1350,4096,16384
+          ROCK_BENCH_ONLY: ${{ inputs.only }}
+          ROCK_BENCH_SIZES: ${{ inputs.sizes }}
 
   timing:
     if: inputs.what == 'timing'
