@@ -165,6 +165,29 @@ does not use graviola).
   from the documentation formulas, rejection of every bad `B`, `u = 0`
   (stub hash), `a = 0`, `t = 0`, bad groups.
 
+## Measurements (2026-12-24, with the kernels)
+
+GitHub runners, `bench.yml` with `what=compare`, run 51657421104: microseconds for one power, the
+fastest of five rounds; main before the kernels, with them, and OpenSSL in the same run (for the
+secret exponent with `BN_FLG_CONSTTIME`, for 65537 through an RSA key that keeps its Montgomery
+constants). Shared machines: differences of a few percent mean nothing.
+
+| bits, exponent | Xeon 6975P-C: before | after | OpenSSL | Neoverse V3: before | after | OpenSSL | Apple M1: before | after | OpenSSL |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2048, 65537 | 23.9 | 14.2 | 14.9 | 25.9 | 13.6 | 14.5 | 31.7 | 16.3 | 15.9 |
+| 2048, secret | 3117 | 2041 | 1705 | 3328 | 2018 | 1818 | 4496 | 2049 | 1913 |
+| 3072, 65537 | 56.7 | 30.1 | 32.2 | 58.5 | 29.4 | 30.8 | 73.1 | 38.5 | 39.2 |
+| 3072, secret | 10464 | 6413 | 5638 | 11092 | 6404 | 5676 | 15466 | 7599 | 6174 |
+| 4096, 65537 | 96.8 | 52.0 | 56.0 | 106.0 | 51.3 | 53.6 | 131.3 | 61.3 | 60.6 |
+| 4096, secret | 24160 | 14675 | 13250 | 26855 | 14750 | 12950 | 34675 | 15836 | 14330 |
+
+RSA-2048 PSS verification went from 25.2 to 15.4, 27.0 to 14.6 and 32.4 to 15.4 µs. In run
+51654150477, before, after and OpenSSL for 2048 bits: EPYC 7763 39.2, 20.8, 18.7 (65537) and 4946,
+2986, 2216 (secret); Neoverse N2 33.9, 18.8, 19.1 and 4322, 2739, 2454.
+
+Tried and dropped: a table scan that keeps eight words of all entries in registers. It took 1% less
+time for the whole power, while OpenSSL in the same run differed by up to 2% (run 51655474826).
+
 ## Measurements (2026-12-13, Apple Silicon Mac, release, portable Rust)
 
 The Mac was heavily loaded (shared build host); treat numbers as indicative.
@@ -179,8 +202,7 @@ The Mac was heavily loaded (shared build host); treat numbers as indicative.
 
 `ring` has no public modexp/raw RSA/DH API: N/A. An earlier run with the
 schoolbook-product + separate-reduction kernel measured 3148 µs for `pow_ct`;
-fused CIOS brought it to num-bigint parity. Closing the ~2.2× gap to OpenSSL
-needs a reviewed aarch64/x86_64 multiply-reduce kernel (future work).
+fused CIOS brought it to num-bigint parity. The kernels above came later.
 
 `cargo run --release --example bignum_dudect` (class A: all-zero 256-byte
 exponent; class B: random exponents; same base and Telegram prime):
