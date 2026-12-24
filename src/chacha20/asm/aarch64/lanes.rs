@@ -299,23 +299,22 @@ pub(crate) mod xar_five {
     five_blocks!("neon,sve2", xar);
 }
 
-/// Defines operations on both words of [`two`].
+/// Defines operations on both parts of a word of [`two`] or [`eight`], with their attributes.
 macro_rules! operations {
-    (unary $($name:ident)*) => {
-        $(
-            #[inline(always)]
-            fn $name(a: Word) -> Word {
-                (w::$name(a.0), w::$name(a.1))
-            }
-        )*
+    ($part:ident $attributes:tt unary $($name:ident)*) => {
+        $(operation!($part $attributes $name(a));)*
     };
-    (binary $($name:ident)*) => {
-        $(
-            #[inline(always)]
-            fn $name(a: Word, b: Word) -> Word {
-                (w::$name(a.0, b.0), w::$name(a.1, b.1))
-            }
-        )*
+    ($part:ident $attributes:tt binary $($name:ident)*) => {
+        $(operation!($part $attributes $name(a, b));)*
+    };
+}
+
+macro_rules! operation {
+    ($part:ident [$($attribute:meta),*] $name:ident($($word:ident),*)) => {
+        $(#[$attribute])*
+        fn $name($($word: Word),*) -> Word {
+            ($part::$name($($word.0),*), $part::$name($($word.1),*))
+        }
     };
 }
 
@@ -328,8 +327,8 @@ pub(crate) mod two {
     const LANES: usize = 2;
     pub(crate) const GROUP_LEN: usize = 64 * LANES;
 
-    operations!(unary rotl16 rotl12 rotl8 rotl7);
-    operations!(binary add xor);
+    operations!(w [inline(always)] unary rotl16 rotl12 rotl8 rotl7);
+    operations!(w [inline(always)] binary add xor);
 
     #[inline(always)]
     fn splat(word: u32) -> Word {
@@ -353,4 +352,51 @@ pub(crate) mod two {
     double_round!("neon");
     initial_state!("neon");
     some_blocks!("neon");
+}
+
+/// Eight blocks, for cores that wait for results when they have only four: the state fills all
+/// registers, and some of it is in memory at any time.
+pub(crate) mod eight {
+    use super::q;
+    use crate::chacha20::asm::vertical::counters_from;
+    use crate::chacha20::{KEY_LEN, NONCE_LEN};
+    use crate::poly1305::Blocks;
+    use core::arch::aarch64::uint32x4_t;
+
+    type Word = (uint32x4_t, uint32x4_t);
+    const LANES: usize = 8;
+    pub(crate) const GROUP_LEN: usize = 64 * LANES;
+
+    operations!(q [inline, target_feature(enable = "neon")] unary rotl16 rotl12 rotl8 rotl7);
+    operations!(q [inline, target_feature(enable = "neon")] binary add xor);
+
+    #[inline]
+    #[target_feature(enable = "neon")]
+    fn splat(word: u32) -> Word {
+        (q::splat(word), q::splat(word))
+    }
+
+    #[inline]
+    #[target_feature(enable = "neon")]
+    fn load(words: &[u32; 8]) -> Word {
+        let [low, high] = words.as_chunks::<4>().0 else {
+            unreachable!("eight words")
+        };
+        (q::load(low), q::load(high))
+    }
+
+    #[inline]
+    #[target_feature(enable = "neon")]
+    fn xor_group(group: &mut [u8; GROUP_LEN], x: &[Word; 16], initial: &[Word; 16]) {
+        let [first, second] = group.as_chunks_mut::<256>().0 else {
+            unreachable!("512 bytes")
+        };
+        q::xor_blocks(first, &x.map(|word| word.0), &initial.map(|word| word.0));
+        q::xor_blocks(second, &x.map(|word| word.1), &initial.map(|word| word.1));
+    }
+
+    double_round!("neon");
+    initial_state!("neon");
+    some_blocks!("neon");
+    groups_with_tag!("neon");
 }

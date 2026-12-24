@@ -10,9 +10,18 @@ use super::asm::aarch64::lanes;
 use super::asm::x86_64::{lanes, xor_blocks_sse2};
 
 /// The most blocks that [`Kernel::blocks`] is asked for, unless [`Kernel::is_wide`].
-pub(crate) const MOST_BLOCKS: usize = if cfg!(target_arch = "x86_64") { 9 } else { 5 };
+pub(crate) const MOST_BLOCKS: usize = if cfg!(any(target_arch = "x86_64", target_arch = "aarch64"))
+{
+    9
+} else {
+    5
+};
 /// The same for any kernel and length.
-pub(crate) const MOST_BLOCKS_WIDE: usize = if cfg!(target_arch = "x86_64") { 17 } else { 5 };
+pub(crate) const MOST_BLOCKS_WIDE: usize = if cfg!(target_arch = "x86_64") {
+    17
+} else {
+    MOST_BLOCKS
+};
 
 /// The kernels for one CPU. The variants for vector instructions exist only if the CPU has them:
 /// [`Kernel::best`] and [`Kernel::available`] check that.
@@ -21,6 +30,9 @@ pub(crate) enum Kernel {
     Portable,
     #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
     Neon,
+    /// Eight blocks at once with NEON, on Apple's cores.
+    #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
+    NeonEight,
     #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
     Sve2,
     #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
@@ -44,7 +56,11 @@ impl Kernel {
                 return Self::Sve2;
             }
             if crate::cpu::neon() {
-                return Self::Neon;
+                return if cfg!(target_vendor = "apple") {
+                    Self::NeonEight
+                } else {
+                    Self::Neon
+                };
             }
         }
         #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
@@ -82,6 +98,7 @@ impl Kernel {
         {
             if crate::cpu::neon() {
                 out.push(Self::Neon);
+                out.push(Self::NeonEight);
             }
             if crate::cpu::sve2() {
                 out.push(Self::Sve2);
@@ -114,6 +131,8 @@ impl Kernel {
             Self::Portable => (4, 4),
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
             Self::Neon | Self::Sve2 => (5, 4),
+            #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
+            Self::NeonEight => (8, 8),
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
             Self::Sse2 => (4, 4),
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
@@ -173,9 +192,11 @@ impl Kernel {
         let done = match self {
             Self::Portable => 0,
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
-            Self::Neon if used <= 2 => run!(lanes::two::some_blocks),
+            Self::Neon | Self::NeonEight if used <= 2 => run!(lanes::two::some_blocks),
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
-            Self::Neon => run!(lanes::five::some_blocks),
+            Self::NeonEight if used > 5 => run!(lanes::eight::some_blocks),
+            #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
+            Self::Neon | Self::NeonEight => run!(lanes::five::some_blocks),
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
             Self::Sve2 => run!(lanes::xar_five::some_blocks),
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
@@ -247,6 +268,8 @@ impl Kernel {
         match self {
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
             Self::Neon => run!(four),
+            #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
+            Self::NeonEight => run!(eight),
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
             Self::Sve2 => run!(xar),
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
