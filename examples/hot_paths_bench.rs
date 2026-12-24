@@ -256,6 +256,40 @@ fn main() {
         black_box(black_box(&private).agree(&peer));
     });
 
+    // ring on the same machine, for the ratios in README.md. Its keys are random and serve one
+    // agreement, so making one is a part of both times; the scalar alone is cheap.
+    {
+        use ring::{agreement, rand::SystemRandom, signature as ring_signature};
+        let rng = SystemRandom::new();
+        let new_key =
+            || agreement::EphemeralPrivateKey::generate(&agreement::ECDH_P256, &rng).expect("key");
+        bench("ring p256-public-key", 0, || {
+            black_box(new_key().compute_public_key().expect("public key"));
+        });
+        let peer = agreement::UnparsedPublicKey::new(&agreement::ECDH_P256, *peer.as_bytes());
+        bench("ring p256-agree", 0, || {
+            agreement::agree_ephemeral(new_key(), &peer, |secret| black_box(secret[0]))
+                .expect("agree");
+        });
+        let algorithm = &ring_signature::ECDSA_P256_SHA256_ASN1_SIGNING;
+        let document =
+            ring_signature::EcdsaKeyPair::generate_pkcs8(algorithm, &rng).expect("key pair");
+        let pair = ring_signature::EcdsaKeyPair::from_pkcs8(algorithm, document.as_ref(), &rng)
+            .expect("key pair");
+        bench("ring ecdsa-p256-sign", 0, || {
+            black_box(pair.sign(&rng, black_box(&message)).expect("sign"));
+        });
+        let public = ring_signature::UnparsedPublicKey::new(
+            &ring_signature::ECDSA_P256_SHA256_ASN1,
+            &public,
+        );
+        bench("ring ecdsa-p256-verify", 0, || {
+            public
+                .verify(black_box(&message), signature.as_bytes())
+                .expect("verify");
+        });
+    }
+
     let signer =
         ecdsa::SigningKey::from_private_key(&ecdsa::ECDSA_P384_SHA384_ASN1_SIGNING, &[0x11; 48])
             .expect("key");

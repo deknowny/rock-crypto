@@ -52,8 +52,8 @@ primitive are in `audit/*.md`.
 | `aes` | AES-128/256 block, IGE, CTR (seekable), CBC | bitsliced constant-time portable, AArch64 AES instructions, x86_64 AES-NI | IGE decryption can hash the plaintext with SHA-256 in the same pass |
 | `x25519` | X25519 (RFC 7748) | portable | rejects all-zero shared secret |
 | `ed25519` | Ed25519 sign/verify (RFC 8032) | portable | verification accepts exactly what ring 0.17 accepts |
-| `ecdh` | ECDH P-256, P-384 | portable | complete formulas, constant-time scalar mult |
-| `ecdsa` | ECDSA P-256/P-384 verify (fixed and DER), RFC 6979 signing | portable | |
+| `ecdh` | ECDH P-256, P-384 | portable; P-256 field also on AArch64 and x86_64 (BMI2) | constant-time scalar mult |
+| `ecdsa` | ECDSA P-256/P-384 verify (fixed and DER), RFC 6979 signing | as `ecdh` | |
 | `bignum` | fixed-width integers (2048/4096), constant-time Montgomery modexp | portable | |
 | `sha3` | SHA3-256, SHA3-512, SHAKE128, SHAKE256 (FIPS 202) | portable | incremental absorb/squeeze |
 | `mlkem` | ML-KEM-768 (FIPS 203): key generation, encapsulation, decapsulation with implicit rejection, key checks | portable, on `sha3` | no division on secrets (KyberSlash); NIST ACVP vectors |
@@ -112,8 +112,8 @@ omit `asm` or enable `portable`.
 
 Measured by the `bench.yml` workflow on GitHub runners (Rust 1.100.1, `--release`): x86_64 — `ubuntu-latest`,
 AArch64 Linux — `ubuntu-24.04-arm`, Apple Silicon — `macos-latest` (macos-26-arm64). The Linux columns
-show 2026-12-13 → 2026-12-23; the P-256 rows were not measured again. The Apple Silicon column is from 2026-12-13, before the hardware
-kernels of 2026-12-23. The x86_64 runners of the two dates had different CPUs, so a small change in
+show 2026-12-13 → 2026-12-23, the P-256 rows 2026-12-13 → 2026-12-24. The Apple Silicon column is from 2026-12-13, before the hardware
+kernels of 2026-12-23, except for the second numbers of the P-256 rows. The x86_64 runners of the two dates had different CPUs, so a small change in
 that column means nothing.
 
 Each number is **rock time / reference time** (below 1 — rock is faster, above
@@ -134,10 +134,10 @@ CSVs are in the `bench.yml` run logs.
 | X25519 agree | ring | 1.12× → 1.00× | 1.26× → 1.19× | 0.98× |
 | Ed25519 sign | ring | 1.01× → 0.96× | 0.86× → 0.91× | 1.01× |
 | Ed25519 verify | ring | 1.25× → 1.23× | 1.26× → 1.23× | 1.11× |
-| P-256 ECDH agree | ring | 2.49× | 2.47× | 2.34× |
-| P-256 public key (base mult) | ring | 10.01× | 9.05× | 8.67× |
-| ECDSA P-256 sign | ring | 7.47× | 6.42× | 6.36× |
-| ECDSA P-256 verify | ring | 2.69× | 2.61× | 2.65× |
+| P-256 ECDH agree | ring | 2.49× → 1.34× | 2.47× → 1.03× | 2.34× → 1.17× |
+| P-256 public key (base mult) | ring | 10.01× → 1.51× | 9.05× → 1.25× | 8.67× → 1.10× |
+| ECDSA P-256 sign | ring | 7.47× → 1.47× | 6.42× → 1.24× | 6.36× → 1.20× |
+| ECDSA P-256 verify | ring | 2.69× → 1.19× | 2.61× → 0.92× | 2.65× → 0.95× |
 | P-384 ECDH agree | ring | 1.17× → 1.43× | 1.18× → 1.18× | 1.26× |
 | ECDSA P-384 verify | ring | 0.74× → 0.64× | 0.76× → 0.50× | 0.82× |
 | modexp 2048, secret exponent (DH/SRP) | OpenSSL | 2.46× → 1.90× | 2.08× → 2.01× | 2.16× |
@@ -157,10 +157,12 @@ Takeaways:
 - AES and SHA-256 run on CPU instructions on both architectures; SHA-256 is level with ring.
 - The IGE gap says more about OpenSSL than about rock: OpenSSL's IGE does not use the AES
   instructions. The `aes` crate, which does, is 1.2–1.4× slower than rock on the same runners.
-- P-256 with a secret scalar is 2–10× slower than ring: there is no precomputed generator table.
+- P-256 on x86_64 was measured on an EPYC 7763; on another CPU (EPYC 9V74) the ratios were 1.30×, 1.46×,
+  1.43× and 1.19×, in the order of the table. Against the version before in the same runs, the public key
+  is 7–8.5× faster, signing 5–6×, agreement 2.0–2.5× and verification 1.5–2.0×.
 - Keeping the masks of the field arithmetic out of the optimizer's sight, which closed the leak
-  described below, costs 16–19% in P-256 agreement, 12–15% in P-256 signing and 5% in P-384 agreement
-  (Apple Silicon, both versions in one program).
+  described below, costs 5% in P-384 agreement (Apple Silicon, both versions in one program). It cost
+  16–19% in P-256 agreement before the assembly kernels, which need no such barrier.
 - Clearing the stack after an operation is part of these times. In one program on one x86_64 machine
   (Xeon 6975P-C), before and after: a new AES-256 key 0.83 → 0.94 µs, a new
   AES-256-GCM key 0.91 → 1.06 µs, X25519, P-256, P-384 and ML-KEM within 1%. ChaCha20-Poly1305 of
@@ -187,13 +189,14 @@ Two checks, both in `ct-check/`:
   each other; for tags, a wrong first byte against a wrong last one. Next to each runs a control with
   two equal classes. |t| above 4.5 is a signal to investigate, unless the control shows it too.
 
-The largest |t| over these tests, and that of the control in brackets, 2026-12-23:
+The largest |t| over these tests, and that of the control in brackets, 2026-12-23, for P-256
+2026-12-24:
 
 | operation | x86_64 Linux | AArch64 Linux | Apple Silicon |
 | --- | ---: | ---: | ---: |
-| P-256 agree | 1.0 (2.8) | 0.8 (1.9) | 3.0 (1.1) |
-| P-256 public key | 2.2 (2.0) | 3.8 (2.3) | 1.6 (1.6) |
-| P-256 sign | 1.8 (1.3) | 2.0 (2.3) | 3.2 (0.5) |
+| P-256 agree | 6.9 (2.5) | 2.5 (1.8) | 2.5 (1.7) |
+| P-256 public key | 2.3 (0.9) | 1.8 (0.3) | 2.8 (0.9) |
+| P-256 sign | 1.9 (1.9) | 2.3 (1.8) | 2.2 (1.4) |
 | P-384 agree | 1.6 (1.2) | 2.3 (1.4) | 1.6 (1.3) |
 | P-384 public key | 1.4 (3.0) | 4.5 (3.8) | 3.4 (3.1) |
 | X25519 agree | 4.7 (2.9) | 3.9 (4.8) | 2.4 (1.0) |
@@ -203,12 +206,18 @@ The largest |t| over these tests, and that of the control in brackets, 2026-12-2
 | HMAC-SHA-256 verify | 2.2 (1.1) | 1.9 (1.1) | 0.9 (0.7) |
 | ChaCha20-Poly1305 open | 1.1 (1.6) | 2.8 (2.0) | 1.4 (0.6) |
 
-Three values reached 4.5 here: Ed25519 and X25519 on x86_64, the P-384 public key on AArch64. Each was
+Three of the values of 2026-12-23 reached 4.5: Ed25519 and X25519 on x86_64, the P-384 public key on AArch64. Each was
 measured again with other secrets and another order, in five rounds of twice as many samples, and did
 not repeat. In those rounds the comparison of two fixed values leaned to one side for P-384 and X25519
 (5 to 7 over all rounds together); in eight more rounds, which also exchanged the two values, that was
 gone (1 or less). An earlier signal in X25519 and Ed25519 on AArch64 came from the harness, which
 prepared the two classes with different memory operations.
+
+The 6.9 of the P-256 agreement on x86_64 came with one order of two fixed values and did not repeat in
+two more runs (2.2 or less with the same values). With five other seeds and four times as many
+samples on each Linux machine, tests of the agreement reached 6.7 and the control itself 6.0. The signs
+changed between seeds, and on AArch64 no difference was above 7 ns of 49 µs. So there is no repeatable
+signal, and this test cannot exclude one of that size.
 
 The runners are shared machines and the noise on Apple Silicon is much larger than on the others, so
 this is no proof. Earlier versions had a dependence of the time of P-256 and P-384 on the secret scalar
@@ -263,12 +272,14 @@ See `audit/curve25519.md`.
 
 `ecdh::{p256, p384}` (SP 800-56A ECC CDH, shared secret = affine `x`) and
 `ecdsa` (verification for P-256/P-384 with SHA-256/SHA-384 in fixed `r || s`
-and strict DER form; RFC 6979 deterministic signing) share one const-generic
-implementation in `src/nist/`: Montgomery field and scalar arithmetic over
-`N` 64-bit limbs (`N = 4` / `6`), and the complete Renes-Costello-Batina
-group law. Secret-scalar paths (ECDH, public-key derivation, signing) use a
-fixed-window multiplication with masked table scans; verification is
-variable time. Accepted inputs match ring 0.17 on ring's, NIST CAVP's and
+and strict DER form; RFC 6979 deterministic signing) are in `src/nist/`. The
+const-generic implementation, which P-384 uses, has Montgomery field and scalar
+arithmetic over `N` 64-bit limbs and the complete Renes-Costello-Batina
+group law. P-256 has its own field arithmetic, with assembly kernels, Jacobian
+formulas with a proof that no exceptional case occurs, and an 18 KiB table of
+multiples of the generator (`scripts/gen_p256_tables.py`). Secret-scalar paths
+(ECDH, public-key derivation, signing) use fixed windows with masked scans of
+the whole table; verification is variable time. Accepted inputs match ring 0.17 on ring's, NIST CAVP's and
 Wycheproof's vectors. Constants are checked by `scripts/gen_nist_vectors.py`.
 
 See `audit/nist.md`.

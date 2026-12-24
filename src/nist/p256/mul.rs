@@ -296,8 +296,8 @@ fn base_core(scalar: &[u64; 4]) -> Point<P256, 4> {
     result
 }
 
-/// `k P` for a secret scalar and a point other than the identity, in constant time: 252 doublings and 64 additions of a multiple up to
-/// `8 P`, which a masked scan takes from a table on the stack.
+/// `k P` for a secret scalar and a point other than the identity, in constant time: 252 doublings
+/// and 64 additions of a multiple up to `8 P`, which a masked scan takes from a table on the stack.
 pub(super) fn point(point: &Point<P256, 4>, scalar: &[u64; 4]) -> Point<P256, 4> {
     let mut digits = [0i8; 64];
     let negated = signed_digits(scalar, &mut digits);

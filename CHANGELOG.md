@@ -39,6 +39,8 @@ Not audited; not published. Licensed under MIT OR Apache-2.0.
 - ChaCha20 messages and tails shorter than four blocks run on vector code, and
   ChaCha20-Poly1305 encrypts the start of a message with the blocks it computes for the key of
   the tag.
+- Faster P-256: a precomputed table of the generator (18 KiB), Jacobian formulas, and field
+  arithmetic of its own with assembly kernels on AArch64 and x86_64 (BMI2).
 - `aes::modes::ige_decrypt_sha256`: AES-IGE decryption and SHA-256 of the plaintext in one pass.
 - Faster Poly1305 on 64-bit targets, ML-KEM transform, Keccak and ECDSA verification; SHA-256 on
   AArch64 level with ring.
