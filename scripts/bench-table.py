@@ -38,10 +38,13 @@ PROGRAMS = {
 }
 # Row, reference, case of rock, case of the reference.
 RATIOS = [
-    ("SHA-256, 16 KiB", "ring", "rock-sha256,16384", "ring-sha256,16384"),
-    ("SHA-512, 16 KiB", "ring", "rock-sha512,16384", "ring-sha512,16384"),
     ("AES-128-GCM seal, 16 KiB", "ring", "aes128gcm-seal,16384", "ring aes128gcm-seal,16384"),
     ("AES-256-GCM seal, 16 KiB", "ring", "aes256gcm-seal,16384", "ring aes256gcm-seal,16384"),
+    ("AES-256-CTR, 16 KiB", "`aes`, `ctr`", "ctr,16384,rock", "ctr,16384,aes"),
+    ("AES-256-IGE decrypt, 16 KiB", "`aes`", "ige-dec,16384,rock", "ige-dec,16384,aes"),
+    ("AES-256-IGE encrypt, 16 KiB", "`aes`", "ige-enc,16384,rock", "ige-enc,16384,aes"),
+    ("SHA-256, 16 KiB", "ring", "rock-sha256,16384", "ring-sha256,16384"),
+    ("SHA-512, 16 KiB", "ring", "rock-sha512,16384", "ring-sha512,16384"),
     ("ChaCha20-Poly1305 seal, 64 B", "ring", "rock-chacha20poly1305-seal,64", "ring-chacha20poly1305-seal,64"),
     ("ChaCha20-Poly1305 seal, 16 KiB", "ring", "rock-chacha20poly1305-seal,16384", "ring-chacha20poly1305-seal,16384"),
     ("AES-256-CTR, 16 KiB", "OpenSSL", "ctr,16384,rock", "ctr,16384,openssl"),
@@ -129,7 +132,10 @@ def measure():
         "rustc": output("rustc", "--version", cwd=ROOT).split()[1],
         "sources": fingerprint(),
         # The two sides of a ratio come from one pass, a moment apart.
-        "ratios": {name: [round(one[rock] / one[other], 3) for one in passes] for name, _, rock, other in RATIOS},
+        "ratios": {
+            f"{name} / {reference}": [round(one[rock] / one[other], 3) for one in passes]
+            for name, reference, rock, other in RATIOS
+        },
         "ns": {name: [one[case] for one in passes] for name, case in TIMES},
     }
     print("TABLE " + json.dumps(result))
@@ -173,7 +179,7 @@ def render():
         "| --- | --- | ---: | ---: | ---: |",
     ]
     for name, reference, *_ in RATIOS:
-        cells = [f"{statistics.median(machine['ratios'][name]):.2f}×" for machine in machines]
+        cells = [f"{statistics.median(machine['ratios'][f'{name} / {reference}']):.2f}×" for machine in machines]
         lines.append(f"| {name} | {reference} | {' | '.join(cells)} |")
     lines += ["", "The same run in absolute numbers, 16 KiB:", "", f"| Operation | {' | '.join(MACHINES.values())} |"]
     lines.append("| --- | ---: | ---: | ---: |")

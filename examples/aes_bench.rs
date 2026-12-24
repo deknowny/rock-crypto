@@ -1,5 +1,5 @@
-//! AES mode benchmark: rock vs RustCrypto `aes` (modes written over its block
-//! API, as the `ctr`/`cbc` crates do) vs OpenSSL through the `openssl` crate.
+//! AES mode benchmark: rock vs RustCrypto `aes` (CTR through the `ctr` crate, IGE
+//! and CBC written over its block API) vs OpenSSL through the `openssl` crate.
 //!
 //! ring exposes no IGE, CTR or CBC API, so it has no row here.
 //!
@@ -10,7 +10,7 @@
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-use cipher::{BlockCipherDecrypt, BlockCipherEncrypt, KeyInit};
+use cipher::{BlockCipherDecrypt, BlockCipherEncrypt, KeyInit, KeyIvInit, StreamCipher};
 use rock::aes::Aes256;
 use rock::aes::modes::{Ctr, cbc_decrypt, cbc_encrypt, ige_decrypt, ige_encrypt};
 
@@ -51,6 +51,8 @@ fn main() {
     println!("op,size,impl,ns_per_byte,gb_per_s");
 
     for &size in &sizes {
+        // One long stream: its key is set up outside the measured time, as that of rock is.
+        let mut rc_ctr = ctr::Ctr128BE::<aes::Aes256>::new_from_slices(&KEY, &IV16).expect("key");
         let mut buffer = vec![0x5au8; size];
         let ops: Vec<Op<'_>> = vec![
             (
@@ -91,7 +93,7 @@ fn main() {
             (
                 "ctr",
                 "aes",
-                Box::new(|data: &mut [u8]| rc_ctr(&rustcrypto, data)),
+                Box::new(|data: &mut [u8]| rc_ctr.apply_keystream(data)),
             ),
             (
                 "ctr",
@@ -205,23 +207,6 @@ fn rc_ige(cipher: &aes::Aes256, data: &mut [u8], encrypt: bool) {
         chunk.copy_from_slice(&block);
         prev_out.copy_from_slice(&block);
         prev_in = input;
-    }
-}
-
-fn rc_ctr(cipher: &aes::Aes256, data: &mut [u8]) {
-    let mut counter = u128::from_be_bytes(IV16);
-    for chunk in data.chunks_mut(128) {
-        let mut blocks: [cipher::Block<aes::Aes256>; 8] = core::array::from_fn(|lane| {
-            cipher::Block::<aes::Aes256>::from(counter.wrapping_add(lane as u128).to_be_bytes())
-        });
-        counter = counter.wrapping_add(8);
-        cipher.encrypt_blocks(&mut blocks);
-        for (byte, &key_byte) in chunk
-            .iter_mut()
-            .zip(blocks.iter().flat_map(|block| block.iter()))
-        {
-            *byte ^= key_byte;
-        }
     }
 }
 
