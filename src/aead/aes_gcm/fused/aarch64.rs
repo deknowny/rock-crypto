@@ -42,8 +42,8 @@ pub(super) fn crypt<const OPEN: bool>(
 const SHORT_MOST: usize = 2 * LANES * 16;
 
 /// Messages of at most [`SHORT_MOST`] bytes. The mask of the tag is encrypted with the first eight
-/// blocks, the next eight, when sealing, while those are absorbed. The frame is small, so the caller has less
-/// stack to clear, which for such a message costs as much as the encryption.
+/// blocks; sealing absorbs those while it encrypts the next eight. The frame is small, so the
+/// caller has less stack to clear, which for such a message costs as much as the encryption.
 #[inline(never)]
 #[target_feature(enable = "aes")]
 fn short<const R: usize, const OPEN: bool>(
