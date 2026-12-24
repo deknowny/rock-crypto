@@ -40,7 +40,7 @@ registers, and of the old place after the caller moves a value (`unwrap` and `?`
 | --- | --- | --- | --- |
 | Known answers: NIST CAVP, ACVP, RFC | `cargo test`, `tests/data` | every primitive | |
 | Wycheproof | `conformance/src/bin/wycheproof.rs` | all applicable files | RSA above 4096 bits |
-| More of NIST ACVP | `conformance/src/bin/acvp.rs` | SHA-224, SHA-3 and SHAKE with the Monte Carlo cases, ML-DSA-65 signatures, hashes of messages above 4 GiB | messages that end inside a byte |
+| More of NIST ACVP | `conformance/src/bin/acvp.rs` | SHA-224, SHA-3 and SHAKE with the Monte Carlo cases, ML-DSA-65 signatures, long messages (SHA-224 of 1 GiB, SHA-256 and SHA-512 of 4 GiB) | messages that end inside a byte |
 | Random and boundary inputs against OpenSSL and RustCrypto | `conformance/src/bin/random.rs` | hashes, MACs, AEADs, AES modes, ChaCha20, curves, ML-KEM, ML-DSA, RSA signatures, modexp, DH; SRP against its formulas on `num-bigint` | SRP against another complete implementation |
 | Field arithmetic at boundary values against `num-bigint` | unit tests | P-256, P-384, Curve25519 and its scalars; the ML-KEM reductions over their whole domains | a formal proof |
 | Jumps and addresses that depend on secrets | `ct-check/src/bin/memcheck.rs` | compiled code, 13 builds on Linux | the caller's own SRP hash backend, other systems, instructions that Valgrind does not know, variable-time instructions |

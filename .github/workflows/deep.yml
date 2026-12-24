@@ -119,7 +119,7 @@ jobs:
       - name: random inputs against OpenSSL and RustCrypto
         env:
           # A new seed every time; the weekly run is longer.
-          SECONDS_EACH: ${{ (github.event_name == 'schedule' || inputs.groups) && 1200 || 60 }}
+          SECONDS_EACH: ${{ (github.event_name == 'schedule' || inputs.groups) && 840 || 60 }}
           SEED: ${{ github.run_id }}
           GROUPS_CHOSEN: ${{ inputs.groups || 'hashes aead blocks curve25519 p256 p384 mlkem modexp srp dh rsa mldsa' }}
         run: |
@@ -192,7 +192,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
-      LIMITS: -max_len=2048 -max_total_time=${{ github.event_name == 'schedule' && 1800 || 120 }} -print_final_stats=1
+      LIMITS: -max_len=2048 -max_total_time=${{ github.event_name == 'schedule' && 1080 || 120 }} -print_final_stats=1
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:

@@ -127,8 +127,9 @@ fn chacha20_counter(group: &Value, case: &Value) -> Outcome {
     let counter = u32::from_le_bytes(hex(case, "initialCounter").try_into().unwrap());
     let mut data = hex(case, "msg");
     let done = chacha20::apply_keystream(key, nonce, counter, &mut data);
-    // A case that has to be refused comes without a ciphertext.
+    // Only a case that has to be refused comes without a ciphertext.
     let expected = case["ct"].as_str();
+    assert!(expected.is_some() || text(case, "result") == "invalid");
     Some(done.is_ok() && expected.is_none_or(|ct| data == unhex(ct)))
 }
 
