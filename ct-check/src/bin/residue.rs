@@ -142,9 +142,17 @@ fn check_part(name: &str, input: &[u8], part: &[u8], operation: fn(&[u8], &mut V
 }
 
 /// Whether the stack that `operation` leaves overwritten reaches as deep as what it used: below a run
-/// of `cleared` zeros there may only be what the clearing itself needs. Dropping a key writes to the
-/// upper end of the cleared stack again, so `cleared` is 1 KiB less than what the crate clears. Unlike the search
-/// for secrets this does not depend on what the frames of one build happen to hold.
+/// of `cleared` zeros there may only be what the clearing itself needs. Unlike the search for secrets
+/// this does not depend on what the frames of one build happen to hold.
+///
+/// What it does not see:
+/// - Up to 128 bytes directly below the zeros pass, whatever they hold: that is the allowance for the
+///   clearing itself.
+/// - Stack counts as used only from 16 consecutive bytes without the paint, 0xa5. Shorter writes
+///   below that are missed.
+/// - Dropping a key writes to the upper end of the cleared stack again, so `cleared` is 1 KiB less
+///   than what the crate clears. A constant in the crate could shrink by that much unnoticed, as long
+///   as it still covers what this build uses.
 fn check_depth(name: &str, input: &[u8], cleared: usize, operation: fn(&[u8], &mut Vec<u8>)) {
     let operation = black_box(operation);
     let mut stack = vec![0u8; DEPTH];
@@ -156,21 +164,22 @@ fn check_depth(name: &str, input: &[u8], cleared: usize, operation: fn(&[u8], &m
     // write eight zeros to every page, which do not count.
     let used = stack.windows(16).position(|bytes| !bytes.contains(&0xa5));
     let used = used.unwrap_or(DEPTH);
-    let mut at = DEPTH;
+    let mut at = None;
     let mut zeros = 0;
     for (index, &byte) in stack.iter().enumerate().skip(used) {
         zeros = if byte == 0 { zeros + 1 } else { 0 };
         if zeros == cleared {
-            at = index + 1 - zeros;
+            at = Some(index + 1 - zeros);
             break;
         }
     }
-    println!(
-        "{name}: {} bytes of stack, {} below the cleared ones",
-        DEPTH - used,
-        at - used
-    );
-    if at - used > 128 {
+    let total = DEPTH - used;
+    let below = at.map(|at| at - used);
+    match below {
+        Some(below) => println!("{name}: {total} bytes of stack, {below} below the cleared ones"),
+        None => println!("{name}: {total} bytes of stack, no cleared run of {cleared} bytes"),
+    }
+    if below.is_none_or(|below| below > 128) {
         FAILED.store(true, Ordering::Relaxed);
     }
 }
@@ -671,6 +680,6 @@ fn main() {
 
     assert!(
         !FAILED.load(Ordering::Relaxed),
-        "secrets are left on the stack"
+        "secrets are left on the stack, or it is not cleared as deep as it was used: see above"
     );
 }
