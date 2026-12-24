@@ -312,6 +312,9 @@ fn blocks(rng: &mut Rng) {
     let whole = &message[..len / 16 * 16];
     let cut_blocks = cut / 16 * 16;
     let prefix = rng.below(130);
+    // The same keystream, reached from far before it.
+    let far = rng.next() >> (5 + rng.below(50)) << 4;
+    let far_iv = u128::from_be_bytes(iv).wrapping_sub(u128::from(far / 16));
     macro_rules! check {
         ($cipher:ident, $key:expr, $ctr:ident, $cbc:ident) => {{
             let key = $key;
@@ -329,6 +332,10 @@ fn blocks(rng: &mut Rng) {
             let mut tail = message[cut..].to_vec();
             modes::Ctr::new_at(&cipher, &iv, cut as u64).apply_keystream(&mut tail);
             assert_eq!(tail, third[cut..], "from {cut}");
+            let mut tail = message[cut..].to_vec();
+            modes::Ctr::new_at(&cipher, &far_iv.to_be_bytes(), far + cut as u64)
+                .apply_keystream(&mut tail);
+            assert_eq!(tail, third[cut..], "from {far} + {cut}");
 
             let mut ours = whole.to_vec();
             let (head, tail) = ours.split_at_mut(cut_blocks);
