@@ -16,8 +16,14 @@ on:
         options: [all, bench, dudect, timing, compare]
         default: all
       only:
-        description: "For compare: only the cases whose name contains this"
+        description: "For compare: only the cases whose name contains this (or one of a,b,c)"
         default: ""
+      sizes:
+        description: "For compare: payload sizes of the AEADs, as 16,64,256"
+        default: ""
+      old:
+        description: "For compare: the commit to compare with"
+        default: main
 
 concurrency:
   group: bench-${{ github.ref }}-${{ inputs.what }}-${{ inputs.runner }}
@@ -46,7 +52,7 @@ jobs:
     # The hot paths of main and of this branch in turn on one machine: different runners, and
     # even different runs on one, are not comparable.
     if: inputs.what == 'compare'
-    name: compare with main on ${{ matrix.os }}
+    name: compare with ${{ inputs.old }} on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -60,11 +66,12 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-          ref: main
+          ref: ${{ inputs.old }}
           path: target/main
       - run: python3 -I scripts/bench-compare.py target/main
         env:
           ROCK_BENCH_ONLY: ${{ inputs.only }}
+          ROCK_BENCH_SIZES: ${{ inputs.sizes }}
 
   timing:
     if: inputs.what == 'timing'
