@@ -1,21 +1,21 @@
 //! x86_64 ChaCha20 backend.
 //!
-//! The streaming hot path uses an eight-block AVX2 kernel for 512-byte groups
-//! and a four-block kernel, AVX2 or SSE2, for the rest: four blocks at once cost
+//! The streaming hot path uses the kernels of `lanes` for groups of 16 or eight blocks and a
+//! four-block kernel, AVX-512VL, AVX2 or SSE2, for the rest: four blocks at once cost
 //! no more than one block of scalar code. SSE2 is baseline for
-//! x86_64; AVX2 is selected with runtime feature detection. Rust keeps the
+//! x86_64; the others are selected with runtime feature detection. Rust keeps the
 //! public counter-range check, tail handling, and key ownership; the unsafe
 //! boundary is limited to fixed-width SIMD operations over complete blocks.
 
 pub(crate) mod lanes;
-pub(crate) mod wide;
 
+use crate::chacha20::asm::vertical::counters_from;
 #[cfg(test)]
 use crate::chacha20::portable;
 use crate::chacha20::{BLOCK_LEN, KEY_LEN, NONCE_LEN};
 use core::arch::x86_64::{
-    __m128i, _mm_add_epi32, _mm_loadu_si128, _mm_set_epi32, _mm_set1_epi32, _mm_slli_epi32,
-    _mm_srli_epi32, _mm_storeu_si128, _mm_unpackhi_epi32, _mm_unpackhi_epi64, _mm_unpacklo_epi32,
+    __m128i, _mm_add_epi32, _mm_loadu_si128, _mm_set1_epi32, _mm_slli_epi32, _mm_srli_epi32,
+    _mm_storeu_si128, _mm_unpackhi_epi32, _mm_unpackhi_epi64, _mm_unpacklo_epi32,
     _mm_unpacklo_epi64, _mm_xor_si128,
 };
 
@@ -29,12 +29,28 @@ pub(super) fn apply_keystream(
     mut counter: u32,
     mut buffer: &mut [u8],
 ) {
-    if buffer.len() >= wide::GROUP_LEN && crate::cpu::avx2() {
-        let (groups, rest) = buffer.as_chunks_mut::<{ wide::GROUP_LEN }>();
-        // SAFETY: AVX2 was checked above.
-        unsafe { wide::xor_groups(key, nonce, counter, groups) };
-        counter = counter.wrapping_add((groups.len() * (wide::GROUP_LEN / BLOCK_LEN)) as u32);
-        buffer = rest;
+    // Runs a kernel over whole groups and steps over them.
+    macro_rules! run {
+        ($kernel:ident) => {{
+            let (groups, rest) = buffer.as_chunks_mut::<{ lanes::$kernel::GROUP_LEN }>();
+            // SAFETY: the caller of the macro has checked the features.
+            unsafe { lanes::$kernel::groups(key, nonce, counter, groups) };
+            counter = counter.wrapping_add((groups.as_flattened().len() / BLOCK_LEN) as u32);
+            buffer = rest;
+        }};
+    }
+    if buffer.len() >= lanes::avx2::GROUP_LEN {
+        if crate::cpu::avx512() {
+            // As in the AEAD, see `Kernel::best`.
+            if buffer.len() >= lanes::avx512::GROUP_LEN && crate::cpu::vaes512() {
+                run!(avx512);
+            }
+            if buffer.len() >= lanes::avx512vl::GROUP_LEN {
+                run!(avx512vl);
+            }
+        } else if crate::cpu::avx2() {
+            run!(avx2);
+        }
     }
 
     let (groups, tail) = buffer.as_chunks_mut::<X4_BYTES>();
@@ -60,12 +76,16 @@ pub(super) fn xor_four(
     counter: u32,
     blocks: &mut [u8; X4_BYTES],
 ) {
-    if crate::cpu::avx2() {
-        // SAFETY: AVX2 was checked above.
-        unsafe { wide::xor_four(key, nonce, counter, blocks) };
-    } else {
-        // SAFETY: x86_64 guarantees SSE2, and `blocks` is one group.
-        unsafe { xor4_groups_sse2(blocks.as_mut_ptr(), key, counter, nonce, 1) };
+    let counters = counters_from(counter);
+    // SAFETY: AVX-512VL and AVX2 are checked first, and x86_64 guarantees SSE2.
+    unsafe {
+        if crate::cpu::avx512() {
+            lanes::avx512vl::four_blocks(key, nonce, &counters, blocks);
+        } else if crate::cpu::avx2() {
+            lanes::avx2::four_blocks(key, nonce, &counters, blocks);
+        } else {
+            xor_blocks_sse2(key, nonce, &counters, blocks);
+        }
     }
 }
 
@@ -77,12 +97,10 @@ pub(super) fn apply_keystream_xor4_for_tests(
     buffer: &mut [u8],
 ) {
     let groups4 = buffer.len() / X4_BYTES;
-    if groups4 != 0 {
-        // SAFETY: same contract as the production caller, restricted to
-        // complete four-block groups for direct differential tests.
-        unsafe {
-            xor4_groups_sse2(buffer.as_mut_ptr(), key, counter, nonce, groups4);
-        }
+    for (index, group) in buffer.as_chunks_mut::<X4_BYTES>().0.iter_mut().enumerate() {
+        let counter = counter.wrapping_add((index * X4_BLOCKS) as u32);
+        // SAFETY: x86_64 guarantees SSE2.
+        unsafe { xor_blocks_sse2(key, nonce, &counters_from(counter), group) };
     }
 
     let processed_blocks = groups4 * X4_BLOCKS;
@@ -99,29 +117,23 @@ pub(super) fn apply_keystream_xor4_for_tests(
     }
 }
 
+/// XORs the keystream blocks with the given counters into `blocks`.
 #[target_feature(enable = "sse2")]
-unsafe fn xor4_groups_sse2(
-    buffer: *mut u8,
+pub(crate) fn xor_blocks_sse2(
     key: &[u8; KEY_LEN],
-    counter: u32,
     nonce: &[u8; NONCE_LEN],
-    groups: usize,
+    counters: &[u32; X4_BLOCKS],
+    blocks: &mut [u8; X4_BYTES],
 ) {
-    let key_words = key_words(key);
-    let nonce_words = nonce_words(nonce);
-
-    for group in 0..groups {
-        let group_counter = counter.wrapping_add((group * X4_BLOCKS) as u32);
-        let words = unsafe { state4_sse2(key_words, group_counter, nonce_words) };
-        let group_ptr = unsafe { buffer.add(group * X4_BYTES) };
-        unsafe {
-            xor_state4_sse2(group_ptr, words);
-        }
+    // SAFETY: SSE2 is enabled, and `blocks` is one group.
+    unsafe {
+        let words = state4_sse2(key_words(key), counters, nonce_words(nonce));
+        xor_state4_sse2(blocks.as_mut_ptr(), words);
     }
 }
 
 #[inline(always)]
-unsafe fn state4_sse2(key: [u32; 8], counter: u32, nonce: [u32; 3]) -> [__m128i; 16] {
+unsafe fn state4_sse2(key: [u32; 8], counters: &[u32; 4], nonce: [u32; 3]) -> [__m128i; 16] {
     let mut x = [
         splat(CONSTANTS[0]),
         splat(CONSTANTS[1]),
@@ -135,7 +147,7 @@ unsafe fn state4_sse2(key: [u32; 8], counter: u32, nonce: [u32; 3]) -> [__m128i;
         splat(key[5]),
         splat(key[6]),
         splat(key[7]),
-        counters(counter),
+        load_counters(counters),
         splat(nonce[0]),
         splat(nonce[1]),
         splat(nonce[2]),
@@ -202,15 +214,9 @@ fn splat(word: u32) -> __m128i {
 }
 
 #[inline(always)]
-fn counters(counter: u32) -> __m128i {
-    unsafe {
-        _mm_set_epi32(
-            counter.wrapping_add(3) as i32,
-            counter.wrapping_add(2) as i32,
-            counter.wrapping_add(1) as i32,
-            counter as i32,
-        )
-    }
+fn load_counters(counters: &[u32; 4]) -> __m128i {
+    // SAFETY: 16 readable bytes; the unaligned form has no other requirement.
+    unsafe { _mm_loadu_si128(counters.as_ptr().cast()) }
 }
 
 #[inline(always)]

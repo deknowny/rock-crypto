@@ -11,14 +11,16 @@ use core::fmt;
 
 use crate::zeroize;
 
-pub(crate) mod portable;
+mod kernel;
+mod portable;
+pub(crate) use kernel::{Kernel, MOST_BLOCKS};
 
 #[cfg(all(
     feature = "asm",
     not(feature = "portable"),
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
-pub(crate) mod asm;
+mod asm;
 
 #[cfg(test)]
 mod tests;
@@ -196,73 +198,6 @@ pub(crate) fn apply_keystream_inner(
 
     apply_keystream_portable(key, nonce, counter, buffer);
     Ok(())
-}
-
-/// [`apply_keystream`] over the longest prefix the interleaved kernels take,
-/// together with Poly1305 over its ciphertext. Returns the length of that
-/// prefix, 0 when there is no such kernel. The caller has checked that the
-/// counter does not overflow and that `poly` has no partial block.
-pub(crate) fn xor_and_authenticate<const OPEN: bool>(
-    key: &[u8; KEY_LEN],
-    nonce: &Nonce,
-    counter: u32,
-    buffer: &mut [u8],
-    poly: &mut crate::poly1305::Context,
-) -> usize {
-    #[cfg(all(
-        feature = "asm",
-        not(feature = "portable"),
-        target_pointer_width = "64",
-        any(target_arch = "aarch64", target_arch = "x86_64")
-    ))]
-    {
-        asm::xor_and_authenticate::<OPEN>(key, &nonce.0, counter, buffer, poly)
-    }
-    #[cfg(not(all(
-        feature = "asm",
-        not(feature = "portable"),
-        target_pointer_width = "64",
-        any(target_arch = "aarch64", target_arch = "x86_64")
-    )))]
-    {
-        let _ = (key, nonce, counter, buffer, poly);
-        0
-    }
-}
-
-/// The length of the groups of [`xor_and_authenticate`].
-pub(crate) const FUSED_GROUP_LEN: usize = if cfg!(target_arch = "aarch64") {
-    256
-} else {
-    512
-};
-
-/// XORs the keystream from block 0 on into `blocks`, whole groups of four blocks, of which at
-/// least the first `used` bytes are done. Vector code makes four blocks in about the time of one,
-/// and an AEAD needs block 0 for the key of its tag anyway.
-pub(crate) fn first_blocks(key: &[u8; KEY_LEN], nonce: &Nonce, used: usize, blocks: &mut [u8]) {
-    debug_assert!(blocks.len().is_multiple_of(4 * BLOCK_LEN) && used <= blocks.len());
-    #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
-    if used > BLOCK_LEN && crate::cpu::neon() {
-        for (index, group) in blocks.as_chunks_mut().0.iter_mut().enumerate() {
-            asm::xor_four(key, &nonce.0, 4 * index as u32, group);
-        }
-        return;
-    }
-    #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
-    if crate::cpu::vector_baseline() {
-        return asm::apply_keystream(key, &nonce.0, 0, blocks);
-    }
-    apply_keystream_portable(key, &nonce.0, 0, &mut blocks[..used]);
-}
-
-/// One block of scalar code.
-pub(crate) fn one_block(
-    key: &[u8; KEY_LEN],
-    counter: u32,
-    nonce: &[u8; NONCE_LEN],
-) -> [u8; BLOCK_LEN] {
-    portable::block(key, counter, nonce)
 }
 
 fn apply_keystream_portable(

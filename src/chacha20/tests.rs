@@ -270,3 +270,51 @@ fn four_block_kernels_agree() {
         assert_eq!(wide, narrow, "round {round}");
     }
 }
+
+/// Batches with any counters, and groups up to the end of the counter, against single blocks.
+#[test]
+fn aead_kernels_match_single_blocks() {
+    let mut rng = crate::test_util::TestRng::new(0x6b65_726e_656c_7331);
+    for kernel in super::Kernel::available() {
+        let key: [u8; KEY_LEN] = rng.bytes(KEY_LEN).try_into().unwrap();
+        let nonce: [u8; NONCE_LEN] = rng.bytes(NONCE_LEN).try_into().unwrap();
+        let counters: [u32; super::MOST_BLOCKS] = core::array::from_fn(|index| match index % 4 {
+            0 => u32::MAX - index as u32,
+            _ => rng.next_u64() as u32,
+        });
+        for used in 1..=counters.len() {
+            let mut out = [[0u8; 64]; super::MOST_BLOCKS];
+            kernel.blocks(&key, &nonce, &counters, used, &mut out);
+            for (block, &counter) in out.iter().zip(&counters).take(used) {
+                let expected = super::portable::block(&key, counter, &nonce);
+                assert_eq!(*block, expected, "{kernel:?} used {used}");
+            }
+        }
+
+        // 48 blocks are whole groups of every kernel. The last start leaves exactly those.
+        for start in [1, 0x7fff_fff0, u32::MAX - 47] {
+            let plain = rng.bytes(48 * 64);
+            let mut expected = plain.clone();
+            for (index, block) in expected.chunks_mut(64).enumerate() {
+                let keystream = super::portable::block(&key, start + index as u32, &nonce);
+                block.iter_mut().zip(keystream).for_each(|(a, b)| *a ^= b);
+            }
+            let before = rng.bytes(3 * 64);
+            let tag_key: [u8; 32] = rng.bytes(32).try_into().unwrap();
+            let expected_tag =
+                crate::poly1305::sign(tag_key, &[&before[..], &expected[..]].concat());
+
+            let mut data = plain.clone();
+            let mut tag = crate::poly1305::Blocks::new(&tag_key);
+            kernel.groups_with_tag::<false>(&key, &nonce, start, &before, &mut data, &mut tag);
+            assert_eq!(data, expected, "{kernel:?} start {start}");
+            assert_eq!(tag.finish(), *expected_tag.as_bytes(), "{kernel:?}");
+
+            let mut tag = crate::poly1305::Blocks::new(&tag_key);
+            tag.absorb(&before);
+            kernel.groups_with_tag::<true>(&key, &nonce, start, &[], &mut data, &mut tag);
+            assert_eq!(data, plain, "{kernel:?} start {start}");
+            assert_eq!(tag.finish(), *expected_tag.as_bytes(), "{kernel:?}");
+        }
+    }
+}

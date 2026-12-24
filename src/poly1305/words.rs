@@ -27,11 +27,9 @@
 //! When `h2` is 4 the sum has just wrapped, so `h < 2^130 + 2^64 < 2p` and one subtraction of `p`
 //! at the end is enough.
 
-use super::Mac;
-
 /// The state for one message. It has no `Drop`: the AEAD overwrites its whole stack.
 #[derive(Clone, Copy)]
-pub(crate) struct Words {
+pub(crate) struct Blocks {
     r0: u64,
     r1: u64,
     s1: u64,
@@ -45,7 +43,7 @@ fn wide(a: u64, b: u64) -> u128 {
     u128::from(a) * u128::from(b)
 }
 
-impl Words {
+impl Blocks {
     /// `h = (h + m + high * 2^128) r`.
     #[inline(always)]
     fn block(&mut self, m: u128, high: u64) {
@@ -61,11 +59,9 @@ impl Words {
         self.h = h;
         self.h2 = (d2 & 3) + u64::from(carry);
     }
-}
 
-impl Mac for Words {
     #[inline(always)]
-    fn new(key: &[u8; 32]) -> Self {
+    pub(crate) fn new(key: &[u8; 32]) -> Self {
         let [r, pad] = key.as_chunks::<16>().0 else {
             unreachable!("32 bytes")
         };
@@ -81,20 +77,22 @@ impl Mac for Words {
         }
     }
 
+    /// Absorbs two blocks.
     #[inline(always)]
-    fn pair(&mut self, pair: &[u8; 32]) {
+    pub(crate) fn pair(&mut self, pair: &[u8; 32]) {
         for block in pair.as_chunks::<16>().0 {
             self.block(u128::from_le_bytes(*block), 1);
         }
     }
 
+    /// Absorbs a block given as a little-endian number.
     #[inline(always)]
-    fn number(&mut self, block: u128) {
+    pub(crate) fn number(&mut self, block: u128) {
         self.block(block, 1);
     }
 
     #[inline(always)]
-    fn finish(self) -> [u8; 16] {
+    pub(crate) fn finish(self) -> [u8; 16] {
         // g = h + 5; if that reaches 2^130, h - p is g - 2^130.
         let (g, carry) = self.h.overflowing_add(5);
         let g2 = self.h2 + u64::from(carry);

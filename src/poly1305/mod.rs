@@ -37,17 +37,44 @@ mod portable;
 mod wide;
 #[cfg(target_pointer_width = "64")]
 mod words;
+/// Poly1305 over whole blocks for the AEAD.
+#[cfg(not(target_pointer_width = "64"))]
+pub(crate) use portable::Blocks;
 #[cfg(target_pointer_width = "64")]
-pub(crate) use {wide::Limbs, words::Words};
+pub(crate) use words::Blocks;
 
-/// Poly1305 over whole blocks for the AEAD, which keeps the state on its own stack.
-pub(crate) trait Mac: Copy {
-    fn new(key: &[u8; 32]) -> Self;
-    /// Absorbs two blocks.
-    fn pair(&mut self, pair: &[u8; 32]);
-    /// Absorbs a block given as a little-endian number.
-    fn number(&mut self, block: u128);
-    fn finish(self) -> [u8; 16];
+impl Blocks {
+    /// Absorbs bytes, with zeros after a last block shorter than 16 bytes.
+    #[inline]
+    pub(crate) fn absorb(&mut self, bytes: &[u8]) {
+        let (pairs, rest) = bytes.as_chunks::<32>();
+        for pair in pairs {
+            self.pair(pair);
+        }
+        let (blocks, rest) = rest.as_chunks::<16>();
+        for block in blocks {
+            self.number(u128::from_le_bytes(*block));
+        }
+        if !rest.is_empty() {
+            self.number(short_number(rest));
+        }
+    }
+}
+
+/// Fewer than 16 bytes as a little-endian number. The branches depend on the length.
+fn short_number(bytes: &[u8]) -> u128 {
+    let len = bytes.len();
+    // From eight or four bytes on, two loads that may overlap.
+    if let (Some(low), Some(high)) = (bytes.first_chunk(), bytes.last_chunk()) {
+        let high = u128::from(u64::from_le_bytes(*high));
+        return u128::from(u64::from_le_bytes(*low)) | high << (8 * (len - 8));
+    }
+    if let (Some(low), Some(high)) = (bytes.first_chunk(), bytes.last_chunk()) {
+        let high = u64::from(u32::from_le_bytes(*high));
+        return u128::from(u64::from(u32::from_le_bytes(*low)) | high << (8 * (len - 4)));
+    }
+    let number = |number, &byte: &u8| number << 8 | u128::from(byte);
+    bytes.iter().rev().fold(0, number)
 }
 
 #[cfg(not(target_pointer_width = "64"))]
@@ -267,17 +294,6 @@ impl Context {
     #[inline]
     pub fn update(&mut self, input: &[u8]) {
         self.0.update(input);
-    }
-
-    /// Whole block pairs for a kernel that interleaves Poly1305 with a cipher.
-    #[cfg(all(
-        feature = "asm",
-        not(feature = "portable"),
-        target_pointer_width = "64",
-        any(target_arch = "aarch64", target_arch = "x86_64")
-    ))]
-    pub(crate) fn pairs(&mut self) -> wide::Pairs<'_> {
-        wide::Pairs::new(&mut self.0)
     }
 
     /// Finishes authentication and returns the Poly1305 tag.

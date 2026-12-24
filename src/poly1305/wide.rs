@@ -117,48 +117,6 @@ fn two_blocks(
     carry([a[0] + b[0], a[1] + b[1], a[2] + b[2]])
 }
 
-/// Block pairs absorbed one at a time between the steps of another kernel. The
-/// accumulator stays out of the context, in registers, until [`Self::store`].
-#[cfg(all(
-    feature = "asm",
-    not(feature = "portable"),
-    any(target_arch = "aarch64", target_arch = "x86_64")
-))]
-pub(crate) struct Pairs<'a> {
-    context: &'a mut Context,
-    h: (u64, u64, u64),
-}
-
-#[cfg(all(
-    feature = "asm",
-    not(feature = "portable"),
-    any(target_arch = "aarch64", target_arch = "x86_64")
-))]
-impl<'a> Pairs<'a> {
-    /// # Panics
-    ///
-    /// Panics if the context has buffered a partial block.
-    pub(super) fn new(context: &'a mut Context) -> Self {
-        assert_eq!(context.buffer_len, 0);
-        let h = (context.h0, context.h1, context.h2);
-        Self { context, h }
-    }
-
-    #[inline(always)]
-    pub(crate) fn absorb(&mut self, pair: &[u8; 32]) {
-        let [first, second] = pair.as_chunks::<16>().0 else {
-            unreachable!("32 bytes are two blocks")
-        };
-        let Context { r, r2, .. } = &*self.context;
-        self.h = two_blocks(self.h, first, second, HIBIT, r, r2);
-    }
-
-    pub(crate) fn store(self) {
-        let Context { h0, h1, h2, .. } = self.context;
-        (*h0, *h1, *h2) = self.h;
-    }
-}
-
 /// Poly1305 state for 64-bit targets.
 pub(super) struct Context {
     r: Multiplier,
@@ -325,56 +283,4 @@ pub(super) fn sign(key: &[u8; 32], message: &[u8]) -> [u8; 16] {
     let mut context = Context::new(key);
     context.update(message);
     context.finish()
-}
-
-/// Lab: the same arithmetic without the wiping context.
-#[derive(Clone, Copy)]
-pub(crate) struct Limbs {
-    r: Multiplier,
-    r2: Multiplier,
-    h: (u64, u64, u64),
-    pad: [u8; 16],
-}
-
-impl super::Mac for Limbs {
-    #[inline(always)]
-    fn new(key: &[u8; 32]) -> Self {
-        let context = Context::new(key);
-        Self {
-            r: context.r,
-            r2: context.r2,
-            h: (0, 0, 0),
-            pad: context.pad,
-        }
-    }
-
-    #[inline(always)]
-    fn pair(&mut self, pair: &[u8; 32]) {
-        let [first, second] = pair.as_chunks::<16>().0 else {
-            unreachable!("32 bytes are two blocks")
-        };
-        self.h = two_blocks(self.h, first, second, HIBIT, &self.r, &self.r2);
-    }
-
-    #[inline(always)]
-    fn number(&mut self, block: u128) {
-        let (m0, m1, m2) = block_limbs(&block.to_le_bytes(), HIBIT);
-        let (h0, h1, h2) = self.h;
-        self.h = carry(product(h0 + m0, h1 + m1, h2 + m2, &self.r));
-    }
-
-    fn finish(self) -> [u8; 16] {
-        let (h0, h1, h2) = self.h;
-        Context {
-            r: self.r,
-            r2: self.r2,
-            h0,
-            h1,
-            h2,
-            pad: self.pad,
-            buffer: [0; 16],
-            buffer_len: 0,
-        }
-        .finish()
-    }
 }

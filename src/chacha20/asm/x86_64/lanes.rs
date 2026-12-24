@@ -193,55 +193,6 @@ macro_rules! rows {
     };
 }
 
-/// Eight blocks with AVX2, which rotates by whole bytes with a shuffle and by other distances
-/// with two shifts.
-pub(crate) mod avx2 {
-    use super::y::{add, both_halves, load, splat, xor, xor_group, xor_into};
-    use super::*;
-    use crate::chacha20::{KEY_LEN, NONCE_LEN};
-    use crate::poly1305::Mac;
-
-    type Word = __m256i;
-    pub(crate) const LANES: usize = 8;
-    pub(crate) const GROUP_LEN: usize = 64 * LANES;
-
-    #[inline]
-    #[target_feature(enable = "avx2")]
-    fn rotl16(a: __m256i) -> __m256i {
-        let indices = _mm256_setr_epi8(
-            2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13, 2, 3, 0, 1, 6, 7, 4, 5, 10, 11,
-            8, 9, 14, 15, 12, 13,
-        );
-        _mm256_shuffle_epi8(a, indices)
-    }
-
-    #[inline]
-    #[target_feature(enable = "avx2")]
-    fn rotl8(a: __m256i) -> __m256i {
-        let indices = _mm256_setr_epi8(
-            3, 0, 1, 2, 7, 4, 5, 6, 11, 8, 9, 10, 15, 12, 13, 14, 3, 0, 1, 2, 7, 4, 5, 6, 11, 8, 9,
-            10, 15, 12, 13, 14,
-        );
-        _mm256_shuffle_epi8(a, indices)
-    }
-
-    #[inline]
-    #[target_feature(enable = "avx2")]
-    fn rotl12(a: __m256i) -> __m256i {
-        _mm256_or_si256(_mm256_slli_epi32::<12>(a), _mm256_srli_epi32::<20>(a))
-    }
-
-    #[inline]
-    #[target_feature(enable = "avx2")]
-    fn rotl7(a: __m256i) -> __m256i {
-        _mm256_or_si256(_mm256_slli_epi32::<7>(a), _mm256_srli_epi32::<25>(a))
-    }
-
-    double_round_in_turn!("avx2");
-    kernels!("avx2");
-    rows!("avx2");
-}
-
 /// Two quarter rounds side by side: the registers `a b c d` of each, and one for shifts.
 macro_rules! quarters {
     ($([$a:literal, $b:literal, $c:literal, $d:literal, $t:literal]),*) => {
@@ -266,16 +217,18 @@ macro_rules! quarters {
     };
 }
 
-/// [`avx2`] with the registers chosen by hand: the third row of the state has two registers, and
-/// two of its words are in memory.
-pub(crate) mod avx2_asm {
-    use super::y::{add, load, splat, xor_group};
+/// Eight blocks with AVX2, which rotates by whole bytes with a shuffle and by other distances with
+/// two shifts. The state fills all 16 registers. Here they are assigned by hand: the third row has
+/// two, and two of its words are in memory. The compiler moved twice as many words.
+pub(crate) mod avx2 {
+    use super::y::{add, both_halves, load, splat, xor, xor_group, xor_into};
     use super::*;
+    use crate::chacha20::asm::vertical::counters_from;
     use crate::chacha20::{KEY_LEN, NONCE_LEN};
-    use crate::poly1305::Mac;
+    use crate::poly1305::Blocks;
 
     type Word = __m256i;
-    pub(crate) const LANES: usize = 8;
+    const LANES: usize = 8;
     pub(crate) const GROUP_LEN: usize = 64 * LANES;
 
     /// Shuffles that rotate the 32-bit lanes to the left by 16 and by 8.
@@ -287,6 +240,52 @@ pub(crate) mod avx2_asm {
         Turns([by_16, by_16, by_8, by_8])
     };
 
+    /// LLVM replaces the shuffle by 16 bits with two others if it sees the constant.
+    macro_rules! turn {
+        ($name:ident, $index:literal) => {
+            #[inline]
+            #[target_feature(enable = "avx2")]
+            fn $name(a: __m256i) -> __m256i {
+                let order = both_halves(&TURNS.0[$index]);
+                if cfg!(miri) {
+                    return _mm256_shuffle_epi8(a, order);
+                }
+                let out;
+                // SAFETY: one instruction on registers, which are declared.
+                unsafe {
+                    core::arch::asm!(
+                        "vpshufb {out}, {a}, {order}",
+                        out = lateout(ymm_reg) out,
+                        a = in(ymm_reg) a,
+                        order = in(ymm_reg) order,
+                        options(pure, nomem, nostack, preserves_flags),
+                    );
+                }
+                out
+            }
+        };
+    }
+
+    turn!(rotl16, 0);
+    turn!(rotl8, 2);
+
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    fn rotl12(a: __m256i) -> __m256i {
+        _mm256_or_si256(_mm256_slli_epi32::<12>(a), _mm256_srli_epi32::<20>(a))
+    }
+
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    fn rotl7(a: __m256i) -> __m256i {
+        _mm256_or_si256(_mm256_slli_epi32::<7>(a), _mm256_srli_epi32::<25>(a))
+    }
+
+    // Miri does not run assembly.
+    #[cfg(miri)]
+    double_round!("avx2");
+
+    #[cfg(not(miri))]
     #[inline]
     #[target_feature(enable = "avx2")]
     fn double_round(x: &mut [Word; 16]) {
@@ -322,7 +321,11 @@ pub(crate) mod avx2_asm {
         (x[10], x[11]) = (third[0], third[1]);
     }
 
-    kernels!("avx2");
+    initial_state!("avx2");
+    some_blocks!("avx2");
+    groups!("avx2");
+    groups_with_tag!("avx2");
+    rows!("avx2");
 }
 
 macro_rules! rotations {
@@ -341,27 +344,32 @@ macro_rules! rotations {
 pub(crate) mod avx512vl {
     use super::y::{add, both_halves, load, splat, xor, xor_group, xor_into};
     use super::*;
+    use crate::chacha20::asm::vertical::counters_from;
     use crate::chacha20::{KEY_LEN, NONCE_LEN};
-    use crate::poly1305::Mac;
+    use crate::poly1305::Blocks;
 
     type Word = __m256i;
-    pub(crate) const LANES: usize = 8;
+    const LANES: usize = 8;
     pub(crate) const GROUP_LEN: usize = 64 * LANES;
 
     rotations!("avx2,avx512f,avx512vl", _mm256_rol_epi32, rotl16 16, rotl12 12, rotl8 8, rotl7 7);
     double_round!("avx2,avx512f,avx512vl");
-    kernels!("avx2,avx512f,avx512vl");
+    initial_state!("avx2,avx512f,avx512vl");
+    some_blocks!("avx2,avx512f,avx512vl");
+    groups!("avx2,avx512f,avx512vl");
+    groups_with_tag!("avx2,avx512f,avx512vl");
     rows!("avx2,avx512f,avx512vl");
 }
 
 /// Sixteen blocks in ZMM registers.
 pub(crate) mod avx512 {
     use super::*;
+    use crate::chacha20::asm::vertical::counters_from;
     use crate::chacha20::{KEY_LEN, NONCE_LEN};
-    use crate::poly1305::Mac;
+    use crate::poly1305::Blocks;
 
     type Word = __m512i;
-    pub(crate) const LANES: usize = 16;
+    const LANES: usize = 16;
     pub(crate) const GROUP_LEN: usize = 64 * LANES;
 
     #[inline]
@@ -435,5 +443,8 @@ pub(crate) mod avx512 {
     }
 
     double_round!("avx512f");
-    kernels!("avx512f");
+    initial_state!("avx512f");
+    some_blocks!("avx512f");
+    groups!("avx512f");
+    groups_with_tag!("avx512f");
 }

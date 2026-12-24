@@ -316,63 +316,24 @@ fn key_slice_constructor_rejects_wrong_lengths() {
     assert!(Key::copy_from_slice(&[0u8; 32]).is_ok());
 }
 
+/// Every kernel of this CPU, the portable one among them, at every length up to several groups and
+/// around the borders of the longest groups.
 #[test]
-fn interleaved_kernels_match_ring_around_group_boundaries() {
+fn every_kernel_matches_ring_at_every_length() {
     use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce as RingNonce, UnboundKey};
 
-    // Groups are 256 or 512 bytes; the kernels start at two groups.
-    let mut rng = crate::test_util::TestRng::new(0x6675_7365_6463_6332);
-    let mut lengths: Vec<usize> = (0..=9)
-        .flat_map(|groups| [0usize, 1, 15, 16, 63, 64, 65, 255].map(|extra| groups * 256 + extra))
-        .collect();
-    lengths.extend([4096, 16384, 16385, 65536 + 17]);
-    for len in lengths {
-        for fill in [None, Some(0u8), Some(0xff)] {
-            let key: [u8; 32] = rng.bytes(32).try_into().unwrap();
-            let nonce: [u8; 12] = rng.bytes(12).try_into().unwrap();
-            let aad = rng.bytes(len % 37);
-            let plain = fill.map_or_else(|| rng.bytes(len), |byte| std::vec![byte; len]);
-
-            let oracle = LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, &key).unwrap());
-            let mut expected = plain.clone();
-            let expected_tag = oracle
-                .seal_in_place_separate_tag(
-                    RingNonce::assume_unique_for_key(nonce),
-                    Aad::from(&aad),
-                    &mut expected,
-                )
-                .unwrap();
-
-            let (sealed, tag) = seal(&key, &nonce, &aad, &plain);
-            assert_eq!(sealed, expected, "len={len}");
-            assert_eq!(tag, expected_tag.as_ref(), "len={len}");
-            assert_eq!(
-                open(&key, &nonce, &aad, &sealed, &tag),
-                (Ok(()), plain),
-                "len={len}"
-            );
-
-            if len != 0 {
-                let mut forged = sealed;
-                forged[rng.next_u64() as usize % len] ^= 1;
-                assert_rejected(&key, &nonce, &aad, &forged, &tag);
-            }
-        }
-    }
-}
-
-#[test]
-fn every_short_length_matches_ring() {
-    use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce as RingNonce, UnboundKey};
-
-    // The first keystream blocks, the groups and the tails meet at different places for each
-    // length up to three groups of 512 bytes.
     let mut rng = crate::test_util::TestRng::new(0x6669_7273_7434_626c);
-    for len in 0..=1600 {
+    let borders = (2048..=8192)
+        .step_by(256)
+        .flat_map(|border| [border - 1, border, border + 1, border + 64, border + 65]);
+    for len in (0..=2200).chain(borders).chain([16384, 16385, 65553]) {
         let key: [u8; 32] = rng.bytes(32).try_into().unwrap();
         let nonce: [u8; 12] = rng.bytes(12).try_into().unwrap();
-        let aad = rng.bytes(len % 19);
-        let plain = rng.bytes(len);
+        let aad = rng.bytes(len % 41);
+        let plain = match len % 3 {
+            0 => std::vec![0xff; len],
+            _ => rng.bytes(len),
+        };
         let oracle = LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, &key).unwrap());
         let mut expected = plain.clone();
         let expected_tag = oracle
@@ -382,10 +343,55 @@ fn every_short_length_matches_ring() {
                 &mut expected,
             )
             .unwrap();
-        let (sealed, tag) = seal(&key, &nonce, &aad, &plain);
-        assert_eq!(sealed, expected, "len={len}");
-        assert_eq!(tag, expected_tag.as_ref(), "len={len}");
-        let opened = open(&key, &nonce, &aad, &sealed, &tag);
-        assert_eq!(opened, (Ok(()), plain), "len={len}");
+        let nonce = Nonce::new(nonce);
+        for kernel in Kernel::available() {
+            let mut data = plain.clone();
+            let tag = super::crypt(kernel, &key, &nonce, &aad, &mut data, None).unwrap();
+            assert_eq!(data, expected, "{kernel:?} len={len}");
+            assert_eq!(
+                tag.as_bytes(),
+                expected_tag.as_ref(),
+                "{kernel:?} len={len}"
+            );
+            super::crypt(kernel, &key, &nonce, &aad, &mut data, Some(&tag)).unwrap();
+            assert_eq!(data, plain, "{kernel:?} len={len}");
+        }
+    }
+}
+
+/// A changed bit in any block of the ciphertext, in the additional data or in the tag is refused
+/// by every kernel and leaves zeros.
+#[test]
+fn every_kernel_refuses_a_change_in_any_block() {
+    let mut rng = crate::test_util::TestRng::new(0x7461_6d70_6572_3634);
+    for len in [1, 64, 191, 256, 257, 320, 1000, 1024, 1350, 2112, 3001] {
+        let key: [u8; 32] = rng.bytes(32).try_into().unwrap();
+        let nonce = Nonce::new(rng.bytes(12).try_into().unwrap());
+        let mut aad = rng.bytes(23);
+        for kernel in Kernel::available() {
+            let mut sealed = rng.bytes(len);
+            let tag = super::crypt(kernel, &key, &nonce, &aad, &mut sealed, None).unwrap();
+            let refused = |aad: &[u8], mut data: Vec<u8>, tag: &Tag| {
+                let result = super::crypt(kernel, &key, &nonce, aad, &mut data, Some(tag));
+                assert_eq!(result.unwrap_err(), Error::AuthenticationFailed);
+                assert!(data.iter().all(|&byte| byte == 0), "{kernel:?} len={len}");
+            };
+            for block in 0..len.div_ceil(16) {
+                let mut forged = sealed.clone();
+                let at = (16 * block + rng.next_u64() as usize % 16).min(len - 1);
+                forged[at] ^= 1 << (rng.next_u64() % 8);
+                refused(&aad, forged, &tag);
+            }
+            for at in 0..aad.len() {
+                aad[at] ^= 0x80;
+                refused(&aad, sealed.clone(), &tag);
+                aad[at] ^= 0x80;
+            }
+            for bit in 0..128 {
+                let mut forged = *tag.as_bytes();
+                forged[bit / 8] ^= 1 << (bit % 8);
+                refused(&aad, sealed.clone(), &Tag::new(forged));
+            }
+        }
     }
 }

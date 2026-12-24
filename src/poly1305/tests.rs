@@ -458,3 +458,49 @@ fn wide_context_matches_reference_on_extreme_values() {
         }
     }
 }
+
+/// The state for the AEAD against the 5x26 reference: numbers and pairs, the largest clamped `r`
+/// and blocks that carry the most, and accumulators around the modulus `2^130 - 5`.
+#[test]
+fn aead_blocks_match_reference() {
+    let mut seed = 0x0a3a_d5ee_u64;
+    let mut keys = vec![[0xffu8; KEY_LEN], [0u8; KEY_LEN]];
+    for r in [1u8, 2, 4] {
+        for pad in [0u8, 0xff] {
+            // With such an `r` the accumulator is what the blocks make it.
+            let mut key = [pad; KEY_LEN];
+            key[..16].fill(0);
+            key[0] = r;
+            keys.push(key);
+        }
+    }
+    for _ in 0..8 {
+        let mut key = [0u8; KEY_LEN];
+        fill_pseudorandom(&mut seed, &mut key);
+        keys.push(key);
+    }
+    for key in keys {
+        for round in 0..200usize {
+            let mut message = vec![0u8; 16 * (round % 12) + round % 17];
+            fill_pseudorandom(&mut seed, &mut message);
+            for block in message.chunks_mut(16) {
+                // `2^128 - 8 + x` for a small `x`, all ones, all zeros, or random.
+                match next_pseudorandom(&mut seed) % 8 {
+                    0..3 => {
+                        block.fill(0xff);
+                        block[0] = 0xf8 | (next_pseudorandom(&mut seed) as u8 & 7);
+                    }
+                    3 => block.fill(0xff),
+                    4 => block.fill(0),
+                    _ => {}
+                }
+            }
+            let mut blocks = Blocks::new(&key);
+            blocks.absorb(&message);
+            // `absorb` pads with zeros to a whole block.
+            message.resize(message.len().next_multiple_of(16), 0);
+            let expected = super::portable::sign(&key, &message);
+            assert_eq!(blocks.finish(), expected, "{key:02x?} {message:02x?}");
+        }
+    }
+}

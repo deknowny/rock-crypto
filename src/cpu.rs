@@ -41,6 +41,36 @@ pub(crate) fn avx2() -> bool {
     }
 }
 
+/// AVX-512 F and VL, on top of [`avx2`].
+#[cfg(target_arch = "x86_64")]
+#[inline]
+pub(crate) fn avx512() -> bool {
+    #[cfg(feature = "std")]
+    {
+        avx2()
+            && std::arch::is_x86_feature_detected!("avx512f")
+            && std::arch::is_x86_feature_detected!("avx512vl")
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        crate::backend::has(crate::backend::AVX512 | crate::backend::AVX2)
+    }
+}
+
+/// SVE2. No [`crate::backend`] policy permits it, so without `std` this is false.
+#[cfg(target_arch = "aarch64")]
+#[inline]
+pub(crate) fn sve2() -> bool {
+    #[cfg(feature = "std")]
+    {
+        std::arch::is_aarch64_feature_detected!("sve2")
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        false
+    }
+}
+
 #[cfg(target_arch = "aarch64")]
 #[inline]
 pub(crate) fn aes() -> bool {

@@ -95,6 +95,29 @@ pub(super) fn sign(key: &[u8; 32], message: &[u8]) -> [u8; 16] {
     context.finish()
 }
 
+/// The interface of the AEAD, which absorbs whole blocks only.
+#[cfg(not(target_pointer_width = "64"))]
+pub(crate) struct Blocks(Context);
+
+#[cfg(not(target_pointer_width = "64"))]
+impl Blocks {
+    pub(crate) fn new(key: &[u8; 32]) -> Self {
+        Self(Context::new(key))
+    }
+
+    pub(crate) fn pair(&mut self, pair: &[u8; 32]) {
+        self.0.update(pair);
+    }
+
+    pub(crate) fn number(&mut self, block: u128) {
+        self.0.update(&block.to_le_bytes());
+    }
+
+    pub(crate) fn finish(self) -> [u8; 16] {
+        self.0.finish()
+    }
+}
+
 impl Context {
     /// Initializes backend state from a raw 32-byte key.
     ///

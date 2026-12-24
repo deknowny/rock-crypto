@@ -1,18 +1,13 @@
 //! Architecture-specific ChaCha20 backend boundary.
 
 #[macro_use]
-mod vertical;
+pub(super) mod vertical;
 
 #[cfg(target_arch = "aarch64")]
-pub(crate) mod aarch64;
+pub(super) mod aarch64;
 
 #[cfg(target_arch = "x86_64")]
-pub(crate) mod x86_64;
-
-#[cfg(all(target_arch = "aarch64", target_pointer_width = "64"))]
-pub(super) use aarch64::fused::xor_and_authenticate;
-#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-pub(super) use x86_64::wide::xor_and_authenticate;
+pub(super) mod x86_64;
 
 #[cfg(target_arch = "aarch64")]
 #[inline]

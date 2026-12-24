@@ -185,6 +185,14 @@ impl From<HeapKey<'_>> for chacha20::Key {
     }
 }
 
+/// The key of Poly1305, and the words that the AEAD makes of `r`.
+fn with_tag_words(key: &[u8]) -> Vec<u8> {
+    let r = u128::from_le_bytes(key[..16].try_into().unwrap());
+    let r = r & 0x0fff_fffc_0fff_fffc_0fff_fffc_0fff_ffff;
+    let high = (r >> 64) as u64;
+    [key, &r.to_le_bytes(), &(high + high / 4).to_le_bytes()].concat()
+}
+
 fn main() {
     // The search itself has to work.
     let probe = secret(32);
@@ -426,6 +434,54 @@ fn main() {
         check(
             &format!("chacha20poly1305 open {len}"),
             &secret(32),
+            |s, out| {
+                out.resize(LEN.load(Ordering::Relaxed), 7);
+                let key = chapoly::Key::copy_from_slice(s);
+                let key = key.as_ref().unwrap();
+                let nonce = chapoly::Nonce::new([1; 12]);
+                let tag = chapoly::Tag::new([0; 16]);
+                assert!(
+                    key.open_in_place_detached(nonce, b"aad", out, &tag)
+                        .is_err()
+                );
+                out.clear();
+            },
+        );
+    }
+
+    // The one-time key of the tag is block 0 of the keystream. The lengths reach every batch of
+    // blocks and every group of the kernels.
+    #[cfg(target_arch = "x86_64")]
+    println!(
+        "avx2 {}, avx512vl {}, vaes {}",
+        is_x86_feature_detected!("avx2"),
+        is_x86_feature_detected!("avx512vl"),
+        is_x86_feature_detected!("vaes"),
+    );
+    let key = secret(32);
+    let block = chacha20::keystream_block(HeapKey(&key), 0, [1; 12]);
+    let both = [&key[..], &with_tag_words(&block[..32])[..]].concat();
+    for len in [
+        0, 16, 64, 100, 192, 193, 256, 300, 448, 512, 960, 1000, 1024, 1350, 2049, 3001,
+    ] {
+        LEN.store(len, Ordering::Relaxed);
+        check_part(
+            &format!("chacha20poly1305 seal {len}, key of the tag"),
+            &key,
+            &both,
+            |s, out| {
+                out.resize(LEN.load(Ordering::Relaxed), 7);
+                let key = chapoly::Key::copy_from_slice(s);
+                let key = key.as_ref().unwrap();
+                let nonce = chapoly::Nonce::new([1; 12]);
+                black_box(key.seal_in_place_detached(nonce, b"aad", out).unwrap());
+                out.clear();
+            },
+        );
+        check_part(
+            &format!("chacha20poly1305 open {len}, key of the tag"),
+            &key,
+            &both,
             |s, out| {
                 out.resize(LEN.load(Ordering::Relaxed), 7);
                 let key = chapoly::Key::copy_from_slice(s);

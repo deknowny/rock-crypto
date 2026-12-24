@@ -1,5 +1,5 @@
-//! ChaCha20 with a register per state word: four blocks in NEON registers, alone or with one or
-//! two more in general registers, and eight blocks in two sets of NEON registers.
+//! ChaCha20 with a register per state word: four blocks in NEON registers, alone or with one more
+//! in general registers, and two blocks in general registers.
 
 use core::arch::aarch64::{
     uint32x4_t, vaddq_u32, vdupq_n_u32, veorq_u8, veorq_u32, vld1q_u8, vld1q_u32, vqtbl1q_u8,
@@ -176,15 +176,17 @@ mod w {
 /// Four blocks.
 pub(crate) mod four {
     use super::q::{add, load, rotl7, rotl8, rotl12, rotl16, splat, xor, xor_blocks as xor_group};
+    use crate::chacha20::asm::vertical::counters_from;
     use crate::chacha20::{KEY_LEN, NONCE_LEN};
-    use crate::poly1305::Mac;
+    use crate::poly1305::Blocks;
     use core::arch::aarch64::uint32x4_t as Word;
 
-    pub(crate) const LANES: usize = 4;
+    const LANES: usize = 4;
     pub(crate) const GROUP_LEN: usize = 64 * LANES;
 
     double_round!("neon");
-    kernels!("neon");
+    initial_state!("neon");
+    groups_with_tag!("neon");
 }
 
 /// Four quarter rounds side by side for [`xar`]. `XAR` (SVE2) XORs and rotates the 32-bit lanes to
@@ -208,16 +210,17 @@ macro_rules! quarters {
 /// the NEON registers. The vector length does not matter: what is above them is not used.
 pub(crate) mod xar {
     use super::q::{add, load, splat, xor_blocks as xor_group};
+    use crate::chacha20::asm::vertical::counters_from;
     use crate::chacha20::{KEY_LEN, NONCE_LEN};
-    use crate::poly1305::Mac;
+    use crate::poly1305::Blocks;
     use core::arch::aarch64::uint32x4_t as Word;
 
-    pub(crate) const LANES: usize = 4;
+    const LANES: usize = 4;
     pub(crate) const GROUP_LEN: usize = 64 * LANES;
 
     #[inline]
     #[target_feature(enable = "neon,sve2")]
-    fn double_round(x: &mut [Word; 16]) {
+    pub(super) fn double_round(x: &mut [Word; 16]) {
         // SAFETY: register-only instructions of the enabled features; all operands are declared.
         unsafe {
             core::arch::asm!(
@@ -232,7 +235,9 @@ pub(crate) mod xar {
         }
     }
 
-    kernels!("neon,sve2");
+    initial_state!("neon,sve2");
+    groups_with_tag!("neon,sve2");
+    groups!("neon,sve2");
 }
 
 /// Defines operations on a word made of several registers, a part after the other: `parts` lists
@@ -260,21 +265,20 @@ macro_rules! operation {
     ([$($part:tt $of:ident),*] splat) => {
         #[inline]
         #[target_feature(enable = "neon")]
-        fn splat(word: u32) -> Word {
+        pub(super) fn splat(word: u32) -> Word {
             ($($of::splat(word)),*)
         }
     };
 }
 
-/// Four blocks in NEON and one in general registers.
+/// Four blocks in NEON and one in general registers, for the blocks around the groups.
 pub(crate) mod five {
     use super::{q, w};
     use crate::chacha20::{KEY_LEN, NONCE_LEN};
-    use crate::poly1305::Mac;
     use core::arch::aarch64::uint32x4_t;
 
-    type Word = (uint32x4_t, u32);
-    pub(crate) const LANES: usize = 5;
+    pub(super) type Word = (uint32x4_t, u32);
+    pub(super) const LANES: usize = 5;
     pub(crate) const GROUP_LEN: usize = 64 * LANES;
 
     operations!([0 q, 1 w] unary rotl16 rotl12 rotl8 rotl7);
@@ -283,13 +287,13 @@ pub(crate) mod five {
 
     #[inline]
     #[target_feature(enable = "neon")]
-    fn load(words: &[u32; 5]) -> Word {
+    pub(super) fn load(words: &[u32; 5]) -> Word {
         (q::load(&[words[0], words[1], words[2], words[3]]), words[4])
     }
 
     #[inline]
     #[target_feature(enable = "neon")]
-    fn xor_group(group: &mut [u8; GROUP_LEN], x: &[Word; 16], initial: &[Word; 16]) {
+    pub(super) fn xor_group(group: &mut [u8; GROUP_LEN], x: &[Word; 16], initial: &[Word; 16]) {
         let (wide, narrow) = group.split_first_chunk_mut::<256>().expect("320 bytes");
         q::xor_blocks(wide, &x.map(|word| word.0), &initial.map(|word| word.0));
         let narrow = narrow.first_chunk_mut::<64>().expect("64 bytes");
@@ -297,96 +301,52 @@ pub(crate) mod five {
     }
 
     double_round!("neon");
-    kernels!("neon");
+    initial_state!("neon");
+    some_blocks!("neon");
 }
 
-/// Four blocks in NEON and two in general registers.
-pub(crate) mod six {
-    use super::{q, w};
+/// [`xar`] with one more block in general registers, for the blocks around the groups.
+pub(crate) mod xar_five {
+    use super::five::{GROUP_LEN, LANES, Word, load, splat, xor_group};
+    use super::w::{add, rotl7, rotl8, rotl12, rotl16, xor};
     use crate::chacha20::{KEY_LEN, NONCE_LEN};
-    use crate::poly1305::Mac;
-    use core::arch::aarch64::uint32x4_t;
-
-    type Word = (uint32x4_t, u32, u32);
-    pub(crate) const LANES: usize = 6;
-    pub(crate) const GROUP_LEN: usize = 64 * LANES;
-
-    operations!([0 q, 1 w, 2 w] unary rotl16 rotl12 rotl8 rotl7);
-    operations!([0 q, 1 w, 2 w] binary add xor);
-    operation!([0 q, 1 w, 2 w] splat);
 
     #[inline]
-    #[target_feature(enable = "neon")]
-    fn load(words: &[u32; 6]) -> Word {
-        (
-            q::load(&[words[0], words[1], words[2], words[3]]),
-            words[4],
-            words[5],
-        )
+    #[target_feature(enable = "neon,sve2")]
+    fn double_round(x: &mut [Word; 16]) {
+        let mut wide = x.map(|word| word.0);
+        super::xar::double_round(&mut wide);
+        let mut narrow = x.map(|word| word.1);
+        quarter_rounds!(
+            narrow,
+            [0, 4, 8, 12],
+            [1, 5, 9, 13],
+            [2, 6, 10, 14],
+            [3, 7, 11, 15]
+        );
+        quarter_rounds!(
+            narrow,
+            [0, 5, 10, 15],
+            [1, 6, 11, 12],
+            [2, 7, 8, 13],
+            [3, 4, 9, 14]
+        );
+        for ((word, wide), narrow) in x.iter_mut().zip(wide).zip(narrow) {
+            *word = (wide, narrow);
+        }
     }
 
-    #[inline]
-    #[target_feature(enable = "neon")]
-    fn xor_group(group: &mut [u8; GROUP_LEN], x: &[Word; 16], initial: &[Word; 16]) {
-        let (wide, narrow) = group.split_first_chunk_mut::<256>().expect("384 bytes");
-        q::xor_blocks(wide, &x.map(|word| word.0), &initial.map(|word| word.0));
-        let [first, second] = narrow.as_chunks_mut::<64>().0 else {
-            unreachable!("128 bytes")
-        };
-        w::xor_block(first, &x.map(|word| word.1), &initial.map(|word| word.1));
-        w::xor_block(second, &x.map(|word| word.2), &initial.map(|word| word.2));
-    }
-
-    double_round!("neon");
-    kernels!("neon");
-}
-
-/// Eight blocks in two sets of NEON registers.
-pub(crate) mod eight {
-    use super::q;
-    use crate::chacha20::{KEY_LEN, NONCE_LEN};
-    use crate::poly1305::Mac;
-    use core::arch::aarch64::uint32x4_t;
-
-    type Word = (uint32x4_t, uint32x4_t);
-    pub(crate) const LANES: usize = 8;
-    pub(crate) const GROUP_LEN: usize = 64 * LANES;
-
-    operations!([0 q, 1 q] unary rotl16 rotl12 rotl8 rotl7);
-    operations!([0 q, 1 q] binary add xor);
-    operation!([0 q, 1 q] splat);
-
-    #[inline]
-    #[target_feature(enable = "neon")]
-    fn load(words: &[u32; 8]) -> Word {
-        let [low, high] = words.as_chunks::<4>().0 else {
-            unreachable!("eight words")
-        };
-        (q::load(low), q::load(high))
-    }
-
-    #[inline]
-    #[target_feature(enable = "neon")]
-    fn xor_group(group: &mut [u8; GROUP_LEN], x: &[Word; 16], initial: &[Word; 16]) {
-        let [low, high] = group.as_chunks_mut::<256>().0 else {
-            unreachable!("512 bytes")
-        };
-        q::xor_blocks(low, &x.map(|word| word.0), &initial.map(|word| word.0));
-        q::xor_blocks(high, &x.map(|word| word.1), &initial.map(|word| word.1));
-    }
-
-    double_round!("neon");
-    kernels!("neon");
+    initial_state!("neon,sve2");
+    some_blocks!("neon,sve2");
 }
 
 /// Two blocks in general registers, for messages of one block.
 pub(crate) mod two {
     use super::w;
     use crate::chacha20::{KEY_LEN, NONCE_LEN};
-    use crate::poly1305::Mac;
 
     type Word = (u32, u32);
-    pub(crate) const LANES: usize = 2;
+    const LANES: usize = 2;
     pub(crate) const GROUP_LEN: usize = 64 * LANES;
 
     operations!([0 w, 1 w] unary rotl16 rotl12 rotl8 rotl7);
@@ -408,5 +368,6 @@ pub(crate) mod two {
     }
 
     double_round!("neon");
-    kernels!("neon");
+    initial_state!("neon");
+    some_blocks!("neon");
 }

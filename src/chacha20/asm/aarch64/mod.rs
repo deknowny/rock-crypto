@@ -6,8 +6,6 @@
 //! key zeroization; assembly receives only valid pointers to one output block,
 //! the 32-byte key, the public block counter, and the 12-byte nonce.
 
-#[cfg(target_pointer_width = "64")]
-pub(crate) mod fused;
 pub(crate) mod lanes;
 
 use core::arch::naked_asm;
@@ -31,9 +29,17 @@ pub(super) fn block(key: &[u8; KEY_LEN], counter: u32, nonce: &[u8; NONCE_LEN]) 
 pub(super) fn apply_keystream(
     key: &[u8; KEY_LEN],
     nonce: &[u8; NONCE_LEN],
-    counter: u32,
-    buffer: &mut [u8],
+    mut counter: u32,
+    mut buffer: &mut [u8],
 ) {
+    if buffer.len() >= lanes::xar::GROUP_LEN && crate::cpu::sve2() {
+        let (groups, rest) = buffer.as_chunks_mut::<{ lanes::xar::GROUP_LEN }>();
+        // SAFETY: SVE2 was checked above.
+        unsafe { lanes::xar::groups(key, nonce, counter, groups) };
+        counter = counter.wrapping_add((groups.as_flattened().len() / BLOCK_LEN) as u32);
+        buffer = rest;
+    }
+
     let full_blocks = buffer.len() / BLOCK_LEN;
     let mut groups8 = full_blocks / 8;
     let trailing_blocks = full_blocks % 8;
