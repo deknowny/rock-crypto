@@ -90,7 +90,13 @@ const WORK_STACK: usize = if AARCH64 { 1024 } else { 3072 };
 
 /// Payloads up to this length take the kernel for short messages on AArch64 and stay below the wide
 /// kernels on x86_64. They need less stack.
-const SHORT_MOST: usize = if AARCH64 { 127 } else { 255 };
+const fn short_most(open: bool) -> usize {
+    match (AARCH64, open) {
+        (true, true) => 256,
+        (true, false) => 127,
+        (false, _) => 255,
+    }
+}
 const SHORT_WORK_STACK: usize = if AARCH64 { 640 } else { 1536 };
 
 /// Stack of the code without the one-pass kernels.
@@ -148,7 +154,7 @@ fn seal(
     in_out: &mut [u8],
 ) -> Result<Tag, Error> {
     check_len(in_out)?;
-    if in_out.len() <= SHORT_MOST {
+    if in_out.len() <= short_most(false) {
         let _clear = zeroize::ClearStack::<SHORT_WORK_STACK>;
         return Ok(Tag(crypt::<false>(cipher, ghash, nonce, aad, in_out)));
     }
@@ -165,7 +171,7 @@ fn open(
     tag: &Tag,
 ) -> Result<(), Error> {
     check_len(in_out)?;
-    if in_out.len() <= SHORT_MOST {
+    if in_out.len() <= short_most(true) {
         let _clear = zeroize::ClearStack::<SHORT_WORK_STACK>;
         return open_checked(cipher, ghash, nonce, aad, in_out, tag);
     }

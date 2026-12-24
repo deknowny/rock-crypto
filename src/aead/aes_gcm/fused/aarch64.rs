@@ -29,7 +29,7 @@ pub(super) fn crypt<const OPEN: bool>(
 ) -> [u8; TAG_LEN] {
     // SAFETY: a GHASH `Key` exists only on a CPU with the `aes` feature.
     unsafe {
-        match (rounds, in_out.len() <= SHORT_MOST) {
+        match (rounds, in_out.len() <= short_most(OPEN)) {
             (10, true) => short::<10, OPEN>(round_keys, hash, nonce, aad, in_out),
             (10, false) => message::<10, OPEN>(round_keys, hash, nonce, aad, in_out),
             (_, true) => short::<14, OPEN>(round_keys, hash, nonce, aad, in_out),
@@ -38,10 +38,13 @@ pub(super) fn crypt<const OPEN: bool>(
     }
 }
 
-/// The longest message for [`short`]: less than a group of eight blocks.
-const SHORT_MOST: usize = LANES * 16 - 1;
+/// The longest message for [`short`]. Sealing interleaves from a group of eight blocks on. When
+/// opening the hash does not wait for the encryption, and interleaving pays off later.
+const fn short_most(open: bool) -> usize {
+    if open { 2 * LANES * 16 } else { LANES * 16 - 1 }
+}
 
-/// Messages of at most [`SHORT_MOST`] bytes, encrypted together with the mask of the tag. The frame
+/// Messages of at most [`short_most`] bytes, encrypted together with the mask of the tag. The frame
 /// is small, so the caller has less stack to clear, which for such a message costs as much as the
 /// encryption.
 #[inline(never)]
@@ -70,7 +73,20 @@ fn short<const R: usize, const OPEN: bool>(
         *lane = vreinterpretq_u8_u32(advance(first, 1 + step as u32));
     }
     encrypt_first::<R>(round_keys, &mut x, 1 + total);
-    let [mask, stream @ ..] = x;
+    let [mask, mut stream @ ..] = x;
+
+    let ahead = if OPEN && total > LANES { LANES } else { 0 };
+    let (start, blocks) = blocks.split_at_mut(ahead);
+    if ahead > 0 {
+        for (block, &stream) in start.iter_mut().zip(&stream) {
+            xor_into(block, stream);
+        }
+        for (step, lane) in stream.iter_mut().enumerate() {
+            let counter = advance(first, 2 + (LANES + step) as u32);
+            *lane = vrev32q_u8(vreinterpretq_u8_u32(counter));
+        }
+        encrypt::<R, LANES>(round_keys, &mut stream);
+    }
 
     for (block, &stream) in blocks.iter_mut().zip(&stream) {
         xor_into(block, stream);
