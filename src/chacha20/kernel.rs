@@ -69,6 +69,14 @@ impl Kernel {
     /// Every kernel that this CPU can run.
     #[cfg(test)]
     pub(crate) fn available() -> std::vec::Vec<Self> {
+        #[cfg_attr(
+            any(
+                not(feature = "asm"),
+                feature = "portable",
+                not(any(target_arch = "aarch64", target_arch = "x86_64"))
+            ),
+            allow(unused_mut)
+        )]
         let mut out = std::vec![Self::Portable];
         #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
         {

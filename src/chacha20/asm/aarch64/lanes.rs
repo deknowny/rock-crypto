@@ -143,11 +143,6 @@ mod w {
     }
 
     #[inline(always)]
-    pub(super) fn splat(word: u32) -> u32 {
-        word
-    }
-
-    #[inline(always)]
     pub(super) fn add(a: u32, b: u32) -> u32 {
         a.wrapping_add(b)
     }
@@ -240,104 +235,88 @@ pub(crate) mod xar {
     groups!("neon,sve2");
 }
 
-/// Defines operations on a word made of several registers, a part after the other: `parts` lists
-/// the fields and the modules for them.
-macro_rules! operations {
-    ($parts:tt unary $($name:ident)*) => { $(operation!($parts unary $name);)* };
-    ($parts:tt binary $($name:ident)*) => { $(operation!($parts binary $name);)* };
+/// Four blocks in NEON registers and one in general registers, for the blocks around the groups.
+/// The two states stay apart: as pairs in one array, some builds copied them through several
+/// kilobytes of stack.
+macro_rules! five_blocks {
+    ($features:tt, $four:ident) => {
+        /// XORs the keystream blocks with the given counters into `blocks`.
+        #[target_feature(enable = $features)]
+        pub(crate) fn some_blocks(
+            key: &[u8; KEY_LEN],
+            nonce: &[u8; NONCE_LEN],
+            counters: &[u32; 5],
+            blocks: &mut [u8; 320],
+        ) {
+            let [first, second, third, fourth, fifth] = *counters;
+            let wide_start = $four::initial_state(key, nonce, &[first, second, third, fourth]);
+            let narrow_start = portable::initial_state(key, fifth, nonce);
+            let mut wide = wide_start;
+            let mut narrow = narrow_start;
+            for _ in 0..10 {
+                $four::double_round(&mut wide);
+                quarter_rounds!(
+                    narrow,
+                    [0, 4, 8, 12],
+                    [1, 5, 9, 13],
+                    [2, 6, 10, 14],
+                    [3, 7, 11, 15]
+                );
+                quarter_rounds!(
+                    narrow,
+                    [0, 5, 10, 15],
+                    [1, 6, 11, 12],
+                    [2, 7, 8, 13],
+                    [3, 4, 9, 14]
+                );
+            }
+            let (four, last) = blocks.split_first_chunk_mut().expect("320 bytes");
+            q::xor_blocks(four, &wide, &wide_start);
+            w::xor_block(
+                last.first_chunk_mut().expect("64 bytes"),
+                &narrow,
+                &narrow_start,
+            );
+        }
+    };
 }
 
-macro_rules! operation {
-    ([$($part:tt $of:ident),*] unary $name:ident) => {
-        #[inline]
-        #[target_feature(enable = "neon")]
-        fn $name(a: Word) -> Word {
-            ($($of::$name(a.$part)),*)
-        }
-    };
-    ([$($part:tt $of:ident),*] binary $name:ident) => {
-        #[inline]
-        #[target_feature(enable = "neon")]
-        fn $name(a: Word, b: Word) -> Word {
-            ($($of::$name(a.$part, b.$part)),*)
-        }
-    };
-    ([$($part:tt $of:ident),*] splat) => {
-        #[inline]
-        #[target_feature(enable = "neon")]
-        pub(super) fn splat(word: u32) -> Word {
-            ($($of::splat(word)),*)
-        }
-    };
-}
-
-/// Four blocks in NEON and one in general registers, for the blocks around the groups.
+/// [`four`] and a block in general registers.
 pub(crate) mod five {
-    use super::{q, w};
-    use crate::chacha20::{KEY_LEN, NONCE_LEN};
-    use core::arch::aarch64::uint32x4_t;
+    use super::w::{add, rotl7, rotl8, rotl12, rotl16, xor};
+    use super::{four, q, w};
+    use crate::chacha20::{KEY_LEN, NONCE_LEN, portable};
 
-    pub(super) type Word = (uint32x4_t, u32);
-    pub(super) const LANES: usize = 5;
-    pub(crate) const GROUP_LEN: usize = 64 * LANES;
-
-    operations!([0 q, 1 w] unary rotl16 rotl12 rotl8 rotl7);
-    operations!([0 q, 1 w] binary add xor);
-    operation!([0 q, 1 w] splat);
-
-    #[inline]
-    #[target_feature(enable = "neon")]
-    pub(super) fn load(words: &[u32; 5]) -> Word {
-        (q::load(&[words[0], words[1], words[2], words[3]]), words[4])
-    }
-
-    #[inline]
-    #[target_feature(enable = "neon")]
-    pub(super) fn xor_group(group: &mut [u8; GROUP_LEN], x: &[Word; 16], initial: &[Word; 16]) {
-        let (wide, narrow) = group.split_first_chunk_mut::<256>().expect("320 bytes");
-        q::xor_blocks(wide, &x.map(|word| word.0), &initial.map(|word| word.0));
-        let narrow = narrow.first_chunk_mut::<64>().expect("64 bytes");
-        w::xor_block(narrow, &x.map(|word| word.1), &initial.map(|word| word.1));
-    }
-
-    double_round!("neon");
-    initial_state!("neon");
-    some_blocks!("neon");
+    five_blocks!("neon", four);
 }
 
-/// [`xar`] with one more block in general registers, for the blocks around the groups.
+/// [`xar`] and a block in general registers.
 pub(crate) mod xar_five {
-    use super::five::{GROUP_LEN, LANES, Word, load, splat, xor_group};
     use super::w::{add, rotl7, rotl8, rotl12, rotl16, xor};
-    use crate::chacha20::{KEY_LEN, NONCE_LEN};
+    use super::{q, w, xar};
+    use crate::chacha20::{KEY_LEN, NONCE_LEN, portable};
 
-    #[inline]
-    #[target_feature(enable = "neon,sve2")]
-    fn double_round(x: &mut [Word; 16]) {
-        let mut wide = x.map(|word| word.0);
-        super::xar::double_round(&mut wide);
-        let mut narrow = x.map(|word| word.1);
-        quarter_rounds!(
-            narrow,
-            [0, 4, 8, 12],
-            [1, 5, 9, 13],
-            [2, 6, 10, 14],
-            [3, 7, 11, 15]
-        );
-        quarter_rounds!(
-            narrow,
-            [0, 5, 10, 15],
-            [1, 6, 11, 12],
-            [2, 7, 8, 13],
-            [3, 4, 9, 14]
-        );
-        for ((word, wide), narrow) in x.iter_mut().zip(wide).zip(narrow) {
-            *word = (wide, narrow);
-        }
-    }
+    five_blocks!("neon,sve2", xar);
+}
 
-    initial_state!("neon,sve2");
-    some_blocks!("neon,sve2");
+/// Defines operations on both words of [`two`].
+macro_rules! operations {
+    (unary $($name:ident)*) => {
+        $(
+            #[inline(always)]
+            fn $name(a: Word) -> Word {
+                (w::$name(a.0), w::$name(a.1))
+            }
+        )*
+    };
+    (binary $($name:ident)*) => {
+        $(
+            #[inline(always)]
+            fn $name(a: Word, b: Word) -> Word {
+                (w::$name(a.0, b.0), w::$name(a.1, b.1))
+            }
+        )*
+    };
 }
 
 /// Two blocks in general registers, for messages of one block.
@@ -349,9 +328,13 @@ pub(crate) mod two {
     const LANES: usize = 2;
     pub(crate) const GROUP_LEN: usize = 64 * LANES;
 
-    operations!([0 w, 1 w] unary rotl16 rotl12 rotl8 rotl7);
-    operations!([0 w, 1 w] binary add xor);
-    operation!([0 w, 1 w] splat);
+    operations!(unary rotl16 rotl12 rotl8 rotl7);
+    operations!(binary add xor);
+
+    #[inline(always)]
+    fn splat(word: u32) -> Word {
+        (word, word)
+    }
 
     #[inline(always)]
     fn load(words: &[u32; 2]) -> Word {

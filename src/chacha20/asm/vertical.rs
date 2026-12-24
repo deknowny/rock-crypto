@@ -38,7 +38,7 @@ macro_rules! double_round {
     ($features:tt) => {
         #[inline]
         #[target_feature(enable = $features)]
-        fn double_round(x: &mut [Word; 16]) {
+        pub(super) fn double_round(x: &mut [Word; 16]) {
             quarter_rounds!(
                 x,
                 [0, 4, 8, 12],
@@ -62,7 +62,7 @@ macro_rules! initial_state {
     ($features:tt) => {
         #[inline]
         #[target_feature(enable = $features)]
-        fn initial_state(
+        pub(super) fn initial_state(
             key: &[u8; KEY_LEN],
             nonce: &[u8; NONCE_LEN],
             counters: &[u32; LANES],
