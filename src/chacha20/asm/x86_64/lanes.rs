@@ -1,5 +1,5 @@
 //! ChaCha20 with a register per state word: eight blocks in YMM registers with AVX2 or, with its
-//! rotation and 32 registers, AVX-512VL, and 16 blocks in ZMM registers. Four blocks in rows.
+//! rotation and 32 registers, AVX-512VL, and 16 blocks in ZMM registers. Four or six blocks in rows.
 
 use core::arch::x86_64::{
     __m128i, __m256i, __m512i, _mm_loadu_si128, _mm256_add_epi32, _mm256_broadcastsi128_si256,
@@ -104,85 +104,56 @@ mod y {
     }
 }
 
-/// Four blocks in about the time of a single one: each register holds a row of the state of two
-/// blocks, and the two pairs of blocks run side by side.
+/// A few blocks in about the time of a single one: each register holds a row of the state of two
+/// blocks, and the pairs of blocks run side by side. `[a, b, c, d]` are the indices of the rows of
+/// a pair.
 macro_rules! rows {
-    ($features:tt) => {
+    ($features:tt, $name:ident, $blocks:literal, $([$a:literal, $b:literal, $c:literal, $d:literal]),*) => {
         /// XORs the keystream blocks with the given counters into `blocks`.
         #[target_feature(enable = $features)]
-        pub(crate) fn four_blocks(
+        pub(crate) fn $name(
             key: &[u8; KEY_LEN],
             nonce: &[u8; NONCE_LEN],
-            counters: &[u32; 4],
-            blocks: &mut [u8; 256],
+            counters: &[u32; $blocks],
+            blocks: &mut [u8; 64 * $blocks],
         ) {
             let [key_low, key_high] = key.as_chunks::<16>().0 else {
                 unreachable!("the key has 32 bytes")
             };
-            let mut last = [0u8; 16];
-            last[4..].copy_from_slice(nonce);
-            let last = both_halves(&last);
-            let start = [
-                both_halves(b"expand 32-byte k"),
-                both_halves(key_low),
-                both_halves(key_high),
-            ];
-            let [first, second, third, fourth] = counters.map(|counter| counter as i32);
-            let counters = [
-                add(last, _mm256_setr_epi32(first, 0, 0, 0, second, 0, 0, 0)),
-                add(last, _mm256_setr_epi32(third, 0, 0, 0, fourth, 0, 0, 0)),
-            ];
-            // Each row in a variable of its own so that it stays in a register.
-            let (mut a, mut b, mut c, mut d) = (start[0], start[1], start[2], counters[0]);
-            let (mut e, mut f, mut g, mut h) = (start[0], start[1], start[2], counters[1]);
-            macro_rules! quarter_rounds {
-                () => {
-                    (a, e) = (add(a, b), add(e, f));
-                    (d, h) = (rotl16(xor(d, a)), rotl16(xor(h, e)));
-                    (c, g) = (add(c, d), add(g, h));
-                    (b, f) = (rotl12(xor(b, c)), rotl12(xor(f, g)));
-                    (a, e) = (add(a, b), add(e, f));
-                    (d, h) = (rotl8(xor(d, a)), rotl8(xor(h, e)));
-                    (c, g) = (add(c, d), add(g, h));
-                    (b, f) = (rotl7(xor(b, c)), rotl7(xor(f, g)));
-                };
+            let [n0, n1, n2] = nonce.as_chunks::<4>().0 else {
+                unreachable!("the nonce has 12 bytes")
+            };
+            let [n0, n1, n2] = [n0, n1, n2].map(|word| i32::from_le_bytes(*word));
+            let mut initial = [both_halves(b"expand 32-byte k"); 2 * $blocks];
+            for (rows, pair) in initial.as_chunks_mut::<4>().0.iter_mut().zip(counters.as_chunks::<2>().0) {
+                let [first, second] = pair.map(|counter| counter as i32);
+                rows[1] = both_halves(key_low);
+                rows[2] = both_halves(key_high);
+                rows[3] = _mm256_setr_epi32(first, n0, n1, n2, second, n0, n1, n2);
             }
+            let mut x = initial;
             for _ in 0..10 {
-                quarter_rounds!();
+                quarter_rounds!(x, $([$a, $b, $c, $d]),*);
                 // The diagonals become columns, and back.
-                (b, f) = (
-                    _mm256_shuffle_epi32::<0b00_11_10_01>(b),
-                    _mm256_shuffle_epi32::<0b00_11_10_01>(f),
-                );
-                (c, g) = (
-                    _mm256_shuffle_epi32::<0b01_00_11_10>(c),
-                    _mm256_shuffle_epi32::<0b01_00_11_10>(g),
-                );
-                (d, h) = (
-                    _mm256_shuffle_epi32::<0b10_01_00_11>(d),
-                    _mm256_shuffle_epi32::<0b10_01_00_11>(h),
-                );
-                quarter_rounds!();
-                (b, f) = (
-                    _mm256_shuffle_epi32::<0b10_01_00_11>(b),
-                    _mm256_shuffle_epi32::<0b10_01_00_11>(f),
-                );
-                (c, g) = (
-                    _mm256_shuffle_epi32::<0b01_00_11_10>(c),
-                    _mm256_shuffle_epi32::<0b01_00_11_10>(g),
-                );
-                (d, h) = (
-                    _mm256_shuffle_epi32::<0b00_11_10_01>(d),
-                    _mm256_shuffle_epi32::<0b00_11_10_01>(h),
-                );
+                $(
+                    x[$b] = _mm256_shuffle_epi32::<0b00_11_10_01>(x[$b]);
+                    x[$c] = _mm256_shuffle_epi32::<0b01_00_11_10>(x[$c]);
+                    x[$d] = _mm256_shuffle_epi32::<0b10_01_00_11>(x[$d]);
+                )*
+                quarter_rounds!(x, $([$a, $b, $c, $d]),*);
+                $(
+                    x[$b] = _mm256_shuffle_epi32::<0b10_01_00_11>(x[$b]);
+                    x[$c] = _mm256_shuffle_epi32::<0b01_00_11_10>(x[$c]);
+                    x[$d] = _mm256_shuffle_epi32::<0b00_11_10_01>(x[$d]);
+                )*
             }
-            let rows = [[a, b, c, d], [e, f, g, h]];
             let pairs = blocks.as_chunks_mut::<128>().0;
-            for ((pair, [a, b, c, d]), counters) in pairs.iter_mut().zip(rows).zip(counters) {
-                let a = add(a, start[0]);
-                let b = add(b, start[1]);
-                let c = add(c, start[2]);
-                let d = add(d, counters);
+            let rows = x.as_chunks::<4>().0.iter().zip(initial.as_chunks::<4>().0);
+            for (pair, (rows, start)) in pairs.iter_mut().zip(rows) {
+                let a = add(rows[0], start[0]);
+                let b = add(rows[1], start[1]);
+                let c = add(rows[2], start[2]);
+                let d = add(rows[3], start[3]);
                 let halves = pair.as_chunks_mut::<32>().0;
                 xor_into(&mut halves[0], _mm256_permute2x128_si256::<0x20>(a, b));
                 xor_into(&mut halves[1], _mm256_permute2x128_si256::<0x20>(c, d));
@@ -325,7 +296,15 @@ pub(crate) mod avx2 {
     some_blocks!("avx2");
     groups!("avx2");
     groups_with_tag!("avx2");
-    rows!("avx2");
+    rows!("avx2", four_blocks, 4, [0, 1, 2, 3], [4, 5, 6, 7]);
+    rows!(
+        "avx2",
+        six_blocks,
+        6,
+        [0, 1, 2, 3],
+        [4, 5, 6, 7],
+        [8, 9, 10, 11]
+    );
 }
 
 macro_rules! rotations {
@@ -358,7 +337,21 @@ pub(crate) mod avx512vl {
     some_blocks!("avx2,avx512f,avx512vl");
     groups!("avx2,avx512f,avx512vl");
     groups_with_tag!("avx2,avx512f,avx512vl");
-    rows!("avx2,avx512f,avx512vl");
+    rows!(
+        "avx2,avx512f,avx512vl",
+        four_blocks,
+        4,
+        [0, 1, 2, 3],
+        [4, 5, 6, 7]
+    );
+    rows!(
+        "avx2,avx512f,avx512vl",
+        six_blocks,
+        6,
+        [0, 1, 2, 3],
+        [4, 5, 6, 7],
+        [8, 9, 10, 11]
+    );
 }
 
 /// Sixteen blocks in ZMM registers.

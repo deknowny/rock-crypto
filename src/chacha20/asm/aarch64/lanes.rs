@@ -258,7 +258,7 @@ macro_rules! operation {
     ([$($part:tt $of:ident),*] binary $name:ident) => {
         #[inline]
         #[target_feature(enable = "neon")]
-        pub(super) fn $name(a: Word, b: Word) -> Word {
+        fn $name(a: Word, b: Word) -> Word {
             ($($of::$name(a.$part, b.$part)),*)
         }
     };
@@ -305,18 +305,15 @@ pub(crate) mod five {
     some_blocks!("neon");
 }
 
-/// Five blocks: the double round of [`xar`] and one more block in general registers.
+/// [`xar`] with one more block in general registers, for the blocks around the groups.
 pub(crate) mod xar_five {
-    pub(crate) use super::five::GROUP_LEN;
-    use super::five::{LANES, Word, add, load, splat, xor_group};
-    use crate::chacha20::asm::vertical::counters_from;
+    use super::five::{GROUP_LEN, LANES, Word, load, splat, xor_group};
+    use super::w::{add, rotl7, rotl8, rotl12, rotl16, xor};
     use crate::chacha20::{KEY_LEN, NONCE_LEN};
-    use crate::poly1305::Blocks;
 
     #[inline]
     #[target_feature(enable = "neon,sve2")]
     fn double_round(x: &mut [Word; 16]) {
-        use super::w::{add, rotl7, rotl8, rotl12, rotl16, xor};
         let mut wide = x.map(|word| word.0);
         super::xar::double_round(&mut wide);
         let mut narrow = x.map(|word| word.1);
@@ -341,8 +338,6 @@ pub(crate) mod xar_five {
 
     initial_state!("neon,sve2");
     some_blocks!("neon,sve2");
-    groups!("neon,sve2");
-    groups_with_tag!("neon,sve2");
 }
 
 /// Two blocks in general registers, for messages of one block.
