@@ -574,7 +574,9 @@ fn pke_decrypt(dk_pke: &[u8], ciphertext: &[u8; CIPHERTEXT_LEN], m: &mut [u8; 32
     u.wipe();
 }
 
-/// Stack that the operations with secrets use, overwritten afterwards.
+/// Stack that the operations with secrets use, overwritten afterwards. Key generation uses the most, up
+/// to 11.4 KiB in the builds that `scripts/residue.py` makes, of which 7 to 8 are the keys on their way
+/// to the caller; the rest is a margin.
 const WORK_STACK: usize = 16 * 1024;
 
 /// An ML-KEM-768 encapsulation key that passed the modulus check.

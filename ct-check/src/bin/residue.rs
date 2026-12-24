@@ -371,7 +371,9 @@ fn main() {
             let load: fn(&[u8], &mut Vec<u8>) = |s, _| {
                 black_box(&ecdh::$curve::PrivateKey::from_slice(s));
             };
-            check(concat!(stringify!($curve), " load"), &secret($len), load);
+            let name = concat!(stringify!($curve), " load");
+            check(name, &secret($len), load);
+            check_depth(name, &secret($len), 512, load);
             let operations: [(&str, fn(&[u8], &mut Vec<u8>)); 3] = [
                 (concat!(stringify!($curve), " public key"), |s, _| {
                     let key = ecdh::$curve::PrivateKey::from_slice(s);
