@@ -12,10 +12,10 @@
 //! addresses. See `audit/aead.md`.
 
 use core::arch::aarch64::{
-    uint64x2_t, vdupq_n_u64, veorq_u64, vextq_u64, vgetq_lane_u64, vld1q_u8, vmull_high_p64,
-    vmull_p64, vreinterpretq_p64_u64, vreinterpretq_u8_u64, vreinterpretq_u64_p128,
+    uint64x2_t, vdupq_n_u64, veorq_u64, vextq_u64, vld1q_u8, vreinterpretq_u8_u64,
     vreinterpretq_u64_u8, vrev64q_u8, vst1q_u8,
 };
+use core::arch::asm;
 
 use crate::zeroize;
 
@@ -111,20 +111,42 @@ pub(crate) fn swap(value: uint64x2_t) -> uint64x2_t {
 }
 
 /// `a.lo * b.lo`, carry-less, 128-bit result.
+///
+/// Not the intrinsic: with that LLVM takes the operands apart into halves and moves key powers
+/// through general registers.
 #[inline]
 #[target_feature(enable = "aes")]
 fn mul_lo(a: uint64x2_t, b: uint64x2_t) -> uint64x2_t {
-    vreinterpretq_u64_p128(vmull_p64(vgetq_lane_u64::<0>(a), vgetq_lane_u64::<0>(b)))
+    let out: uint64x2_t;
+    // SAFETY: a register-only instruction of the `aes` feature; the output is declared.
+    unsafe {
+        asm!(
+            "pmull {out:v}.1q, {a:v}.1d, {b:v}.1d",
+            out = lateout(vreg) out,
+            a = in(vreg) a,
+            b = in(vreg) b,
+            options(pure, nomem, nostack, preserves_flags),
+        );
+    }
+    out
 }
 
-/// `a.hi * b.hi`, carry-less, 128-bit result.
+/// `a.hi * b.hi`, carry-less, 128-bit result; see [`mul_lo`].
 #[inline]
 #[target_feature(enable = "aes")]
 fn mul_hi(a: uint64x2_t, b: uint64x2_t) -> uint64x2_t {
-    vreinterpretq_u64_p128(vmull_high_p64(
-        vreinterpretq_p64_u64(a),
-        vreinterpretq_p64_u64(b),
-    ))
+    let out: uint64x2_t;
+    // SAFETY: a register-only instruction of the `aes` feature; the output is declared.
+    unsafe {
+        asm!(
+            "pmull2 {out:v}.1q, {a:v}.2d, {b:v}.2d",
+            out = lateout(vreg) out,
+            a = in(vreg) a,
+            b = in(vreg) b,
+            options(pure, nomem, nostack, preserves_flags),
+        );
+    }
+    out
 }
 
 /// Unreduced 256-bit sum of Karatsuba products: `lo`, `mid`, `hi` partials.

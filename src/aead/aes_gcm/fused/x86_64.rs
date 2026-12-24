@@ -443,6 +443,8 @@ fn xor_halves(value: __m256i) -> __m128i {
 
 /// Encrypts or decrypts groups of 32 blocks in eight ZMM registers and absorbs their
 /// ciphertext, 16 blocks per reduction: rounds 1 to 4 and 6 to 9 take four blocks each.
+// The compiler looks at `y` in every copy of the round, also where the constant excludes it.
+#[allow(unused_assignments)]
 #[target_feature(enable = "aes,pclmulqdq,ssse3,avx2,avx512f,avx512bw,vaes,vpclmulqdq")]
 fn groups512<const R: usize, const OPEN: bool>(
     round_keys: &RoundKeys,
