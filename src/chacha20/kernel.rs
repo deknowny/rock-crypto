@@ -9,16 +9,10 @@ use super::asm::aarch64::lanes;
 #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
 use super::asm::x86_64::{lanes, xor_blocks_sse2};
 
-/// The most blocks that [`Kernel::blocks`] takes.
-pub(crate) const MOST_BLOCKS: usize = if cfg!(all(
-    feature = "asm",
-    not(feature = "portable"),
-    target_arch = "x86_64"
-)) {
-    17
-} else {
-    5
-};
+/// The most blocks that [`Kernel::blocks`] is asked for, unless [`Kernel::is_wide`].
+pub(crate) const MOST_BLOCKS: usize = if cfg!(target_arch = "x86_64") { 9 } else { 5 };
+/// The same for any kernel and length.
+pub(crate) const MOST_BLOCKS_WIDE: usize = if cfg!(target_arch = "x86_64") { 17 } else { 5 };
 
 /// The kernels for one CPU. The variants for vector instructions exist only if the CPU has them:
 /// [`Kernel::best`] and [`Kernel::available`] check that.
@@ -126,6 +120,19 @@ impl Kernel {
         }
     }
 
+    /// Whether a message of `len` bytes needs the 16-block kernels, which need more room for
+    /// keystream and more stack than the others.
+    #[inline]
+    pub(crate) fn is_wide(self, len: usize) -> bool {
+        #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+        if matches!(self, Self::Avx512) {
+            // Up to here, block 0 and the message are eight blocks.
+            return len > 7 * BLOCK_LEN;
+        }
+        let _ = len;
+        false
+    }
+
     /// The keystream blocks with the first `used` of the counters. `out` is zero before; after it
     /// other blocks than these may hold keystream as well, which nobody may use.
     #[inline]
@@ -166,11 +173,15 @@ impl Kernel {
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
             Self::Sse2 => run!(xor_blocks_sse2),
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+            Self::Avx2 if used <= 2 => run!(lanes::avx2::two_blocks),
+            #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
             Self::Avx2 if used <= 4 => run!(lanes::avx2::four_blocks),
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
             Self::Avx2 if used <= 6 => run!(lanes::avx2::six_blocks),
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
             Self::Avx2 => run!(lanes::avx2::some_blocks),
+            #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+            Self::Avx512Vl | Self::Avx512 if used <= 2 => run!(lanes::avx512vl::two_blocks),
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
             Self::Avx512Vl | Self::Avx512 if used <= 4 => run!(lanes::avx512vl::four_blocks),
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
@@ -198,6 +209,11 @@ impl Kernel {
         groups: &mut [u8],
         tag: &mut Blocks,
     ) {
+        if groups.is_empty() {
+            // The kernels would prepare their state all the same, in time and stack that a short
+            // message does not have.
+            return tag.absorb(before);
+        }
         // Runs a kernel. When sealing it leaves the last group, or `before` if there are no
         // groups, to be absorbed.
         #[cfg(all(

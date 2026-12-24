@@ -195,8 +195,10 @@ fn check_depth(name: &str, input: &[u8], operation: fn(&[u8], &mut Vec<u8>)) {
     paint();
     operation(input, &mut result);
     copy_stack(&mut stack);
-    // The deepest byte comes first.
-    let used = stack.iter().position(|&byte| byte != 0xa5).unwrap_or(DEPTH);
+    // The deepest byte comes first. On x86_64 functions with large frames, as here for the copy, write
+    // eight zeros to every page, which do not count.
+    let used = stack.windows(16).position(|bytes| !bytes.contains(&0xa5));
+    let used = used.unwrap_or(DEPTH);
     let mut at = used;
     let mut zeros = 0;
     for (index, &byte) in stack.iter().enumerate().skip(used) {

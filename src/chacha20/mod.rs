@@ -13,7 +13,7 @@ use crate::zeroize;
 
 mod kernel;
 mod portable;
-pub(crate) use kernel::{Kernel, MOST_BLOCKS};
+pub(crate) use kernel::{Kernel, MOST_BLOCKS, MOST_BLOCKS_WIDE};
 
 #[cfg(all(
     feature = "asm",
@@ -239,98 +239,4 @@ fn block(key: &[u8; KEY_LEN], counter: u32, nonce: &[u8; NONCE_LEN]) -> [u8; BLO
         return first;
     }
     portable::block(key, counter, nonce)
-}
-
-/// Temporary.
-#[doc(hidden)]
-#[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
-pub mod lab {
-    use super::asm::x86_64::lanes::avx2;
-    use crate::poly1305::Blocks;
-    use core::hint::black_box;
-    use std::{println, time::Instant};
-
-    fn time(name: &str, mut operation: impl FnMut()) {
-        let mut best = f64::MAX;
-        for _ in 0..15 {
-            let start = Instant::now();
-            for _ in 0..20000 {
-                operation();
-            }
-            best = best.min(start.elapsed().as_secs_f64() / 20000.0 * 1e9);
-        }
-        println!("lab {name:<28} {best:7.1}");
-    }
-
-    #[inline(never)]
-    fn sse_clear<const N: usize>() {
-        let mut area = [const { core::mem::MaybeUninit::<u8>::uninit() }; N];
-        // SAFETY: writes the array.
-        unsafe {
-            core::arch::asm!(
-                "xorps {z}, {z}",
-                "2:",
-                "movups [{at}], {z}", "movups [{at} + 16], {z}",
-                "movups [{at} + 32], {z}", "movups [{at} + 48], {z}",
-                "add {at}, 64", "sub {left}, 64", "jne 2b",
-                at = inout(reg) area.as_mut_ptr() => _,
-                left = inout(reg) N => _,
-                z = out(xmm_reg) _,
-                options(nostack),
-            );
-        }
-    }
-
-    pub fn run() {
-        let (key, nonce) = ([7u8; 32], [9u8; 12]);
-        let mut big = std::vec![1u8; 4096];
-        // SAFETY: the lab runs on CPUs with AVX2.
-        unsafe {
-            let out = big.first_chunk_mut().unwrap();
-            time("rows two", || {
-                avx2::two_blocks(&key, &nonce, &[1, 2], black_box(out))
-            });
-            let out = big.first_chunk_mut().unwrap();
-            time("rows four", || {
-                avx2::four_blocks(&key, &nonce, &[1, 2, 3, 4], black_box(out))
-            });
-            let out = big.first_chunk_mut().unwrap();
-            time("rows six", || {
-                avx2::six_blocks(&key, &nonce, &[1, 2, 3, 4, 5, 6], black_box(out))
-            });
-            let out = big.first_chunk_mut().unwrap();
-            time("eight", || {
-                avx2::some_blocks(&key, &nonce, &[1; 8], black_box(out))
-            });
-            let out = big.as_chunks_mut().0;
-            time("8 groups", || {
-                avx2::groups(&key, &nonce, 1, black_box(&mut out[..8]))
-            });
-            let mut tag = Blocks::new(&key);
-            time("8 groups with tag, open", || {
-                avx2::groups_with_tag::<true>(
-                    &key,
-                    &nonce,
-                    1,
-                    &[],
-                    black_box(&mut out[..8]),
-                    &mut tag,
-                )
-            });
-        }
-        time("portable block", || {
-            black_box(super::portable::block(&key, 1, &nonce));
-        });
-        for len in [16, 256, 512, 4096] {
-            time(&std::format!("tag {len}"), || {
-                let mut tag = Blocks::new(black_box(&key));
-                tag.absorb(black_box(&big[..len]));
-                black_box(tag.finish());
-            });
-        }
-        time("clear 2048", || drop(crate::zeroize::ClearStack::<2048>));
-        time("clear 6144", || drop(crate::zeroize::ClearStack::<6144>));
-        time("sse clear 2048", sse_clear::<2048>);
-        time("sse clear 6144", sse_clear::<6144>);
-    }
 }

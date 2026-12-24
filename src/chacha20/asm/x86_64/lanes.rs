@@ -1,5 +1,5 @@
 //! ChaCha20 with a register per state word: eight blocks in YMM registers with AVX2 or, with its
-//! rotation and 32 registers, AVX-512VL, and 16 blocks in ZMM registers. Four or six blocks in rows.
+//! rotation and 32 registers, AVX-512VL, and 16 blocks in ZMM registers. Two, four or six blocks in rows.
 
 use core::arch::x86_64::{
     __m128i, __m256i, __m512i, _mm_loadu_si128, _mm256_add_epi32, _mm256_broadcastsi128_si256,
@@ -338,6 +338,7 @@ pub(crate) mod avx512vl {
     some_blocks!("avx2,avx512f,avx512vl");
     groups!("avx2,avx512f,avx512vl");
     groups_with_tag!("avx2,avx512f,avx512vl");
+    rows!("avx2,avx512f,avx512vl", two_blocks, 2, [0, 1, 2, 3]);
     rows!(
         "avx2,avx512f,avx512vl",
         four_blocks,

@@ -278,12 +278,13 @@ fn aead_kernels_match_single_blocks() {
     for kernel in super::Kernel::available() {
         let key: [u8; KEY_LEN] = rng.bytes(KEY_LEN).try_into().unwrap();
         let nonce: [u8; NONCE_LEN] = rng.bytes(NONCE_LEN).try_into().unwrap();
-        let counters: [u32; super::MOST_BLOCKS] = core::array::from_fn(|index| match index % 4 {
-            0 => u32::MAX - index as u32,
-            _ => rng.next_u64() as u32,
-        });
+        let counters: [u32; super::MOST_BLOCKS_WIDE] =
+            core::array::from_fn(|index| match index % 4 {
+                0 => u32::MAX - index as u32,
+                _ => rng.next_u64() as u32,
+            });
         for used in 1..=counters.len() {
-            let mut out = [[0u8; 64]; super::MOST_BLOCKS];
+            let mut out = [[0u8; 64]; super::MOST_BLOCKS_WIDE];
             kernel.blocks(&key, &nonce, &counters, used, &mut out);
             for (block, &counter) in out.iter().zip(&counters).take(used) {
                 let expected = super::portable::block(&key, counter, &nonce);

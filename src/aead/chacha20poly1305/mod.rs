@@ -113,6 +113,12 @@ fn crypt(
         let _clear = zeroize::ClearStack::<SHORT_WORK_STACK>;
         return crypt_core::<SHORT_BLOCKS>(kernel, key, nonce, aad, in_out, received);
     }
+    if kernel.is_wide(in_out.len()) {
+        let _clear = zeroize::ClearStack::<WIDE_WORK_STACK>;
+        return crypt_core::<{ chacha20::MOST_BLOCKS_WIDE }>(
+            kernel, key, nonce, aad, in_out, received,
+        );
+    }
     let _clear = zeroize::ClearStack::<WORK_STACK>;
     crypt_core::<{ chacha20::MOST_BLOCKS }>(kernel, key, nonce, aad, in_out, received)
 }
@@ -276,16 +282,14 @@ fn check_len_value(len: usize) -> Result<(), Error> {
     }
 }
 
-/// Payloads up to this length need no groups and less stack.
+/// Payloads up to this length are done with one batch of blocks by most kernels.
 const SHORT: usize = (SHORT_BLOCKS - 1) * BLOCK_LEN;
-/// Block 0 and the payload, as many as the vector kernels make at the cost of one or two.
-const SHORT_BLOCKS: usize = if cfg!(target_arch = "x86_64") { 4 } else { 5 };
+/// Block 0 and the payload, as many as the kernels make at the cost of a few.
+const SHORT_BLOCKS: usize = if cfg!(target_arch = "x86_64") { 6 } else { 5 };
 
 /// Stack that sealing and opening use, overwritten afterwards: the kernels keep the key and the
-/// keystream there.
+/// keystream there. `ct-check` (`residue`) measures it. Clearing takes a good part of the time of a
+/// short message, so there is a size for each group of lengths.
 const SHORT_WORK_STACK: usize = 2048;
-const WORK_STACK: usize = if cfg!(target_arch = "x86_64") {
-    6144
-} else {
-    3072
-};
+const WORK_STACK: usize = 3072;
+const WIDE_WORK_STACK: usize = 6144;

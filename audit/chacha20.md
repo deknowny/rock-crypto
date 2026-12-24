@@ -355,6 +355,9 @@ whole; blocks past those used are never read.
 - Every message block has the counter of its position plus one, in the batch or
   in a group. `check_len` keeps that below 2^32; counters of unused blocks may
   wrap.
+- On x86_64 a batch of up to six blocks has a row of two blocks in a register
+  instead: two, four and six blocks take 100, 128 and 143 ns on an EPYC 7763, eight
+  with a word in a register 161 ns.
 - State indices are constants. With indices taken from arrays LLVM kept the
   state in memory, and the kernel was slower than two passes.
 - On AArch64 the shift and insert is written with `asm!`, because LLVM turns
