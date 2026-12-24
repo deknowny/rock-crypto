@@ -294,6 +294,8 @@ mod arch {
     kernel!(Six, six, lanes::four::some_blocks, 1);
     kernel!(Eight, eight, lanes::four::some_blocks, 1);
 
+    kernel!(Xar, xar, lanes::xar::some_blocks, 1);
+
     /// Five, with two blocks in general registers for one block of message.
     struct Scalar;
     impl Kernel for Scalar {
@@ -330,6 +332,9 @@ mod arch {
     pub static VARIANTS: &[Variant] = &[
         variant!("only limbs", Silent, Limbs),
         variant!("only words", Silent, Words),
+        variant!("only sve2", Xar, Nothing),
+        variant!("sve2 limbs", Xar, Limbs),
+        variant!("sve2 words", Xar, Words),
         variant!("only four", Four, Nothing),
         variant!("only five", Five, Nothing),
         variant!("only eight", Eight, Nothing),
@@ -351,6 +356,7 @@ mod arch {
     use crate::chacha20::asm::x86_64::lanes;
 
     kernel!(Avx2, avx2, lanes::avx2::four_blocks, 1);
+    kernel!(Avx2Asm, avx2_asm, lanes::avx2::four_blocks, 1);
     kernel!(Avx2Late, avx2, lanes::avx2::four_blocks, 2);
     kernel!(Vl, avx512vl, lanes::avx512vl::four_blocks, 1);
 
@@ -394,6 +400,9 @@ mod arch {
         variant!("only limbs", Silent, Limbs),
         variant!("only words", Silent, Words),
         variant!("only avx2", Avx2, Nothing),
+        variant!("only avx2 asm", Avx2Asm, Nothing),
+        variant!("avx2 asm limbs", Avx2Asm, Limbs),
+        variant!("avx2 asm words", Avx2Asm, Words),
         variant!("only avx512vl", Vl, Nothing),
         variant!("only avx512", Zmm, Nothing),
         variant!("avx2 limbs", Avx2, Limbs),

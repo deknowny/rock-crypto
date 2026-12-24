@@ -158,6 +158,10 @@ fn runs(name: &str) -> bool {
     if name.contains("512") {
         return is_x86_feature_detected!("avx512f") && is_x86_feature_detected!("avx512vl");
     }
+    #[cfg(target_arch = "aarch64")]
+    if name.contains("sve2") {
+        return std::arch::is_aarch64_feature_detected!("sve2");
+    }
     let _ = name;
     true
 }

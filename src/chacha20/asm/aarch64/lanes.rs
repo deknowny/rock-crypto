@@ -187,6 +187,54 @@ pub(crate) mod four {
     kernels!("neon");
 }
 
+/// Four quarter rounds side by side for [`xar`]. `XAR` (SVE2) XORs and rotates the 32-bit lanes to
+/// the right in one instruction.
+macro_rules! quarters {
+    ($([$a:literal, $b:literal, $c:literal, $d:literal]),*) => {
+        concat!(
+            $("add v", $a, ".4s, v", $a, ".4s, v", $b, ".4s\n",)*
+            $("xar z", $d, ".s, z", $d, ".s, z", $a, ".s, #16\n",)*
+            $("add v", $c, ".4s, v", $c, ".4s, v", $d, ".4s\n",)*
+            $("xar z", $b, ".s, z", $b, ".s, z", $c, ".s, #20\n",)*
+            $("add v", $a, ".4s, v", $a, ".4s, v", $b, ".4s\n",)*
+            $("xar z", $d, ".s, z", $d, ".s, z", $a, ".s, #24\n",)*
+            $("add v", $c, ".4s, v", $c, ".4s, v", $d, ".4s\n",)*
+            $("xar z", $b, ".s, z", $b, ".s, z", $c, ".s, #25\n",)*
+        )
+    };
+}
+
+/// Four blocks with the `XAR` instruction of SVE2 on the low 128 bits of its registers, which are
+/// the NEON registers. The vector length does not matter: what is above them is not used.
+pub(crate) mod xar {
+    use super::q::{add, load, splat, xor_blocks as xor_group};
+    use crate::chacha20::{KEY_LEN, NONCE_LEN};
+    use crate::poly1305::Mac;
+    use core::arch::aarch64::uint32x4_t as Word;
+
+    pub(crate) const LANES: usize = 4;
+    pub(crate) const GROUP_LEN: usize = 64 * LANES;
+
+    #[inline]
+    #[target_feature(enable = "neon,sve2")]
+    fn double_round(x: &mut [Word; 16]) {
+        // SAFETY: register-only instructions of the enabled features; all operands are declared.
+        unsafe {
+            core::arch::asm!(
+                quarters!([0, 4, 8, 12], [1, 5, 9, 13], [2, 6, 10, 14], [3, 7, 11, 15]),
+                quarters!([0, 5, 10, 15], [1, 6, 11, 12], [2, 7, 8, 13], [3, 4, 9, 14]),
+                inout("v0") x[0], inout("v1") x[1], inout("v2") x[2], inout("v3") x[3],
+                inout("v4") x[4], inout("v5") x[5], inout("v6") x[6], inout("v7") x[7],
+                inout("v8") x[8], inout("v9") x[9], inout("v10") x[10], inout("v11") x[11],
+                inout("v12") x[12], inout("v13") x[13], inout("v14") x[14], inout("v15") x[15],
+                options(pure, nomem, nostack, preserves_flags),
+            );
+        }
+    }
+
+    kernels!("neon,sve2");
+}
+
 /// Defines operations on a word made of several registers, a part after the other: `parts` lists
 /// the fields and the modules for them.
 macro_rules! operations {

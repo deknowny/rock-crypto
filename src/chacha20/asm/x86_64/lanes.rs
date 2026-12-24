@@ -242,6 +242,89 @@ pub(crate) mod avx2 {
     rows!("avx2");
 }
 
+/// Two quarter rounds side by side: the registers `a b c d` of each, and one for shifts.
+macro_rules! quarters {
+    ($([$a:literal, $b:literal, $c:literal, $d:literal, $t:literal]),*) => {
+        concat!(
+            $("vpaddd ymm", $a, ", ymm", $a, ", ymm", $b, "\n",)*
+            $("vpxor ymm", $d, ", ymm", $d, ", ymm", $a, "\n",)*
+            $("vpshufb ymm", $d, ", ymm", $d, ", ymmword ptr [{turns}]\n",)*
+            $("vpaddd ymm", $c, ", ymm", $c, ", ymm", $d, "\n",)*
+            $("vpxor ymm", $b, ", ymm", $b, ", ymm", $c, "\n",)*
+            $("vpslld ymm", $t, ", ymm", $b, ", 12\n",)*
+            $("vpsrld ymm", $b, ", ymm", $b, ", 20\n",)*
+            $("vpor ymm", $b, ", ymm", $b, ", ymm", $t, "\n",)*
+            $("vpaddd ymm", $a, ", ymm", $a, ", ymm", $b, "\n",)*
+            $("vpxor ymm", $d, ", ymm", $d, ", ymm", $a, "\n",)*
+            $("vpshufb ymm", $d, ", ymm", $d, ", ymmword ptr [{turns} + 32]\n",)*
+            $("vpaddd ymm", $c, ", ymm", $c, ", ymm", $d, "\n",)*
+            $("vpxor ymm", $b, ", ymm", $b, ", ymm", $c, "\n",)*
+            $("vpslld ymm", $t, ", ymm", $b, ", 7\n",)*
+            $("vpsrld ymm", $b, ", ymm", $b, ", 25\n",)*
+            $("vpor ymm", $b, ", ymm", $b, ", ymm", $t, "\n",)*
+        )
+    };
+}
+
+/// [`avx2`] with the registers chosen by hand: the third row of the state has two registers, and
+/// two of its words are in memory.
+pub(crate) mod avx2_asm {
+    use super::y::{add, load, splat, xor_group};
+    use super::*;
+    use crate::chacha20::{KEY_LEN, NONCE_LEN};
+    use crate::poly1305::Mac;
+
+    type Word = __m256i;
+    pub(crate) const LANES: usize = 8;
+    pub(crate) const GROUP_LEN: usize = 64 * LANES;
+
+    /// Shuffles that rotate the 32-bit lanes to the left by 16 and by 8.
+    #[repr(align(32))]
+    struct Turns([[u8; 16]; 4]);
+    static TURNS: Turns = {
+        let by_16 = [2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13];
+        let by_8 = [3, 0, 1, 2, 7, 4, 5, 6, 11, 8, 9, 10, 15, 12, 13, 14];
+        Turns([by_16, by_16, by_8, by_8])
+    };
+
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    fn double_round(x: &mut [Word; 16]) {
+        // The words 10 and 11, and room for 8 and 9.
+        let mut third = [x[10], x[11], x[8], x[9]];
+        // SAFETY: reads the 64 bytes of `TURNS`, reads and writes the 128 bytes of `third`; the
+        // other operands are registers, all declared.
+        unsafe {
+            core::arch::asm!(
+                quarters!([0, 4, 8, 10, 14], [1, 5, 9, 11, 15]),
+                "vmovdqu ymmword ptr [{third} + 64], ymm8",
+                "vmovdqu ymmword ptr [{third} + 96], ymm9",
+                "vmovdqu ymm8, ymmword ptr [{third}]",
+                "vmovdqu ymm9, ymmword ptr [{third} + 32]",
+                quarters!([2, 6, 8, 12, 14], [3, 7, 9, 13, 15]),
+                quarters!([0, 5, 8, 13, 14], [1, 6, 9, 10, 15]),
+                "vmovdqu ymmword ptr [{third}], ymm8",
+                "vmovdqu ymmword ptr [{third} + 32], ymm9",
+                "vmovdqu ymm8, ymmword ptr [{third} + 64]",
+                "vmovdqu ymm9, ymmword ptr [{third} + 96]",
+                quarters!([2, 7, 8, 11, 14], [3, 4, 9, 12, 15]),
+                turns = in(reg) TURNS.0.as_ptr(),
+                third = in(reg) third.as_mut_ptr(),
+                inout("ymm0") x[0], inout("ymm1") x[1], inout("ymm2") x[2], inout("ymm3") x[3],
+                inout("ymm4") x[4], inout("ymm5") x[5], inout("ymm6") x[6], inout("ymm7") x[7],
+                inout("ymm8") x[8], inout("ymm9") x[9],
+                inout("ymm10") x[12], inout("ymm11") x[13],
+                inout("ymm12") x[14], inout("ymm13") x[15],
+                out("ymm14") _, out("ymm15") _,
+                options(nostack, preserves_flags),
+            );
+        }
+        (x[10], x[11]) = (third[0], third[1]);
+    }
+
+    kernels!("avx2");
+}
+
 macro_rules! rotations {
     ($features:tt, $rotate:ident, $($name:ident $by:literal),*) => {
         $(
