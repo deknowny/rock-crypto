@@ -84,6 +84,9 @@ fn kernels() -> Vec<(&'static str, Xor)> {
             kernels.push(("NEON, 4 blocks", |state, data| {
                 kernel::xor::<4>(Neon::detect().unwrap(), &mut { *state }, data);
             }));
+            kernels.push(("NEON, 5 blocks", |state, data| {
+                kernel::xor::<5>(Neon::detect().unwrap(), &mut { *state }, data);
+            }));
             kernels.push(("NEON, 8 blocks", |state, data| {
                 kernel::xor::<8>(Neon::detect().unwrap(), &mut { *state }, data);
             }));

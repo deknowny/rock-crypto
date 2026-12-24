@@ -136,15 +136,18 @@ fn kernels() -> Vec<(&'static str, Crypt)> {
         use crate::chacha20::aarch64::{Neon, Sve2};
         if Neon::detect().is_some() {
             kernels.push(("NEON, 4 blocks", |open, key, nonce, aad, data| {
-                either!(open, message[, 4], Neon::detect().unwrap(), key, nonce, aad, data)
+                either!(open, message[, 4, _], Neon::detect().unwrap(), key, nonce, aad, data)
+            }));
+            kernels.push(("NEON, 5 blocks", |open, key, nonce, aad, data| {
+                either!(open, message[, 5, _], Neon::detect().unwrap(), key, nonce, aad, data)
             }));
             kernels.push(("NEON, 8 blocks", |open, key, nonce, aad, data| {
-                either!(open, message[, 8], Neon::detect().unwrap(), key, nonce, aad, data)
+                either!(open, message[, 8, _], Neon::detect().unwrap(), key, nonce, aad, data)
             }));
         }
         if Sve2::detect().is_some() {
             kernels.push(("SVE2", |open, key, nonce, aad, data| {
-                either!(open, message[, 4], Sve2::detect().unwrap(), key, nonce, aad, data)
+                either!(open, message[, 4, _], Sve2::detect().unwrap(), key, nonce, aad, data)
             }));
         }
     }
@@ -154,12 +157,12 @@ fn kernels() -> Vec<(&'static str, Crypt)> {
         use crate::chacha20::x86_64::{Avx2, Avx512Vl};
         if Avx2::detect().is_some() {
             kernels.push(("AVX2", |open, key, nonce, aad, data| {
-                either!(open, message[, 8], Avx2::detect().unwrap(), key, nonce, aad, data)
+                either!(open, message[, 8, _], Avx2::detect().unwrap(), key, nonce, aad, data)
             }));
         }
         if Avx512Vl::detect().is_some() {
             kernels.push(("AVX-512VL", |open, key, nonce, aad, data| {
-                either!(open, message[, 8], Avx512Vl::detect().unwrap(), key, nonce, aad, data)
+                either!(open, message[, 8, _], Avx512Vl::detect().unwrap(), key, nonce, aad, data)
             }));
         }
     }

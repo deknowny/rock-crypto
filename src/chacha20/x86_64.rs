@@ -20,7 +20,7 @@ use core::arch::x86_64::{
     _mm256_xor_si256,
 };
 
-use super::kernel::{Idle, Kernel, ROUNDS, Side};
+use super::kernel::{Idle, Kernel, ROUNDS, ScalarBlock, Side};
 use super::{BLOCK_LEN, State};
 use crate::poly1305::{self, Beside};
 
@@ -233,65 +233,102 @@ macro_rules! kernel {
             use super::*;
 
             impl Kernel<LANES> for $permission {
+                const START: usize = LANES;
+
                 #[inline]
-                fn stream(self, state: &mut State, out: &mut Group, side: &mut impl Side) {
-                    // SAFETY: the value of `self` exists only where these features do. The same holds for
-                    // the functions below.
-                    unsafe { stream(state, out, side) }
+                fn start(self, state: &mut State, block_0: &State, out: &mut Group) -> [u8; 32] {
+                    // SAFETY: the value of `self` exists only where these features do. The
+                    // same holds for the functions below.
+                    unsafe { start(state, block_0, out) }
+                }
+
+                #[inline]
+                fn stream(
+                    self,
+                    state: &mut State,
+                    mac: &mut poly1305::State,
+                    waiting: &[[u8; 16]],
+                    out: &mut Group,
+                ) {
+                    // SAFETY: as in `start`.
+                    unsafe { stream(state, mac, waiting, out) }
                 }
 
                 #[inline]
                 fn xor(self, state: &mut State, groups: &mut [Group]) {
-                    // SAFETY: as in `stream`.
+                    // SAFETY: as in `start`.
                     unsafe { xor(state, groups) }
                 }
 
                 #[inline]
-                fn seal(self, state: &mut State, mac: &mut poly1305::State, groups: &mut [Group]) {
-                    // SAFETY: as in `stream`.
-                    unsafe { seal(state, mac, groups) }
+                fn seal(
+                    self,
+                    state: &mut State,
+                    mac: &mut poly1305::State,
+                    waiting: &[[u8; 16]],
+                    groups: &mut [Group],
+                ) {
+                    // SAFETY: as in `start`.
+                    unsafe { seal(state, mac, waiting, groups) }
                 }
 
                 #[inline]
                 fn open(self, state: &mut State, mac: &mut poly1305::State, groups: &mut [Group]) {
-                    // SAFETY: as in `stream`.
+                    // SAFETY: as in `start`.
                     unsafe { open(state, mac, groups) }
                 }
             }
 
             #[inline(never)]
             #[target_feature(enable = $features)]
-            fn stream(state: &mut State, out: &mut Group, side: &mut impl Side) {
+            fn start(state: &mut State, block_0: &State, out: &mut Group) -> [u8; 32] {
+                let mut block_0 = ScalarBlock::new(*block_0);
                 // SAFETY: this function has the features that `$rol` requires.
-                output::<false>(&unsafe { super::keystream::<$rol>(state, side) }, out);
+                let x = unsafe { super::keystream::<$rol>(state, &mut block_0) };
+                output::<false>(&x, out);
+                block_0.first_half()
+            }
+
+            #[inline(never)]
+            #[target_feature(enable = $features)]
+            fn stream(
+                state: &mut State,
+                mac: &mut poly1305::State,
+                waiting: &[[u8; 16]],
+                out: &mut Group,
+            ) {
+                let mut side = Beside::<PER_ROUND>::new(mac, waiting);
+                // SAFETY: this function has the features that `$rol` requires.
+                let x = unsafe { super::keystream::<$rol>(state, &mut side) };
+                side.finish(mac);
+                output::<false>(&x, out);
             }
 
             #[inline(never)]
             #[target_feature(enable = $features)]
             fn xor(state: &mut State, groups: &mut [Group]) {
                 for group in groups {
-                    // SAFETY: as in `stream`.
-                    output::<true>(
-                        &unsafe { super::keystream::<$rol>(state, &mut Idle) },
-                        group,
-                    );
+                    // SAFETY: this function has the features that `$rol` requires.
+                    let x = unsafe { super::keystream::<$rol>(state, &mut Idle) };
+                    output::<true>(&x, group);
                 }
             }
 
             #[inline(never)]
             #[target_feature(enable = $features)]
-            fn seal(state: &mut State, mac: &mut poly1305::State, groups: &mut [Group]) {
-                let Some((mut before, groups)) = groups.split_first_mut() else {
-                    return;
-                };
+            fn seal(
+                state: &mut State,
+                mac: &mut poly1305::State,
+                mut waiting: &[[u8; 16]],
+                groups: &mut [Group],
+            ) {
                 for group in groups {
-                    let mut side =
-                        Beside::<PER_ROUND>::new(mac, before.as_flattened().as_chunks().0);
-                    // SAFETY: as in `stream`.
+                    let mut side = Beside::<PER_ROUND>::new(mac, waiting);
+                    // SAFETY: this function has the features that `$rol` requires.
                     let x = unsafe { super::keystream::<$rol>(state, &mut side) };
                     side.finish(mac);
                     output::<true>(&x, group);
-                    before = group;
+                    waiting = group.as_flattened().as_chunks().0;
                 }
             }
 
@@ -301,7 +338,7 @@ macro_rules! kernel {
                 for group in groups {
                     let mut side =
                         Beside::<PER_ROUND>::new(mac, group.as_flattened().as_chunks().0);
-                    // SAFETY: as in `stream`.
+                    // SAFETY: this function has the features that `$rol` requires.
                     let x = unsafe { super::keystream::<$rol>(state, &mut side) };
                     side.finish(mac);
                     output::<true>(&x, group);

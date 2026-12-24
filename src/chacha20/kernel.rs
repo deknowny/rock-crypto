@@ -2,7 +2,7 @@
 //!
 //! A kernel computes the keystream of `N` consecutive blocks at a time, a group. The rounds keep
 //! the vector units busy, but not the integer units, so every kernel runs a [`Side`] there: the
-//! authenticator, or the block with the one-time key.
+//! authenticator, one more block of the message, or the block with the one-time key.
 
 use super::{BLOCK_LEN, State, portable};
 use crate::poly1305;
@@ -24,7 +24,18 @@ impl Side for Idle {
     fn round(&mut self, _: usize) {}
 }
 
-/// One more keystream block, of which the first half is wanted.
+/// One side and then the other.
+pub(crate) struct Both<'a, A, B>(pub(crate) &'a mut A, pub(crate) &'a mut B);
+
+impl<A: Side, B: Side> Side for Both<'_, A, B> {
+    #[inline(always)]
+    fn round(&mut self, round: usize) {
+        self.0.round(round);
+        self.1.round(round);
+    }
+}
+
+/// One more keystream block.
 pub(crate) struct ScalarBlock {
     input: State,
     state: State,
@@ -36,6 +47,21 @@ impl ScalarBlock {
         Self {
             input,
             state: input,
+        }
+    }
+
+    /// Writes the block to `out`, or XORs it into `out`.
+    #[inline(always)]
+    pub(crate) fn output<const XOR: bool>(&self, out: &mut [u8; BLOCK_LEN]) {
+        let words = self.state.as_chunks::<2>().0;
+        let starts = self.input.as_chunks::<2>().0;
+        for ((bytes, word), start) in out.as_chunks_mut().0.iter_mut().zip(words).zip(starts) {
+            let low = u64::from(word[0].wrapping_add(start[0]));
+            let mut both = low | u64::from(word[1].wrapping_add(start[1])) << 32;
+            if XOR {
+                both ^= u64::from_le_bytes(*bytes);
+            }
+            *bytes = both.to_le_bytes();
         }
     }
 
@@ -57,24 +83,44 @@ impl Side for ScalarBlock {
     }
 }
 
+/// Every function takes the keystream from the counter in `state` on and advances the counter by the
+/// blocks that it has made.
 pub(crate) trait Kernel<const N: usize>: Copy {
-    /// Writes the keystream for the counter in `state` and the `N - 1` after it, runs `side`
-    /// meanwhile and advances the counter by `N`.
-    fn stream(self, state: &mut State, out: &mut [[u8; BLOCK_LEN]; N], side: &mut impl Side);
+    /// Blocks that [`Kernel::start`] makes, at most `N`.
+    const START: usize;
 
-    /// XORs the keystream into whole groups and advances the counter.
+    /// Writes [`Kernel::START`] blocks of keystream to the front of `out`. Meanwhile it computes the block for
+    /// `block_0`, which has the one-time key, and returns the first half of it.
+    fn start(
+        self,
+        state: &mut State,
+        block_0: &State,
+        out: &mut [[u8; BLOCK_LEN]; N],
+    ) -> [u8; BLOCK_LEN / 2];
+
+    /// Writes `N` blocks of keystream and authenticates `waiting` meanwhile.
+    fn stream(
+        self,
+        state: &mut State,
+        mac: &mut poly1305::State,
+        waiting: &[[u8; 16]],
+        out: &mut [[u8; BLOCK_LEN]; N],
+    );
+
+    /// XORs the keystream into whole groups.
     fn xor(self, state: &mut State, groups: &mut [[[u8; BLOCK_LEN]; N]]);
 
-    /// Encrypts all groups but the first, which is encrypted already, and authenticates all but the
-    /// last: the ciphertext of a group exists only after its rounds.
+    /// Encrypts the groups. Authenticates `waiting`, the ciphertext before them, and all groups but
+    /// the last: the ciphertext of a group exists only after its rounds.
     fn seal(
         self,
         state: &mut State,
         mac: &mut poly1305::State,
+        waiting: &[[u8; 16]],
         groups: &mut [[[u8; BLOCK_LEN]; N]],
     );
 
-    /// Authenticates and decrypts all groups.
+    /// Authenticates and decrypts the groups.
     fn open(
         self,
         state: &mut State,
@@ -97,8 +143,9 @@ pub(crate) fn xor<const N: usize>(kernel: impl Kernel<N>, state: &mut State, dat
     let (whole, rest) = data.split_at_mut(data.len() - data.len() % (N * BLOCK_LEN));
     kernel.xor(state, whole.as_chunks_mut().0.as_chunks_mut().0);
     if !rest.is_empty() {
-        let mut stream = [[0; BLOCK_LEN]; N];
-        kernel.stream(state, &mut stream, &mut Idle);
-        xor_bytes(rest, stream.as_flattened());
+        let mut last = [[0; BLOCK_LEN]; N];
+        last.as_flattened_mut()[..rest.len()].copy_from_slice(rest);
+        kernel.xor(state, core::slice::from_mut(&mut last));
+        rest.copy_from_slice(&last.as_flattened()[..rest.len()]);
     }
 }

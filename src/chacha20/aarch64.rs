@@ -21,7 +21,7 @@ use core::arch::aarch64::{
     vsriq_n_u32, vst1q_u8, vzip1q_u32, vzip1q_u64, vzip2q_u32, vzip2q_u64,
 };
 
-use super::kernel::{Idle, Kernel, ROUNDS, Side};
+use super::kernel::{Both, Idle, Kernel, ROUNDS, ScalarBlock, Side};
 use super::{BLOCK_LEN, State};
 use crate::poly1305::{self, Beside};
 
@@ -31,8 +31,9 @@ type Words = [uint32x4_t; 16];
 /// Blocks in one group of registers.
 const LANES: usize = 4;
 
-/// Blocks at a time with [`Neon`]: the cores of Apple have four vector units.
-pub(crate) const NEON_BLOCKS: usize = if cfg!(target_vendor = "apple") { 8 } else { 4 };
+/// Blocks at a time with [`Neon`]. The cores of Apple have four vector units, enough for eight
+/// blocks. Most others have two, busy with four blocks, and integer units for a fifth.
+pub(crate) const NEON_BLOCKS: usize = if cfg!(target_vendor = "apple") { 8 } else { 5 };
 
 /// Permission to use NEON.
 #[derive(Clone, Copy)]
@@ -244,10 +245,17 @@ fn high_halves(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
     vreinterpretq_u32_u8(vreinterpretq_u8_u64(pair))
 }
 
-/// Writes the keystream to the blocks, or XORs it into them.
+/// Writes the keystream to the blocks, or XORs it into them. `extra` is for the block after `x`.
 #[inline]
 #[target_feature(enable = "neon")]
-fn output<const XOR: bool>(x: &[Words], blocks: &mut [[u8; BLOCK_LEN]]) {
+fn output<const XOR: bool>(
+    x: &[Words],
+    extra: Option<ScalarBlock>,
+    blocks: &mut [[u8; BLOCK_LEN]],
+) {
+    if let (Some(extra), Some(block)) = (extra, blocks.get_mut(x.len() * LANES)) {
+        extra.output::<XOR>(block);
+    }
     for (x, blocks) in x.iter().zip(blocks.as_chunks_mut::<LANES>().0) {
         for (rows, block) in rows(x).iter().zip(blocks) {
             for (row, bytes) in rows.iter().zip(block.as_chunks_mut::<16>().0) {
@@ -264,67 +272,129 @@ fn output<const XOR: bool>(x: &[Words], blocks: &mut [[u8; BLOCK_LEN]]) {
     }
 }
 
+/// [`groups`] and, if `EXTRA`, one more block after them, computed on the integer units.
+#[inline]
+#[target_feature(enable = "neon")]
+fn keystream<const GROUPS: usize, const XAR: bool, const EXTRA: bool>(
+    state: &mut State,
+    side: &mut impl Side,
+) -> ([Words; GROUPS], Option<ScalarBlock>) {
+    if !EXTRA {
+        return (groups::<GROUPS, XAR>(state, side), None);
+    }
+    let mut input = *state;
+    input[12] = input[12].wrapping_add((GROUPS * LANES) as u32);
+    let mut extra = ScalarBlock::new(input);
+    let x = groups::<GROUPS, XAR>(state, &mut Both(&mut extra, side));
+    state[12] = state[12].wrapping_add(1);
+    (x, Some(extra))
+}
+
 macro_rules! kernel {
-    ($name:ident, $permission:ident, $groups:literal, $xar:literal) => {
+    ($name:ident, $permission:ident, $groups:literal, $xar:literal, $extra:literal) => {
         mod $name {
             use super::*;
 
-            const N: usize = $groups * LANES;
+            const START: usize = $groups * LANES;
+            const N: usize = START + $extra as usize;
             type Group = [[u8; BLOCK_LEN]; N];
 
+            /// Blocks of the authenticator after each round, four for a block of the group.
+            const PER_ROUND: usize = (4 * N).div_ceil(ROUNDS);
+
             impl Kernel<N> for $permission {
+                const START: usize = START;
+
                 #[inline]
-                fn stream(self, state: &mut State, out: &mut Group, side: &mut impl Side) {
-                    // SAFETY: the value of `self` exists only where NEON does. The same holds for
-                    // the functions below.
-                    unsafe { stream(state, out, side) }
+                fn start(self, state: &mut State, block_0: &State, out: &mut Group) -> [u8; 32] {
+                    // SAFETY: the value of `self` exists only where NEON does. The
+                    // same holds for the functions below.
+                    unsafe { start(state, block_0, out) }
+                }
+
+                #[inline]
+                fn stream(
+                    self,
+                    state: &mut State,
+                    mac: &mut poly1305::State,
+                    waiting: &[[u8; 16]],
+                    out: &mut Group,
+                ) {
+                    // SAFETY: as in `start`.
+                    unsafe { stream(state, mac, waiting, out) }
                 }
 
                 #[inline]
                 fn xor(self, state: &mut State, groups: &mut [Group]) {
-                    // SAFETY: as in `stream`.
+                    // SAFETY: as in `start`.
                     unsafe { xor(state, groups) }
                 }
 
                 #[inline]
-                fn seal(self, state: &mut State, mac: &mut poly1305::State, groups: &mut [Group]) {
-                    // SAFETY: as in `stream`.
-                    unsafe { seal(state, mac, groups) }
+                fn seal(
+                    self,
+                    state: &mut State,
+                    mac: &mut poly1305::State,
+                    waiting: &[[u8; 16]],
+                    groups: &mut [Group],
+                ) {
+                    // SAFETY: as in `start`.
+                    unsafe { seal(state, mac, waiting, groups) }
                 }
 
                 #[inline]
                 fn open(self, state: &mut State, mac: &mut poly1305::State, groups: &mut [Group]) {
-                    // SAFETY: as in `stream`.
+                    // SAFETY: as in `start`.
                     unsafe { open(state, mac, groups) }
                 }
             }
 
             #[inline(never)]
             #[target_feature(enable = "neon")]
-            fn stream(state: &mut State, out: &mut Group, side: &mut impl Side) {
-                output::<false>(&super::groups::<$groups, $xar>(state, side), out);
+            fn start(state: &mut State, block_0: &State, out: &mut Group) -> [u8; 32] {
+                let mut block_0 = ScalarBlock::new(*block_0);
+                let x = super::groups::<$groups, $xar>(state, &mut block_0);
+                output::<false>(&x, None, out);
+                block_0.first_half()
+            }
+
+            #[inline(never)]
+            #[target_feature(enable = "neon")]
+            fn stream(
+                state: &mut State,
+                mac: &mut poly1305::State,
+                waiting: &[[u8; 16]],
+                out: &mut Group,
+            ) {
+                let mut side = Beside::<PER_ROUND>::new(mac, waiting);
+                let (x, extra) = keystream::<$groups, $xar, $extra>(state, &mut side);
+                side.finish(mac);
+                output::<false>(&x, extra, out);
             }
 
             #[inline(never)]
             #[target_feature(enable = "neon")]
             fn xor(state: &mut State, groups: &mut [Group]) {
                 for group in groups {
-                    output::<true>(&super::groups::<$groups, $xar>(state, &mut Idle), group);
+                    let (x, extra) = keystream::<$groups, $xar, $extra>(state, &mut Idle);
+                    output::<true>(&x, extra, group);
                 }
             }
 
             #[inline(never)]
             #[target_feature(enable = "neon")]
-            fn seal(state: &mut State, mac: &mut poly1305::State, groups: &mut [Group]) {
-                let Some((mut before, groups)) = groups.split_first_mut() else {
-                    return;
-                };
+            fn seal(
+                state: &mut State,
+                mac: &mut poly1305::State,
+                mut waiting: &[[u8; 16]],
+                groups: &mut [Group],
+            ) {
                 for group in groups {
-                    let mut side = Beside::<$groups>::new(mac, before.as_flattened().as_chunks().0);
-                    let x = super::groups::<$groups, $xar>(state, &mut side);
+                    let mut side = Beside::<PER_ROUND>::new(mac, waiting);
+                    let (x, extra) = keystream::<$groups, $xar, $extra>(state, &mut side);
                     side.finish(mac);
-                    output::<true>(&x, group);
-                    before = group;
+                    output::<true>(&x, extra, group);
+                    waiting = group.as_flattened().as_chunks().0;
                 }
             }
 
@@ -332,16 +402,18 @@ macro_rules! kernel {
             #[target_feature(enable = "neon")]
             fn open(state: &mut State, mac: &mut poly1305::State, groups: &mut [Group]) {
                 for group in groups {
-                    let mut side = Beside::<$groups>::new(mac, group.as_flattened().as_chunks().0);
-                    let x = super::groups::<$groups, $xar>(state, &mut side);
+                    let mut side =
+                        Beside::<PER_ROUND>::new(mac, group.as_flattened().as_chunks().0);
+                    let (x, extra) = keystream::<$groups, $xar, $extra>(state, &mut side);
                     side.finish(mac);
-                    output::<true>(&x, group);
+                    output::<true>(&x, extra, group);
                 }
             }
         }
     };
 }
 
-kernel!(four, Neon, 1, false);
-kernel!(eight, Neon, 2, false);
-kernel!(four_sve2, Sve2, 1, true);
+kernel!(four, Neon, 1, false, false);
+kernel!(five, Neon, 1, false, true);
+kernel!(eight, Neon, 2, false, false);
+kernel!(four_sve2, Sve2, 1, true, false);

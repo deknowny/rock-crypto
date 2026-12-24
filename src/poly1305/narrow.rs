@@ -54,6 +54,7 @@ impl Multiplier {
     }
 
     /// Overwrites the multiplier in memory.
+    #[cfg(not(target_pointer_width = "64"))]
     pub(crate) fn wipe(&mut self) {
         crate::zeroize::u32s(&mut self.r);
         crate::zeroize::u32s(&mut self.s);
@@ -106,6 +107,7 @@ impl Multiplier {
 }
 
 /// Overwrites the accumulator in memory.
+#[cfg(not(target_pointer_width = "64"))]
 pub(crate) fn wipe(h: &mut Sum) {
     crate::zeroize::u32s(h);
 }
