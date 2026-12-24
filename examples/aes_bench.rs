@@ -138,7 +138,7 @@ fn main() {
         for (op, name, mut run) in ops {
             let ns_per_byte = measure(min_time, size, || run(black_box(&mut buffer)));
             println!(
-                "{op},{size},{name},{ns_per_byte:.3},{:.2}",
+                "{op},{size},{name},{ns_per_byte:.5},{:.2}",
                 1.0 / ns_per_byte
             );
         }
