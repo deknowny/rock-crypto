@@ -108,6 +108,13 @@ public offsets.
   each four-block group; portable CTR wipes its keystream group; IGE wipes the
   previous-plaintext copy.
 - `modes::Ctr` wipes its buffered keystream on drop and on `seek`.
+- Key setup: `Schedule::empty` chooses the backend and holds no secret; `fill` then expands
+  the key through a reference. Copies made while the value goes through constructors are
+  copies of zeros, only the finished key is moved to the caller, and that inside the
+  frames that are overwritten afterwards (`KEY_STACK`). AES-GCM does the same with the
+  GHASH key and overwrites once for both. How large these frames are depends on what the
+  compiler inlines, so `residue` also checks, for `new` and `from_slice`, that nothing
+  below the overwritten part was used.
 - The stack is overwritten after every operation on more than one block; `ct-check`
   (`residue`) looks for the key there after each mode.
 - Not wiped: vector registers, the stack after a single block, values moved by the compiler or the

@@ -99,7 +99,9 @@ const fn short_most(open: bool) -> usize {
 }
 const SHORT_WORK_STACK: usize = if AARCH64 { 640 } else { 1536 };
 
-/// Stack that the expansion of a key uses, overwritten afterwards.
+/// Stack that the expansion of a key uses, overwritten afterwards. The frames add up to about 4.5 KiB,
+/// 3.3 of them for the key on its way to the caller; the rest is a margin, because their sizes differ
+/// between builds.
 const KEY_STACK: usize = 6144;
 
 /// Stack of the code without the one-pass kernels.

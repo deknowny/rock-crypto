@@ -141,8 +141,9 @@ fn check_part(name: &str, input: &[u8], part: &[u8], operation: fn(&[u8], &mut V
     offsets("result", &stack, &result);
 }
 
-/// Whether the stack that `operation` leaves overwritten reaches as deep as what it used: below at
-/// least `cleared` bytes of zeros there may only be what the clearing itself needs. Unlike the search
+/// Whether the stack that `operation` leaves overwritten reaches as deep as what it used: below a run
+/// of `cleared` zeros there may only be what the clearing itself needs. Dropping a key writes to the
+/// upper end of the cleared stack again, so `cleared` is 1 KiB less than what the crate clears. Unlike the search
 /// for secrets this does not depend on what the frames of one build happen to hold.
 fn check_depth(name: &str, input: &[u8], cleared: usize, operation: fn(&[u8], &mut Vec<u8>)) {
     let operation = black_box(operation);
@@ -495,10 +496,10 @@ fn main() {
             }
         };
     }
-    key_setup!(aes::Aes128, 16, 4096, <[u8]>::to_vec);
-    key_setup!(aes::Aes256, 32, 4096, <[u8]>::to_vec);
-    key_setup!(aes_gcm::Aes128Gcm, 16, 6144, <[u8]>::to_vec);
-    key_setup!(aes_gcm::Aes256Gcm, 32, 6144, with_hash_key);
+    key_setup!(aes::Aes128, 16, 2048, <[u8]>::to_vec);
+    key_setup!(aes::Aes256, 32, 2048, <[u8]>::to_vec);
+    key_setup!(aes_gcm::Aes128Gcm, 16, 5120, <[u8]>::to_vec);
+    key_setup!(aes_gcm::Aes256Gcm, 32, 5120, with_hash_key);
     check("aes256 key and block", &secret(32), |s, _| {
         let cipher = aes::Aes256::from_slice(s);
         let mut block = [7u8; 16];
