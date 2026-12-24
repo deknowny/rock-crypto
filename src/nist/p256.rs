@@ -40,6 +40,16 @@ impl FieldParams<4> for Base {
         arith::square_base(a)
     }
 
+    #[inline(always)]
+    fn add(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
+        arith::add_base(a, b)
+    }
+
+    #[inline(always)]
+    fn sub(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
+        arith::sub_base(a, b)
+    }
+
     fn invert(x: &Elem<Self, 4>) -> Elem<Self, 4> {
         arith::invert_base(x)
     }

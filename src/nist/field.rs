@@ -87,7 +87,7 @@ pub(super) const fn reduce_once<const N: usize>(t: &[u64; N], hi: u64, m: &[u64;
 
 /// `(a + b) mod m` for `a, b < m`.
 #[inline(always)]
-const fn add_mod<const N: usize>(a: &[u64; N], b: &[u64; N], m: &[u64; N]) -> [u64; N] {
+pub(super) const fn add_mod<const N: usize>(a: &[u64; N], b: &[u64; N], m: &[u64; N]) -> [u64; N] {
     let mut s = [0u64; N];
     let mut carry = 0;
     let mut i = 0;
@@ -131,7 +131,11 @@ pub(super) const fn sub_mod<const N: usize>(a: &[u64; N], b: &[u64; N], m: &[u64
 /// multiply-and-reduce round `t < 2m`, so the final value needs one masked
 /// subtraction.
 #[inline(always)]
-const fn mont_mul<const N: usize>(a: &[u64; N], b: &[u64; N], md: &Modulus<N>) -> [u64; N] {
+pub(super) const fn mont_mul<const N: usize>(
+    a: &[u64; N],
+    b: &[u64; N],
+    md: &Modulus<N>,
+) -> [u64; N] {
     let m = &md.m;
     let mut t = [0u64; N];
     let mut hi = 0u64;
@@ -237,6 +241,18 @@ pub(crate) trait FieldParams<const N: usize>: Copy + 'static {
     #[inline(always)]
     fn mont_square(a: &[u64; N]) -> [u64; N] {
         Self::mont_mul(a, a)
+    }
+
+    /// `a + b mod m` for `a, b < m`, in constant time.
+    #[inline(always)]
+    fn add(a: &[u64; N], b: &[u64; N]) -> [u64; N] {
+        add_mod(a, b, &Self::MODULUS.m)
+    }
+
+    /// `a - b mod m` for `a, b < m`, in constant time.
+    #[inline(always)]
+    fn sub(a: &[u64; N], b: &[u64; N]) -> [u64; N] {
+        sub_mod(a, b, &Self::MODULUS.m)
     }
 
     /// `x^(m - 2)`, in constant time.
@@ -372,13 +388,13 @@ impl<F: FieldParams<N>, const N: usize> Elem<F, N> {
     /// `self + rhs`.
     #[inline]
     pub(crate) fn add(&self, rhs: &Self) -> Self {
-        Self::from_mont_limbs(add_mod(&self.limbs, &rhs.limbs, &F::MODULUS.m))
+        Self::from_mont_limbs(F::add(&self.limbs, &rhs.limbs))
     }
 
     /// `self - rhs`.
     #[inline]
     pub(crate) fn sub(&self, rhs: &Self) -> Self {
-        Self::from_mont_limbs(sub_mod(&self.limbs, &rhs.limbs, &F::MODULUS.m))
+        Self::from_mont_limbs(F::sub(&self.limbs, &rhs.limbs))
     }
 
     /// `-self`.

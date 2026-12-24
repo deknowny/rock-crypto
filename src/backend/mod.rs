@@ -39,6 +39,9 @@ pub(crate) const VAES: u16 = 1 << 6;
 /// The same on ZMM registers: [`VAES`] with AVX-512 F and BW.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub(crate) const VAES512: u16 = 1 << 7;
+/// BMI2: general registers only, so no XCR0 check either.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+pub(crate) const BMI2: u16 = 1 << 8;
 
 // The cache holds the complete decision, including an initialized portable
 // result. Relaxed ordering suffices because the bits publish no other data.
@@ -51,11 +54,12 @@ static FEATURES: AtomicU16 = AtomicU16::new(0);
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum Backend {
-    /// Use portable Rust implementations and skip runtime CPU detection.
+    /// Use portable Rust implementations and skip runtime CPU detection. The exceptions
+    /// are P-256 kernels of base instructions on general registers.
     Portable,
     /// Permit baseline kernels (NEON when enabled for the AArch64 target,
     /// or SSE2 and scalar kernels on x86_64, plus the AES-NI/`PCLMULQDQ`
-    /// AES and AES-GCM and the SHA extension kernels when CPUID reports them).
+    /// AES and AES-GCM, the SHA extension and the BMI2 P-256 kernels when CPUID reports them).
     Baseline,
     /// Permit AVX2 and baseline kernels, and `VAES` with `VPCLMULQDQ` on YMM
     /// registers when present.
@@ -143,7 +147,7 @@ fn checked_features(required: u16, allowed: u16) -> Result<u16, ConfigureError> 
 /// Extensions every non-portable policy permits when the CPU has them.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 const fn always_allowed() -> u16 {
-    AES_CLMUL | SHA_NI
+    AES_CLMUL | SHA_NI | BMI2
 }
 
 #[cfg(target_arch = "aarch64")]

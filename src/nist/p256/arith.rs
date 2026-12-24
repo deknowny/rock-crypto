@@ -6,9 +6,28 @@
 //! the result is below `2^192 + m < 2^256` for both moduli, so 4 words always hold it. The high half
 //! of `T` is added at the end. For factors below `m` that gives at most
 //! `(m^2 + (2^256 - 1) m) / 2^256 < 2m`, and one masked subtraction finishes.
+//!
+//! There are also assembly kernels: `aarch64` and `x86_64`. The Rust code here is their
+//! fallback, and the reference in their tests.
 
 use super::{Base, Scalar};
-use crate::nist::field::{Elem, FieldParams, adc, mac, reduce_once, sbb};
+use crate::nist::field::{Elem, FieldParams, adc, add_mod, mac, reduce_once, sbb, sub_mod};
+
+// Miri does not run assembly.
+#[cfg(all(
+    feature = "asm",
+    not(any(feature = "portable", miri)),
+    target_arch = "aarch64"
+))]
+#[rustfmt::skip]
+mod aarch64;
+#[cfg(all(
+    feature = "asm",
+    not(any(feature = "portable", miri)),
+    target_arch = "x86_64"
+))]
+#[rustfmt::skip]
+mod x86_64;
 
 /// The product, by rows. No intermediate value overflows, see [`mac`].
 #[inline(always)]
@@ -106,30 +125,102 @@ fn reduce_scalar(t: &[u64; 8]) -> [u64; 4] {
     finish(r, t, n)
 }
 
-// The four functions are calls and not inlined: a point addition has eleven of them.
+/// Whether the processor has the instructions of the multiplication for x86_64.
+#[cfg(all(
+    feature = "asm",
+    not(any(feature = "portable", miri)),
+    target_arch = "x86_64"
+))]
+use crate::cpu::bmi2;
 
-/// `a b / 2^256 mod p` for `a, b < p`.
+/// Runs a kernel where there is one, otherwise the Rust code.
+macro_rules! with_kernel {
+    ($name:ident($($argument:ident),*), $needs:expr, $portable:expr) => {{
+        #[cfg(all(
+            feature = "asm",
+            not(any(feature = "portable", miri)),
+            target_arch = "aarch64"
+        ))]
+        let result = if true { aarch64::$name($($argument),*) } else { $portable };
+        #[cfg(all(
+            feature = "asm",
+            not(any(feature = "portable", miri)),
+            target_arch = "x86_64"
+        ))]
+        let result = if $needs {
+            // SAFETY: the processor has the instructions of this kernel.
+            unsafe { x86_64::$name($($argument),*) }
+        } else {
+            $portable
+        };
+        #[cfg(any(
+            not(feature = "asm"),
+            feature = "portable",
+            miri,
+            not(any(target_arch = "aarch64", target_arch = "x86_64"))
+        ))]
+        let result = $portable;
+        result
+    }};
+}
+
+// The kernels are inlined: their results stay in registers, which is up to a sixth faster in the
+// whole operations. The Rust code is called.
+
 #[inline(never)]
-pub(super) fn mul_base(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
+fn mul_base_portable(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
     reduce_base(&wide_mul(a, b))
 }
 
-/// `a^2 / 2^256 mod p` for `a < p`.
 #[inline(never)]
-pub(super) fn square_base(a: &[u64; 4]) -> [u64; 4] {
+fn square_base_portable(a: &[u64; 4]) -> [u64; 4] {
     reduce_base(&wide_square(a))
 }
 
-/// `a b / 2^256 mod n` for `a, b < n`.
 #[inline(never)]
-pub(super) fn mul_scalar(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
+fn mul_scalar_portable(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
     reduce_scalar(&wide_mul(a, b))
 }
 
-/// `a^2 / 2^256 mod n` for `a < n`.
 #[inline(never)]
-pub(super) fn square_scalar(a: &[u64; 4]) -> [u64; 4] {
+fn square_scalar_portable(a: &[u64; 4]) -> [u64; 4] {
     reduce_scalar(&wide_square(a))
+}
+
+/// `a b / 2^256 mod p` for `a, b < p`.
+#[inline(always)]
+pub(super) fn mul_base(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
+    with_kernel!(mul(a, b), bmi2(), mul_base_portable(a, b))
+}
+
+/// `a^2 / 2^256 mod p` for `a < p`.
+#[inline(always)]
+pub(super) fn square_base(a: &[u64; 4]) -> [u64; 4] {
+    with_kernel!(square(a), bmi2(), square_base_portable(a))
+}
+
+/// `a b / 2^256 mod n` for `a, b < n`.
+#[inline(always)]
+pub(super) fn mul_scalar(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
+    with_kernel!(mul_scalar(a, b), bmi2(), mul_scalar_portable(a, b))
+}
+
+/// `a^2 / 2^256 mod n` for `a < n`.
+#[inline(always)]
+pub(super) fn square_scalar(a: &[u64; 4]) -> [u64; 4] {
+    with_kernel!(square_scalar(a), bmi2(), square_scalar_portable(a))
+}
+
+/// `a + b mod p` for `a, b < p`.
+#[inline(always)]
+pub(super) fn add_base(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
+    with_kernel!(add(a, b), true, add_mod(a, b, &Base::MODULUS.m))
+}
+
+/// `a - b mod p` for `a, b < p`.
+#[inline(always)]
+pub(super) fn sub_base(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
+    with_kernel!(sub(a, b), true, sub_mod(a, b, &Base::MODULUS.m))
 }
 
 /// `x^(2^count) y`.
@@ -203,4 +294,34 @@ pub(super) fn invert_scalar(x: &Elem<Scalar, 4>) -> Elem<Scalar, 4> {
         power.zeroize();
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::nist::field::mont_mul;
+    use crate::test_util::TestRng;
+
+    /// With the kernels in use nothing else runs the Rust code.
+    #[test]
+    fn portable_code_matches_generic_code() {
+        let mut rng = TestRng::new(0xa417);
+        let mut value = |m| {
+            let limbs = core::array::from_fn(|_| match rng.below(4) {
+                0 => 0,
+                1 => u64::MAX,
+                _ => rng.next_u64(),
+            });
+            reduce_once(&limbs, 0, m)
+        };
+        let (p, n) = (&Base::MODULUS, &Scalar::MODULUS);
+        for _ in 0..20_000 {
+            let (a, b) = (value(&p.m), value(&p.m));
+            assert_eq!(mul_base_portable(&a, &b), mont_mul(&a, &b, p));
+            assert_eq!(square_base_portable(&a), mont_mul(&a, &a, p));
+            let (a, b) = (value(&n.m), value(&n.m));
+            assert_eq!(mul_scalar_portable(&a, &b), mont_mul(&a, &b, n));
+            assert_eq!(square_scalar_portable(&a), mont_mul(&a, &a, n));
+        }
+    }
 }

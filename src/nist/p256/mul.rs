@@ -272,7 +272,7 @@ fn add_from_row(accumulator: &Jacobian, row: &[[u64; 8]; 8], digit: i8) -> Jacob
 /// 64 additions of points from the 16 KiB table and 4 doublings: the table has the multiples of
 /// `256^i G`, so the digits at odd places are added first and multiplied by 16 together.
 pub(super) fn base(scalar: &[u64; 4]) -> Point<P256, 4> {
-    let _clear = zeroize::ClearStack::<2048>;
+    let _clear = zeroize::ClearStack::<4096>;
     base_core(scalar)
 }
 

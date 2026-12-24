@@ -240,6 +240,8 @@ fn check<F: FieldParams<N>, const N: usize>(patterns: &[u64]) {
             assert!(product < m);
             assert_eq!((product * &r) % &m, (&x * &y) % &m);
             assert_eq!(F::mont_mul(a, b), mont_mul(a, b, modulus));
+            assert_eq!(F::add(a, b), add_mod(a, b, &modulus.m));
+            assert_eq!(F::sub(a, b), sub_mod(a, b, &modulus.m));
         }
     }
 }
@@ -260,6 +262,8 @@ fn check_special_forms<F: FieldParams<N>, const N: usize>(seed: u64) {
         let (a, b) = (value(), value());
         assert_eq!(F::mont_mul(&a, &b), mont_mul(&a, &b, &F::MODULUS));
         assert_eq!(F::mont_square(&a), mont_mul(&a, &a, &F::MODULUS));
+        assert_eq!(F::add(&a, &b), add_mod(&a, &b, &F::MODULUS.m));
+        assert_eq!(F::sub(&a, &b), sub_mod(&a, &b, &F::MODULUS.m));
         if round % 100 == 0 {
             let x = Elem::<F, N>::from_mont_limbs(a);
             assert_eq!(x.invert().limbs, x.invert_by_windows().limbs);

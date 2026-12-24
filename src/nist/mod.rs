@@ -7,7 +7,9 @@
 //! field, `point` is the complete-formula group law over the [`point::Curve`]
 //! trait, and `p256` / `p384` hold the curve constants. Portable Rust with
 //! `u64 x u64 -> u128` products; no secret-dependent branches or memory
-//! indexing in constant-time paths. See `audit/nist.md`.
+//! indexing in constant-time paths. P-256 replaces the field arithmetic and the
+//! multiplications with its own, with assembly on AArch64 and x86_64. See
+//! `audit/nist.md`.
 
 pub(crate) mod field;
 pub(crate) mod p256;

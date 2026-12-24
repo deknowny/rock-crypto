@@ -30,7 +30,13 @@ fn edge_scalars() -> Vec<[u64; 4]> {
     let n = to_big(&Scalar::MODULUS.m);
     let limit: BigUint = &one << 256usize;
     let mut values: Vec<BigUint> = Vec::new();
-    for center in [BigUint::ZERO, &n >> 1usize, &one << 255usize, n, limit.clone()] {
+    for center in [
+        BigUint::ZERO,
+        &n >> 1usize,
+        &one << 255usize,
+        n,
+        limit.clone(),
+    ] {
         for offset in 0..10u8 {
             values.push(&center + offset);
             if center >= BigUint::from(offset) {
@@ -195,7 +201,8 @@ fn wnaf_adds_up() {
     let limit: BigUint = BigUint::from(1u8) << 256usize;
     // The last digits, where a carry could fall off the end.
     scalars.extend((1..600u32).map(|offset| from_big(&(&limit - offset))));
-    scalars.extend((0..10usize).map(|bit| from_big(&(&limit - (BigUint::from(1u8) << (246 + bit))))));
+    scalars
+        .extend((0..10usize).map(|bit| from_big(&(&limit - (BigUint::from(1u8) << (246 + bit))))));
     let mut rng = TestRng::new(0x3af);
     scalars.extend((0..500).map(|_| random_scalar(&mut rng)));
     check_wnaf::<5>(&scalars);
