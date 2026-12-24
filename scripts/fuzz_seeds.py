@@ -1,4 +1,4 @@
-"""Writes the starting inputs of the fuzz targets from the Wycheproof files.
+"""Writes the starting inputs of the fuzz targets, most of them from the Wycheproof files.
 
 usage: fuzz_seeds.py WYCHEPROOF_FOLDER FUZZ_FOLDER
 """
@@ -17,7 +17,20 @@ def cases(folder, name):
 
 def main():
     source, target = map(pathlib.Path, sys.argv[1:])
-    seeds = {"signatures": [b"\0", b"\0\xff\0"], "keys": []}
+    seeds = {
+        "signatures": [b"\0", b"\0\xff\0", b"\2", b"\2\0\0\1"],
+        "keys": [],
+        "aead": [],
+        "streams": [],
+    }
+    key = bytes(range(1, 33))
+    # One length for every kernel and every kind of rest.
+    for length in (0, 1, 16, 63, 64, 255, 256, 511, 512, 1024, 1300, 4999):
+        size = length.to_bytes(2, "little")
+        for kind in range(4):
+            seeds["aead"].append(bytes([kind]) + size + bytes([20, 1, 9, 0]) + key)
+        for kind in (*range(15), 150, 151, 180, 212, 220, 221):
+            seeds["streams"].append(bytes([kind]) + size + bytes([3]) + key + bytes([1, 64, 201]))
     for _, case in cases(source, "ecdsa_secp256r1_sha256_test.json"):
         seeds["signatures"].append(b"\1" + bytes.fromhex(case["sig"]))
     for kind, curve in enumerate(["secp256r1", "secp384r1"]):

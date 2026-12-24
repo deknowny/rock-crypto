@@ -16,10 +16,10 @@ use std::hint::black_box;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use rock::aead::{aes_gcm, chacha20poly1305 as aead};
+use rock::aead::{aes_gcm, chacha20poly1305 as aead, xchacha20poly1305 as xaead};
 use rock::aes::{Aes256, modes};
-use rock::sha2::Sha256;
-use rock::{dh, ecdh, ecdsa, ed25519, hkdf, hmac, mlkem, x25519};
+use rock::sha2::{Sha256, Sha384, Sha512};
+use rock::{blake3, dh, ecdh, ecdsa, ed25519, hkdf, hmac, mlkem, rsa_raw, srp, x25519};
 
 /// Valgrind's client request: a sequence of instructions without effect on a real processor.
 #[allow(unused_variables)]
@@ -77,6 +77,36 @@ fn judge(name: &str, public: u64, found: u64) {
     println!("{name}: {found} reported, {public} expected: {verdict}");
     if found != public {
         FAILED.store(true, Ordering::Relaxed);
+    }
+}
+
+/// The hashes that `srp` leaves to its caller. One round of PBKDF2 instead of 100,000: the rounds
+/// are the same code again, and Valgrind is slow.
+struct SrpHashes;
+
+impl srp::SrpHash for SrpHashes {
+    fn sha256(&self, parts: &[&[u8]]) -> [u8; 32] {
+        let mut hash = Sha256::new();
+        for part in parts {
+            hash.update(part);
+        }
+        let out = hash.finish();
+        if let [a, b] = parts
+            && a.len() == srp::PRIME_LEN
+            && b.len() == srp::PRIME_LEN
+        {
+            // u = H(A | B): both values go over the network. Only A comes from a secret, and
+            // H(p | g) has the same shape and is public anyway.
+            reveal(&out);
+        }
+        out
+    }
+
+    fn pbkdf2_hmac_sha512(&self, password: &[u8], salt: &[u8], _: u32, out: &mut [u8; 64]) {
+        let mut context = hmac::Context::with_key(&hmac::Key::<Sha512>::new(password));
+        context.update(salt);
+        context.update(&[0, 0, 0, 1]);
+        out.copy_from_slice(context.finish().as_bytes());
     }
 }
 
@@ -191,11 +221,46 @@ fn main() -> ExitCode {
             .agree(&dh::PrivateExponent::from_bytes(*s), &peer)
             .map(|shared| *shared.as_bytes())
     });
+    let srp_group = srp::Group::from_dh_group(&group);
+    // Six jumps, each on an outcome that ends the login or cannot happen: a = 0, A = 0,
+    // B = k v, and three times whether a value is below p, which it is by construction.
+    check("srp proof", 6, |s: &[u8; 272]| {
+        let (a, password) = s.split_at(256);
+        let a = dh::PrivateExponent::from_bytes(a.try_into().unwrap());
+        srp::compute_proof(
+            &SrpHashes,
+            &srp_group,
+            password,
+            b"salt 1",
+            b"salt 2",
+            &[0x11; 256],
+            &a,
+        )
+    });
+    check("srp verifier", 0, |s: &[u8; 16]| {
+        srp::password_verifier(&SrpHashes, &srp_group, s, b"salt 1", b"salt 2")
+    });
+    let rsa_key = rsa_raw::PublicKey::from_be_bytes(&dh::TELEGRAM_PRIME, &[1, 0, 1]).unwrap();
+    // The block is secret; whether it is below the modulus is not.
+    check("rsa_raw encrypt", 1, |s: &[u8; 256]| rsa_key.encrypt_raw(s));
     check("hmac sign", 0, |s: &[u8; 32]| {
         hmac::sign(&hmac::Key::<Sha256>::new(s), b"message")
     });
     check("hmac verify", 0, |s: &[u8; 32]| {
         hmac::verify(&hmac::Key::<Sha256>::new(s), b"message", &[0; 32])
+    });
+    check("hmac of the other hashes", 0, |s: &[u8; 200]| {
+        // A key longer than a block is hashed first.
+        let mut tag = [0u8; 48];
+        tag.copy_from_slice(hmac::sign(&hmac::Key::<Sha384>::new(s), b"message").as_bytes());
+        let blake = {
+            let mut hash = blake3::Blake3::new_keyed(s[..32].try_into().unwrap());
+            hash.update(s);
+            hash.finish()
+        };
+        let mut derived = [0u8; 100];
+        blake3::derive_key("context", s, &mut derived);
+        (tag, rock::sha1::hmac_sha1(s, b"message"), blake, derived)
     });
     check("hkdf", 0, |s: &[u8; 32]| {
         let mut out = [0u8; 64];
@@ -229,6 +294,14 @@ fn main() -> ExitCode {
         ];
         (data, results)
     });
+    check("aes256 ige with sha256", 0, |s| {
+        let cipher = Aes256::new(s);
+        let mut data = [7u8; 688];
+        let mut hash = Sha256::new();
+        hash.update(&s[..]);
+        let result = modes::ige_decrypt_sha256(&cipher, &[2; 32], &mut data, &mut hash).is_ok();
+        (data, hash.finish(), result)
+    });
     check("hashes", 0, |s: &[u8; 700]| {
         (
             rock::sha1::digest(s),
@@ -243,6 +316,13 @@ fn main() -> ExitCode {
         let mut data = [7u8; 1500];
         let tag = key.seal_in_place_detached(nonce, b"aad", &mut data);
         let opened = key.open_in_place_detached(nonce, b"aad", &mut data, &tag.unwrap());
+        (data, opened)
+    });
+    check("xchacha20poly1305", 1, |s| {
+        let key = xaead::Key::new(*s);
+        let mut data = [7u8; 200];
+        let tag = key.seal_in_place_detached(&[1; 24], b"aad", &mut data);
+        let opened = key.open_in_place_detached(&[1; 24], b"aad", &mut data, &tag.unwrap());
         (data, opened)
     });
     if FAILED.load(Ordering::Relaxed) {

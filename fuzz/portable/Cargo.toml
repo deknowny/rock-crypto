@@ -1,0 +1,20 @@
+# The same sources as `rock`, built without the assembly backends. A program can link both, which a
+# feature of one package does not allow, and compare them in one process.
+[package]
+name = "rock-portable"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+path = "../../src/lib.rs"
+test = false
+doctest = false
+
+[features]
+default = ["portable"]
+portable = []
+# Named only because the sources ask for them.
+asm = []
+std = []

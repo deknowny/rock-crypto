@@ -13,9 +13,11 @@ cargo-fuzz = true
 [dependencies]
 ecdsa = "0.16"
 libfuzzer-sys = "0.4"
+ml-dsa = { version = "0.1.3", default-features = false, features = ["alloc"] }
 openssl = "0.10.80"
 p256 = { version = "0.13", features = ["ecdsa"] }
 rock = { path = ".." }
+rock-portable = { path = "portable" }
 
 [[bin]]
 name = "signatures"
@@ -27,6 +29,20 @@ bench = false
 [[bin]]
 name = "keys"
 path = "fuzz_targets/keys.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "aead"
+path = "fuzz_targets/aead.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "streams"
+path = "fuzz_targets/streams.rs"
 test = false
 doc = false
 bench = false
