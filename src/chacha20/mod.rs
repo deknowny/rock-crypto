@@ -220,6 +220,13 @@ fn apply_keystream_portable(
 /// 16 bytes of a long nonce. The output is secret.
 #[must_use]
 pub fn hchacha20(key: &[u8; KEY_LEN], input: &[u8; 16]) -> [u8; KEY_LEN] {
+    let _clear = zeroize::ClearStack::<1024>;
+    hchacha20_inner(key, input)
+}
+
+/// [`hchacha20`] for the AEAD, which overwrites its stack itself.
+#[inline(never)]
+pub(crate) fn hchacha20_inner(key: &[u8; KEY_LEN], input: &[u8; 16]) -> [u8; KEY_LEN] {
     portable::hchacha20(key, input)
 }
 

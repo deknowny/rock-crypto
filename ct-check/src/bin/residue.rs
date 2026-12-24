@@ -8,14 +8,16 @@
 //! Anything on the stack is a failure. Registers are only printed: the crate does not clear them.
 
 use std::hint::black_box;
-use std::mem::MaybeUninit;
+use std::mem::{ManuallyDrop, MaybeUninit};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use rock::aead::{aes_gcm, chacha20poly1305 as chapoly};
+use rock::aead::{aes_gcm, chacha20poly1305 as chapoly, xchacha20poly1305 as xchapoly};
 use rock::aes::modes;
 use rock::sha2::{Sha256, Sha512};
-use rock::{aes, chacha20, dh, ecdh, ecdsa, ed25519, hkdf, hmac, mlkem, srp, x25519};
+use rock::{
+    aes, chacha20, dh, ecdh, ecdsa, ed25519, hkdf, hmac, mlkem, poly1305, sha1, srp, x25519,
+};
 
 const DEPTH: usize = 256 * 1024;
 const REGISTERS: usize = 32 * 16;
@@ -76,13 +78,15 @@ fn copy_registers(out: &mut [u8; REGISTERS]) {
     }
 }
 
-/// Whether 8 bytes of memory are the piece in either byte order, or one of its 32-bit words
-/// twice, which is how vector code spreads a key over the lanes.
+/// Whether 8 bytes of memory are the piece, in either byte order of 64-bit or 32-bit words (hash
+/// functions read big-endian words), or one of its 32-bit words twice, which is how vector code
+/// spreads a key over the lanes. Words below 2^16 are too common for the last rule.
 fn holds(window: &[u8], piece: &[u8]) -> bool {
     let (low, high) = window.split_at(4);
     window == piece
         || window.iter().eq(piece.iter().rev())
-        || low == high && (low == &piece[..4] || low == &piece[4..])
+        || low.iter().eq(piece[..4].iter().rev()) && high.iter().eq(piece[4..].iter().rev())
+        || low == high && low[2..] != [0, 0] && (low == &piece[..4] || low == &piece[4..])
 }
 
 /// How many 8-byte pieces of `secret` are present in `memory`.
@@ -99,7 +103,7 @@ fn offsets(what: &str, stack: &[u8], secret: &[u8]) {
     if std::env::var_os("RESIDUE_OFFSETS").is_none() {
         return;
     }
-    for (index, piece) in secret.chunks_exact(8).enumerate().take(8) {
+    for (index, piece) in secret.chunks_exact(8).enumerate().take(16) {
         let found: Vec<usize> = (0..stack.len() - 7)
             .filter(|&at| holds(&stack[at..at + 8], piece))
             .map(|at| DEPTH - at)
@@ -218,12 +222,63 @@ fn check_depth(name: &str, input: &[u8], operation: fn(&[u8], &mut Vec<u8>)) {
     }
 }
 
-/// The key of Poly1305, and the words that the AEAD makes of `r`.
-fn with_tag_words(key: &[u8]) -> Vec<u8> {
+/// The words of 64 bits that the AEAD makes of `r` in the key of Poly1305.
+fn tag_words(key: &[u8]) -> Vec<u8> {
     let r = u128::from_le_bytes(key[..16].try_into().unwrap());
     let r = r & 0x0fff_fffc_0fff_fffc_0fff_fffc_0fff_ffff;
     let high = (r >> 64) as u64;
-    [key, &r.to_le_bytes(), &(high + high / 4).to_le_bytes()].concat()
+    [r.to_le_bytes().as_slice(), &(high + high / 4).to_le_bytes()].concat()
+}
+
+impl From<HeapKey<'_>> for poly1305::Key {
+    #[inline(never)]
+    fn from(key: HeapKey<'_>) -> Self {
+        Self::new(key.0.try_into().unwrap())
+    }
+}
+
+/// The key, and the key combined with the two pads of HMAC.
+fn with_pads(key: &[u8]) -> Vec<u8> {
+    [0, 0x36, 0x5c]
+        .iter()
+        .flat_map(|pad| key.iter().map(move |byte| byte ^ pad))
+        .collect()
+}
+
+/// The key of Poly1305, and `r` in the limbs of 44 bits that the 64-bit code uses.
+fn with_limbs(key: &[u8]) -> Vec<u8> {
+    let r = u128::from_le_bytes(key[..16].try_into().unwrap());
+    let r = r & 0x0fff_fffc_0fff_fffc_0fff_fffc_0fff_ffff;
+    let mut out = key.to_vec();
+    for limb in [r, r >> 44, r >> 88] {
+        out.extend_from_slice(&(limb as u64 & 0xfff_ffff_ffff).to_le_bytes());
+    }
+    out
+}
+
+/// The key of AES-GCM with what follows from it: `H`, as it is and in the form that GHASH stores
+/// (multiplied by `x` in the field of RFC 8452), and the mask of the tag for the nonce `[1; 12]`.
+/// The higher powers of `H` and the later round keys are not searched for.
+fn with_hash_key(key: &[u8]) -> Vec<u8> {
+    let cipher = aes::Aes256::from_slice(key).unwrap();
+    let mut h = [0; 16];
+    cipher.encrypt_block(&mut h);
+    let mut mask = [1; 16];
+    mask[12..].copy_from_slice(&1u32.to_be_bytes());
+    cipher.encrypt_block(&mut mask);
+    let value = u128::from_be_bytes(h);
+    let reduction = (0b11 << 126) | (1 << 121) | 1;
+    let stored = (value << 1) ^ if value >> 127 == 1 { reduction } else { 0 };
+    [key, &h, &stored.to_le_bytes(), &mask].concat()
+}
+
+/// The key of XChaCha20-Poly1305, the key for the nonce `[1; 24]`, and that of Poly1305 there.
+fn with_message_key(key: &[u8]) -> Vec<u8> {
+    let message_key = chacha20::hchacha20(key.try_into().unwrap(), &[1; 16]);
+    let mut nonce = [1; 12];
+    nonce[..4].fill(0);
+    let block = chacha20::keystream_block(HeapKey(&message_key), 0, nonce);
+    [key, &message_key, &with_limbs(&block[..32])].concat()
 }
 
 fn main() {
@@ -351,12 +406,63 @@ fn main() {
     check("chacha20 keystream block", &secret(32), |s, _| {
         black_box(chacha20::keystream_block(HeapKey(s), 1, [1; 12]));
     });
-    check("hmac sign", &secret(32), |s, _| {
+    check("hchacha20", &secret(32), |s, _| {
+        black_box(chacha20::hchacha20(s.try_into().unwrap(), &[1; 16]));
+    });
+    let key = secret(32);
+    check_part("poly1305 sign", &key, &with_limbs(&key), |s, _| {
+        black_box(poly1305::sign(HeapKey(s), &[7; 100]));
+    });
+    check_part(
+        "poly1305 context dropped",
+        &key,
+        &with_limbs(&key),
+        |s, _| {
+            let mut context = poly1305::Context::new(HeapKey(s));
+            context.update(&[7; 100]);
+            black_box(&context);
+        },
+    );
+    // `finish` takes the context by value, so its old place keeps a copy, which only the caller can
+    // wipe. This does so: what is found now was left by the crate.
+    check_part(
+        "poly1305 context finished",
+        &key,
+        &with_limbs(&key),
+        |s, _| {
+            let mut context = ManuallyDrop::new(poly1305::Context::new(HeapKey(s)));
+            context.update(&[7; 100]);
+            // SAFETY: the context is not used again.
+            let tag = unsafe { ManuallyDrop::take(&mut context) }.finish();
+            black_box(tag);
+            let place = (&raw mut context).cast::<u8>();
+            for i in 0..size_of_val(&context) {
+                // SAFETY: a byte of `context`, whose value was taken out.
+                unsafe { place.add(i).write_volatile(0) };
+            }
+            black_box(place);
+        },
+    );
+    check_part("hmac key sha256", &key, &with_pads(&key), |s, _| {
+        black_box(&hmac::Key::<Sha256>::new(s));
+    });
+    check_part("hmac key sha512", &key, &with_pads(&key), |s, _| {
+        black_box(&hmac::Key::<Sha512>::new(s));
+    });
+    check("hmac sign", &key, |s, _| {
         black_box(hmac::sign(&hmac::Key::<Sha256>::new(s), b"message"));
     });
-    check("hkdf", &secret(32), |s, out| {
+    check_part("hmac sha1", &key, &with_pads(&key), |s, _| {
+        black_box(sha1::hmac_sha1(s, b"message"));
+    });
+    let prk = hmac::sign(&hmac::Key::<Sha256>::new(b"salt"), &key);
+    let part = [&key[..], &with_pads(prk.as_bytes())[..]].concat();
+    check_part("hkdf extract", &key, &part, |s, _| {
+        black_box(&hkdf::extract::<Sha256>(b"salt", s));
+    });
+    check_part("hkdf expand", &key, &with_pads(&key), |s, out| {
         out.resize(64, 0);
-        let prk = hkdf::extract::<Sha256>(b"salt", s);
+        let prk = hkdf::Prk::<Sha256>::from_secret(s);
         prk.expand(&[b"info"], out).unwrap();
     });
     check("aes256 key and block", &secret(32), |s, _| {
@@ -426,35 +532,80 @@ fn main() {
         black_box(data);
     });
     // The round keys start with the key. The lengths reach every kernel and every kind of rest.
+    // The one-time key of Poly1305 is as secret as the key.
+    let key = secret(32);
+    let block = chacha20::keystream_block(HeapKey(&key), 0, [1; 12]);
+    let both = [&key[..], &with_limbs(&block[..32])[..]].concat();
+    let with_hash_key = with_hash_key(&key);
+    let with_message_key = with_message_key(&key);
     for len in LENGTHS {
         LEN.store(len, Ordering::Relaxed);
-        check(&format!("aes256gcm seal {len}"), &secret(32), |s, out| {
-            out.resize(LEN.load(Ordering::Relaxed), 7);
-            let key = aes_gcm::Aes256Gcm::from_slice(s);
-            let key = key.as_ref().unwrap();
-            black_box(key.seal_in_place_detached(&[1; 12], b"aad", out).unwrap());
-            out.clear();
-        });
+        check_part(
+            &format!("aes256gcm seal {len}"),
+            &key,
+            &with_hash_key,
+            |s, out| {
+                out.resize(LEN.load(Ordering::Relaxed), 7);
+                let key = aes_gcm::Aes256Gcm::from_slice(s);
+                let key = key.as_ref().unwrap();
+                black_box(key.seal_in_place_detached(&[1; 12], b"aad", out).unwrap());
+                out.clear();
+            },
+        );
         check(&format!("chacha20 {len}"), &secret(32), |s, out| {
             out.resize(LEN.load(Ordering::Relaxed), 7);
             chacha20::apply_keystream(HeapKey(s), [1; 12], 1, out).unwrap();
             out.clear();
         });
+        check_part(
+            &format!("xchacha20poly1305 seal {len}"),
+            &key,
+            &with_message_key,
+            |s, out| {
+                out.resize(LEN.load(Ordering::Relaxed), 7);
+                let key = xchapoly::Key::copy_from_slice(s);
+                let key = key.as_ref().unwrap();
+                black_box(key.seal_in_place_detached(&[1; 24], b"aad", out).unwrap());
+                out.clear();
+            },
+        );
+        check_part(
+            &format!("xchacha20poly1305 open {len}"),
+            &key,
+            &with_message_key,
+            |s, out| {
+                out.resize(LEN.load(Ordering::Relaxed), 7);
+                let key = xchapoly::Key::copy_from_slice(s);
+                let key = key.as_ref().unwrap();
+                let tag = xchapoly::Tag::new([0; 16]);
+                assert!(
+                    key.open_in_place_detached(&[1; 24], b"aad", out, &tag)
+                        .is_err()
+                );
+                out.clear();
+            },
+        );
         // A wrong tag: the message is decrypted all the same.
-        check(&format!("aes256gcm open {len}"), &secret(32), |s, out| {
-            out.resize(LEN.load(Ordering::Relaxed), 7);
-            let key = aes_gcm::Aes256Gcm::from_slice(s);
-            let key = key.as_ref().unwrap();
-            let tag = aes_gcm::Tag([0; 16]);
-            assert!(
-                key.open_in_place_detached(&[1; 12], b"aad", out, &tag)
-                    .is_err()
-            );
-            out.clear();
-        });
-        check(
+        check_part(
+            &format!("aes256gcm open {len}"),
+            &key,
+            &with_hash_key,
+            |s, out| {
+                out.resize(LEN.load(Ordering::Relaxed), 7);
+                let key = aes_gcm::Aes256Gcm::from_slice(s);
+                let key = key.as_ref().unwrap();
+                let tag = aes_gcm::Tag([0; 16]);
+                assert!(
+                    key.open_in_place_detached(&[1; 12], b"aad", out, &tag)
+                        .is_err()
+                );
+                out.clear();
+            },
+        );
+        check_part(
             &format!("chacha20poly1305 seal {len}"),
-            &secret(32),
+            &key,
+            &both,
             |s, out| {
                 out.resize(LEN.load(Ordering::Relaxed), 7);
                 let key = chapoly::Key::copy_from_slice(s);
@@ -464,9 +615,10 @@ fn main() {
                 out.clear();
             },
         );
-        check(
+        check_part(
             &format!("chacha20poly1305 open {len}"),
-            &secret(32),
+            &key,
+            &both,
             |s, out| {
                 out.resize(LEN.load(Ordering::Relaxed), 7);
                 let key = chapoly::Key::copy_from_slice(s);
@@ -513,7 +665,8 @@ fn main() {
     }
     let key = secret(32);
     let block = chacha20::keystream_block(HeapKey(&key), 0, [1; 12]);
-    let both = [&key[..], &with_tag_words(&block[..32])[..]].concat();
+    let one_time = &block[..32];
+    let both = [&key[..], &with_limbs(one_time), &tag_words(one_time)].concat();
     for len in [
         0, 16, 64, 100, 192, 193, 256, 300, 448, 512, 960, 1000, 1024, 1350, 2049, 3001,
     ] {

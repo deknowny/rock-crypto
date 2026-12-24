@@ -5,6 +5,9 @@ use core::fmt;
 use super::{BLOCK_LEN, OUTPUT_LEN, Sha1};
 use crate::zeroize;
 
+/// Stack that one call uses, overwritten afterwards.
+const WORK_STACK: usize = 2048;
+
 /// Streaming HMAC-SHA1 (RFC 2104 / FIPS 198-1) for legacy protocols.
 ///
 /// Keys of any length are accepted: keys longer than the 64-byte SHA-1 block
@@ -25,6 +28,12 @@ impl HmacSha1 {
     /// Creates an HMAC-SHA1 context keyed with `key`. Never fails.
     #[must_use]
     pub fn new(key: &[u8]) -> Self {
+        let _clear = zeroize::ClearStack::<WORK_STACK>;
+        Self::new_core(key)
+    }
+
+    #[inline(never)]
+    fn new_core(key: &[u8]) -> Self {
         let mut block = [0u8; BLOCK_LEN];
         if key.len() > BLOCK_LEN {
             let mut hashed = super::digest(key);
@@ -58,10 +67,19 @@ impl HmacSha1 {
     }
 
     /// Returns the 20-byte tag of the message absorbed so far.
+    // Not inlined: that can put more copies of the hash states in the caller.
+    #[inline(never)]
     #[must_use]
     pub fn finalize(self) -> [u8; OUTPUT_LEN] {
-        let Self { inner, mut outer } = self;
-        let mut inner_digest = inner.finalize();
+        let _clear = zeroize::ClearStack::<WORK_STACK>;
+        self.finalize_core()
+    }
+
+    /// Works on copies in its own frame, which is overwritten; `self` is wiped where it is.
+    #[inline(never)]
+    fn finalize_core(&self) -> [u8; OUTPUT_LEN] {
+        let mut outer = self.outer.clone();
+        let mut inner_digest = self.inner.clone().finalize();
         outer.update(&inner_digest);
         zeroize::bytes(&mut inner_digest);
         outer.finalize()

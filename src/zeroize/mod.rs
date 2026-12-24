@@ -275,26 +275,43 @@ fn clear_stack<const N: usize>() {
 
 /// Zeroes whole cache lines, or uses plain stores where that is not available: a call of the
 /// system's `memset` for one or two KiB took longer on an Apple M1 than sealing a short message.
+///
+/// The area has the alignment of the stack and not that of a line: the compiler would align a line
+/// by leaving up to 48 bytes above it, which nothing would overwrite.
 #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
 #[inline(never)]
 fn clear_stack<const N: usize>() {
-    #[repr(align(64))]
-    struct Lines<const N: usize>([core::mem::MaybeUninit<u8>; N]);
+    #[repr(align(16))]
+    struct Area<const N: usize>([core::mem::MaybeUninit<u8>; N]);
 
-    const { assert!(N > 0 && N.is_multiple_of(64)) };
-    let mut area = Lines([const { core::mem::MaybeUninit::<u8>::uninit() }; N]);
+    const { assert!(N >= 128 && N.is_multiple_of(64)) };
+    let mut area = Area([const { core::mem::MaybeUninit::<u8>::uninit() }; N]);
+    let start = area.0.as_mut_ptr();
     if zeroes_lines_of_64_bytes() {
-        // SAFETY: `DC ZVA` is permitted and zeroes the aligned 64 bytes around the address, all of
-        // them in `area`, whose `N` bytes are a multiple of that and aligned to it.
+        let to_line = (start as usize).wrapping_neg() % 64;
+        // SAFETY: plain stores write the first and the last 64 bytes of `area`. `DC ZVA` is
+        // permitted and zeroes the aligned 64 bytes around the address: `N - 64` bytes from the
+        // first line that starts in `area`, less than 64 bytes after its start, so they end inside.
+        // The bytes before and after them are among the first and the last 64.
         unsafe {
             core::arch::asm!(
+                "stp xzr, xzr, [{start}]",
+                "stp xzr, xzr, [{start}, #16]",
+                "stp xzr, xzr, [{start}, #32]",
+                "stp xzr, xzr, [{start}, #48]",
+                "stp xzr, xzr, [{last}]",
+                "stp xzr, xzr, [{last}, #16]",
+                "stp xzr, xzr, [{last}, #32]",
+                "stp xzr, xzr, [{last}, #48]",
                 "2:",
                 "dc zva, {at}",
                 "add {at}, {at}, #64",
                 "subs {left}, {left}, #64",
                 "b.ne 2b",
-                at = inout(reg) area.0.as_mut_ptr() => _,
-                left = inout(reg) N => _,
+                start = in(reg) start,
+                last = in(reg) start.add(N - 64),
+                at = inout(reg) start.add(to_line) => _,
+                left = inout(reg) N - 64 => _,
                 options(nostack),
             );
         }
@@ -311,7 +328,7 @@ fn clear_stack<const N: usize>() {
                 "add {at}, {at}, #64",
                 "subs {left}, {left}, #64",
                 "b.ne 2b",
-                at = inout(reg) area.0.as_mut_ptr() => _,
+                at = inout(reg) start => _,
                 left = inout(reg) N => _,
                 options(nostack),
             );

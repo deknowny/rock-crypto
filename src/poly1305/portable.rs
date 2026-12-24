@@ -113,7 +113,7 @@ impl Blocks {
         self.0.update(&block.to_le_bytes());
     }
 
-    pub(crate) fn finish(self) -> [u8; 16] {
+    pub(crate) fn finish(mut self) -> [u8; 16] {
         self.0.finish()
     }
 }
@@ -213,7 +213,7 @@ impl Context {
     /// 2. Canonically reduce the accumulator modulo `2^130 - 5`.
     /// 3. Add the 128-bit pad `s` and serialize the low 128 bits.
     #[inline]
-    pub(super) fn finish(mut self) -> [u8; 16] {
+    pub(super) fn finish(&mut self) -> [u8; 16] {
         if self.buffer_len != 0 {
             let mut block = pad_partial_block(self.buffer, self.buffer_len);
             self.process_block(&block, 0);

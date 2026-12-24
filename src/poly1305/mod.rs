@@ -240,7 +240,16 @@ where
     K: Into<Key>,
 {
     let key = key.into();
-    Tag(scalar::sign(&key.0, message))
+    let _clear = zeroize::ClearStack::<WORK_STACK>;
+    sign_core(&key.0, message)
+}
+
+/// Stack that one call uses, overwritten afterwards.
+const WORK_STACK: usize = 1024;
+
+#[inline(never)]
+fn sign_core(key: &[u8; KEY_LEN], message: &[u8]) -> Tag {
+    Tag(scalar::sign(key, message))
 }
 
 /// Verifies that `expected` is the Poly1305 tag for `message` under `key`.
@@ -277,13 +286,20 @@ impl Context {
     /// The key must not be reused with any other message. The constructor
     /// immediately clamps `r` in the backend state and copies the additive pad.
     /// The original key object is consumed and best-effort zeroized on drop.
-    #[inline]
+    // Not inlined, here and in `finish`: that can put more copies of the state in the caller.
+    #[inline(never)]
     #[must_use]
     pub fn new<K>(key: K) -> Self
     where
         K: Into<Key>,
     {
         let key = key.into();
+        let _clear = zeroize::ClearStack::<WORK_STACK>;
+        Self::new_inner(&key)
+    }
+
+    #[inline(never)]
+    fn new_inner(key: &Key) -> Self {
         Self(scalar::Context::new(&key.0))
     }
 
@@ -295,18 +311,31 @@ impl Context {
     ///
     /// Calling `update` any number of times is equivalent to concatenating the
     /// inputs and authenticating them with [`sign`].
-    #[inline]
     pub fn update(&mut self, input: &[u8]) {
+        let _clear = zeroize::ClearStack::<WORK_STACK>;
+        self.update_core(input);
+    }
+
+    #[inline(never)]
+    fn update_core(&mut self, input: &[u8]) {
         self.0.update(input);
     }
 
     /// Finishes authentication and returns the Poly1305 tag.
     ///
     /// This consumes the context so the same one-time key state cannot be
-    /// accidentally finalized twice through this API.
-    #[inline]
+    /// accidentally finalized twice through this API. The compiler may keep a copy of the moved
+    /// context on the caller's stack; [`sign`] leaves none.
+    #[inline(never)]
     #[must_use]
-    pub fn finish(self) -> Tag {
+    pub fn finish(mut self) -> Tag {
+        let _clear = zeroize::ClearStack::<WORK_STACK>;
+        self.finish_inner()
+    }
+
+    /// Takes a reference, because a move leaves a copy. The context is of no use after this.
+    #[inline(never)]
+    fn finish_inner(&mut self) -> Tag {
         Tag(self.0.finish())
     }
 }

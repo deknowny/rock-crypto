@@ -216,7 +216,7 @@ impl Context {
 
     /// Pads the buffered partial block, reduces fully and adds the pad.
     #[inline]
-    pub(super) fn finish(mut self) -> [u8; 16] {
+    pub(super) fn finish(&mut self) -> [u8; 16] {
         if self.buffer_len != 0 {
             let mut block = [0u8; 16];
             block[..self.buffer_len].copy_from_slice(&self.buffer[..self.buffer_len]);
