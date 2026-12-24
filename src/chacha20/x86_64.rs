@@ -97,55 +97,62 @@ fn by_8(x: __m256i) -> __m256i {
     _mm256_shuffle_epi8(x, bytes)
 }
 
-/// The four quarter rounds of one round, step by step side by side.
+/// A round of the quarter rounds on the given words: the steps of all four side by side.
 macro_rules! round {
-    ($x:ident, $diagonal:ident, $by_16:path, $by_12:path, $by_8:path, $by_7:path) => {
-        // Column i takes the words of its row from i, or for a diagonal from i + row.
-        let shift = usize::from($diagonal);
-        let index = |row: usize, i: usize| 4 * row + (i + row * shift) % 4;
-        for i in 0..4 {
-            $x[i] = _mm256_add_epi32($x[i], $x[index(1, i)]);
-            $x[index(3, i)] = $by_16(_mm256_xor_si256($x[index(3, i)], $x[i]));
-        }
-        for i in 0..4 {
-            $x[index(2, i)] = _mm256_add_epi32($x[index(2, i)], $x[index(3, i)]);
-            $x[index(1, i)] = $by_12(_mm256_xor_si256($x[index(1, i)], $x[index(2, i)]));
-        }
-        for i in 0..4 {
-            $x[i] = _mm256_add_epi32($x[i], $x[index(1, i)]);
-            $x[index(3, i)] = $by_8(_mm256_xor_si256($x[index(3, i)], $x[i]));
-        }
-        for i in 0..4 {
-            $x[index(2, i)] = _mm256_add_epi32($x[index(2, i)], $x[index(3, i)]);
-            $x[index(1, i)] = $by_7(_mm256_xor_si256($x[index(1, i)], $x[index(2, i)]));
-        }
+    (
+        $x:ident, $by_16:path, $by_12:path, $by_8:path, $by_7:path,
+        $($a:literal $b:literal $c:literal $d:literal),*
+    ) => {
+        $(
+            $x[$a] = _mm256_add_epi32($x[$a], $x[$b]);
+            $x[$d] = $by_16(_mm256_xor_si256($x[$d], $x[$a]));
+        )*
+        $(
+            $x[$c] = _mm256_add_epi32($x[$c], $x[$d]);
+            $x[$b] = $by_12(_mm256_xor_si256($x[$b], $x[$c]));
+        )*
+        $(
+            $x[$a] = _mm256_add_epi32($x[$a], $x[$b]);
+            $x[$d] = $by_8(_mm256_xor_si256($x[$d], $x[$a]));
+        )*
+        $(
+            $x[$c] = _mm256_add_epi32($x[$c], $x[$d]);
+            $x[$b] = $by_7(_mm256_xor_si256($x[$b], $x[$c]));
+        )*
     };
 }
 
 #[inline]
 #[target_feature(enable = "avx2")]
-fn round_avx2(x: &mut Words, diagonal: bool) {
-    round!(
-        x,
-        diagonal,
-        by_16,
-        by_shifts::<12, 20>,
-        by_8,
-        by_shifts::<7, 25>
-    );
+fn round_avx2<const DIAGONAL: bool>(x: &mut Words) {
+    if DIAGONAL {
+        round!(
+            x, by_16, by_shifts::<12, 20>, by_8, by_shifts::<7, 25>,
+            0 5 10 15, 1 6 11 12, 2 7 8 13, 3 4 9 14
+        );
+    } else {
+        round!(
+            x, by_16, by_shifts::<12, 20>, by_8, by_shifts::<7, 25>,
+            0 4 8 12, 1 5 9 13, 2 6 10 14, 3 7 11 15
+        );
+    }
 }
 
 #[inline]
 #[target_feature(enable = "avx2,avx512f,avx512vl")]
-fn round_avx512(x: &mut Words, diagonal: bool) {
-    round!(
-        x,
-        diagonal,
-        _mm256_rol_epi32::<16>,
-        _mm256_rol_epi32::<12>,
-        _mm256_rol_epi32::<8>,
-        _mm256_rol_epi32::<7>
-    );
+fn round_avx512<const DIAGONAL: bool>(x: &mut Words) {
+    use _mm256_rol_epi32 as rol;
+    if DIAGONAL {
+        round!(
+            x, rol::<16>, rol::<12>, rol::<8>, rol::<7>,
+            0 5 10 15, 1 6 11 12, 2 7 8 13, 3 4 9 14
+        );
+    } else {
+        round!(
+            x, rol::<16>, rol::<12>, rol::<8>, rol::<7>,
+            0 4 8 12, 1 5 9 13, 2 6 10 14, 3 7 11 15
+        );
+    }
 }
 
 /// The keystream of a group as words, and the counter after it.
@@ -160,15 +167,20 @@ unsafe fn keystream<const ROL: bool>(state: &mut State, side: &mut impl Side) ->
     state[12] = state[12].wrapping_add(LANES as u32);
     let mut x = input;
     for pair in 0..ROUNDS / 2 {
-        for half in 0..2 {
-            if ROL {
-                // SAFETY: the caller guarantees the features.
-                unsafe { round_avx512(&mut x, half == 1) };
-            } else {
-                round_avx2(&mut x, half == 1);
-            }
-            side.round(2 * pair + half);
+        if ROL {
+            // SAFETY: the caller guarantees the features, here and below.
+            unsafe { round_avx512::<false>(&mut x) };
+        } else {
+            round_avx2::<false>(&mut x);
         }
+        side.round(2 * pair);
+        if ROL {
+            // SAFETY: see above.
+            unsafe { round_avx512::<true>(&mut x) };
+        } else {
+            round_avx2::<true>(&mut x);
+        }
+        side.round(2 * pair + 1);
     }
     for (word, start) in x.iter_mut().zip(&input) {
         *word = _mm256_add_epi32(*word, *start);

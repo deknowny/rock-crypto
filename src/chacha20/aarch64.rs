@@ -15,10 +15,10 @@
 //! and branches depend on lengths alone.
 
 use core::arch::aarch64::{
-    uint32x4_t, vaddq_u32, vdupq_n_u32, veorq_u8, veorq_u32, vld1q_u8, vld1q_u32, vqtbl1q_u8,
-    vreinterpretq_u8_u32, vreinterpretq_u8_u64, vreinterpretq_u16_u32, vreinterpretq_u32_u8,
-    vreinterpretq_u32_u16, vreinterpretq_u64_u32, vrev32q_u16, vshlq_n_u32, vsriq_n_u32, vst1q_u8,
-    vzip1q_u32, vzip1q_u64, vzip2q_u32, vzip2q_u64,
+    uint8x16_t, uint32x4_t, vaddq_u32, vdupq_n_u32, veorq_u8, veorq_u32, vld1q_u8, vld1q_u32,
+    vqtbl1q_u8, vreinterpretq_u8_u32, vreinterpretq_u8_u64, vreinterpretq_u16_u32,
+    vreinterpretq_u32_u8, vreinterpretq_u32_u16, vreinterpretq_u64_u32, vrev32q_u16, vshlq_n_u32,
+    vsriq_n_u32, vst1q_u8, vzip1q_u32, vzip1q_u64, vzip2q_u32, vzip2q_u64,
 };
 
 use super::kernel::{Idle, Kernel, ROUNDS, Side};
@@ -70,37 +70,47 @@ fn spread(state: &State) -> Words {
     words
 }
 
-/// The four quarter rounds of one round, step by step side by side.
+/// Rotates every word to the left by 16.
 #[inline]
 #[target_feature(enable = "neon")]
-fn round_neon(x: &mut Words, diagonal: bool) {
-    // Column i takes the words of its row from i, or for a diagonal from i + row.
-    let shift = usize::from(diagonal);
-    let index = |row: usize, i: usize| 4 * row + (i + row * shift) % 4;
-    let bytes: [u8; 16] = [3, 0, 1, 2, 7, 4, 5, 6, 11, 8, 9, 10, 15, 12, 13, 14];
-    // SAFETY: `bytes` is 16 readable bytes.
-    let left_by_8 = unsafe { vld1q_u8(bytes.as_ptr()) };
+fn left_16(x: uint32x4_t) -> uint32x4_t {
+    vreinterpretq_u32_u16(vrev32q_u16(vreinterpretq_u16_u32(x)))
+}
 
-    for i in 0..4 {
-        x[i] = vaddq_u32(x[i], x[index(1, i)]);
-        let y = veorq_u32(x[index(3, i)], x[i]);
-        x[index(3, i)] = vreinterpretq_u32_u16(vrev32q_u16(vreinterpretq_u16_u32(y)));
-    }
-    for i in 0..4 {
-        x[index(2, i)] = vaddq_u32(x[index(2, i)], x[index(3, i)]);
-        let y = veorq_u32(x[index(1, i)], x[index(2, i)]);
-        x[index(1, i)] = vsriq_n_u32::<20>(vshlq_n_u32::<12>(y), y);
-    }
-    for i in 0..4 {
-        x[i] = vaddq_u32(x[i], x[index(1, i)]);
-        let y = veorq_u32(x[index(3, i)], x[i]);
-        x[index(3, i)] = vreinterpretq_u32_u8(vqtbl1q_u8(vreinterpretq_u8_u32(y), left_by_8));
-    }
-    for i in 0..4 {
-        x[index(2, i)] = vaddq_u32(x[index(2, i)], x[index(3, i)]);
-        let y = veorq_u32(x[index(1, i)], x[index(2, i)]);
-        x[index(1, i)] = vsriq_n_u32::<25>(vshlq_n_u32::<7>(y), y);
-    }
+/// Rotates every word to the left by 8: `bytes` says where each byte comes from.
+#[inline]
+#[target_feature(enable = "neon")]
+fn left_8(x: uint32x4_t, bytes: uint8x16_t) -> uint32x4_t {
+    vreinterpretq_u32_u8(vqtbl1q_u8(vreinterpretq_u8_u32(x), bytes))
+}
+
+/// Rotates every word to the left by `N`; `REST` is `32 - N`.
+#[inline]
+#[target_feature(enable = "neon")]
+fn left<const N: i32, const REST: i32>(x: uint32x4_t) -> uint32x4_t {
+    vsriq_n_u32::<REST>(vshlq_n_u32::<N>(x), x)
+}
+
+/// A round of the quarter rounds on the given words: the steps of all four side by side.
+macro_rules! round_neon {
+    ($x:ident, $bytes:ident, $($a:literal $b:literal $c:literal $d:literal),*) => {
+        $(
+            $x[$a] = vaddq_u32($x[$a], $x[$b]);
+            $x[$d] = left_16(veorq_u32($x[$d], $x[$a]));
+        )*
+        $(
+            $x[$c] = vaddq_u32($x[$c], $x[$d]);
+            $x[$b] = left::<12, 20>(veorq_u32($x[$b], $x[$c]));
+        )*
+        $(
+            $x[$a] = vaddq_u32($x[$a], $x[$b]);
+            $x[$d] = left_8(veorq_u32($x[$d], $x[$a]), $bytes);
+        )*
+        $(
+            $x[$c] = vaddq_u32($x[$c], $x[$d]);
+            $x[$b] = left::<7, 25>(veorq_u32($x[$b], $x[$c]));
+        )*
+    };
 }
 
 /// `x += y` for the words `x` and `y`, by number.
@@ -148,14 +158,23 @@ macro_rules! round_sve2 {
     };
 }
 
-/// [`round_neon`] with `XAR`.
+/// A column round, or a diagonal round if `DIAGONAL`.
 #[inline]
 #[target_feature(enable = "neon")]
-fn round_xar(x: &mut Words, diagonal: bool) {
-    if diagonal {
-        round_sve2!(x, 0 5 10 15, 1 6 11 12, 2 7 8 13, 3 4 9 14);
-    } else {
-        round_sve2!(x, 0 4 8 12, 1 5 9 13, 2 6 10 14, 3 7 11 15);
+fn round<const XAR: bool, const DIAGONAL: bool>(x: &mut Words, bytes: uint8x16_t) {
+    match (XAR, DIAGONAL) {
+        (false, false) => {
+            round_neon!(x, bytes, 0 4 8 12, 1 5 9 13, 2 6 10 14, 3 7 11 15);
+        }
+        (false, true) => {
+            round_neon!(x, bytes, 0 5 10 15, 1 6 11 12, 2 7 8 13, 3 4 9 14);
+        }
+        (true, false) => {
+            round_sve2!(x, 0 4 8 12, 1 5 9 13, 2 6 10 14, 3 7 11 15);
+        }
+        (true, true) => {
+            round_sve2!(x, 0 5 10 15, 1 6 11 12, 2 7 8 13, 3 4 9 14);
+        }
     }
 }
 
@@ -171,18 +190,19 @@ fn groups<const GROUPS: usize, const XAR: bool>(
         input[12] = vaddq_u32(input[12], vdupq_n_u32((step * LANES) as u32));
     }
     state[12] = state[12].wrapping_add((GROUPS * LANES) as u32);
+    let bytes: [u8; 16] = [3, 0, 1, 2, 7, 4, 5, 6, 11, 8, 9, 10, 15, 12, 13, 14];
+    // SAFETY: `bytes` is 16 readable bytes.
+    let bytes = unsafe { vld1q_u8(bytes.as_ptr()) };
     let mut x = input;
     for pair in 0..ROUNDS / 2 {
-        for half in 0..2 {
-            for x in &mut x {
-                if XAR {
-                    round_xar(x, half == 1);
-                } else {
-                    round_neon(x, half == 1);
-                }
-            }
-            side.round(2 * pair + half);
+        for x in &mut x {
+            round::<XAR, false>(x, bytes);
         }
+        side.round(2 * pair);
+        for x in &mut x {
+            round::<XAR, true>(x, bytes);
+        }
+        side.round(2 * pair + 1);
     }
     for (x, input) in x.iter_mut().zip(&input) {
         for (word, start) in x.iter_mut().zip(input) {
