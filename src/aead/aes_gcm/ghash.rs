@@ -44,6 +44,8 @@ fn polyval_key(h: &[u8; 16]) -> u128 {
 ///
 /// Secret; best-effort zeroized on drop by each variant.
 #[derive(Clone)]
+// Without an allocator the larger variant cannot be boxed.
+#[allow(clippy::large_enum_variant)]
 pub(super) enum Key {
     Portable(Portable),
     #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]

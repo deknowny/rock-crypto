@@ -298,7 +298,7 @@ const WORK_STACK: usize = 3072;
 
 /// Payloads below this length never reach the vector kernels and need less stack.
 const SHORT: usize = 256;
-const SHORT_WORK_STACK: usize = 1024;
+const SHORT_WORK_STACK: usize = 2048;
 
 /// Starts the RFC 8439 §2.8 MAC data: the padded AAD.
 fn start_tag(poly_key: poly1305::Key, aad: &[u8]) -> poly1305::Context {

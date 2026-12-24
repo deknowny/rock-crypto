@@ -9,7 +9,7 @@
 
 use std::hint::black_box;
 use std::mem::MaybeUninit;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use rock::aead::{aes_gcm, chacha20poly1305 as chapoly};
 use rock::sha2::Sha256;
@@ -19,6 +19,10 @@ const DEPTH: usize = 256 * 1024;
 const REGISTERS: usize = 32 * 16;
 
 static FAILED: AtomicBool = AtomicBool::new(false);
+
+const LENGTHS: [usize; 12] = [0, 16, 100, 127, 128, 255, 256, 300, 511, 512, 1350, 3001];
+/// The length for the operation, which cannot capture it.
+static LEN: AtomicUsize = AtomicUsize::new(0);
 
 #[inline(never)]
 fn paint() {
@@ -213,49 +217,57 @@ fn main() {
         cipher.as_ref().unwrap().encrypt_block(&mut block);
         black_box(block);
     });
-    // The round keys start with the key. Long enough for the vector kernels, with a tail.
-    check("aes256gcm", &secret(32), |s, out| {
-        out.resize(3001, 7);
-        let key = aes_gcm::Aes256Gcm::from_slice(s);
-        let key = key.as_ref().unwrap();
-        let tag = key.seal_in_place_detached(&[1; 12], b"aad", out).unwrap();
-        key.open_in_place_detached(&[1; 12], b"aad", out, &tag)
-            .unwrap();
-        out.clear();
-    });
-    check("aes256gcm short", &secret(32), |s, out| {
-        out.resize(100, 7);
-        let key = aes_gcm::Aes256Gcm::from_slice(s);
-        let sealed = key
-            .as_ref()
-            .unwrap()
-            .seal_in_place_detached(&[1; 12], b"aad", out);
-        black_box(sealed.unwrap());
-        out.clear();
-    });
-    // Long enough for the vector kernels, with a tail for the code after them.
-    check("chacha20poly1305", &secret(32), |s, out| {
-        out.resize(3001, 7);
-        let key = chapoly::Key::copy_from_slice(s);
-        let key = key.as_ref().unwrap();
-        let nonce = chapoly::Nonce::new([1; 12]);
-        let tag = key.seal_in_place_detached(nonce, b"aad", out).unwrap();
-        key.open_in_place_detached(nonce, b"aad", out, &tag)
-            .unwrap();
-        out.clear();
-    });
-    check("chacha20poly1305 short", &secret(32), |s, out| {
-        out.resize(255, 7);
-        let key = chapoly::Key::copy_from_slice(s);
-        let nonce = chapoly::Nonce::new([1; 12]);
-        black_box(
-            key.as_ref()
-                .unwrap()
-                .seal_in_place_detached(nonce, b"aad", out)
-                .unwrap(),
+    // The round keys start with the key. The lengths reach every kernel and every kind of rest.
+    for len in LENGTHS {
+        LEN.store(len, Ordering::Relaxed);
+        check(&format!("aes256gcm seal {len}"), &secret(32), |s, out| {
+            out.resize(LEN.load(Ordering::Relaxed), 7);
+            let key = aes_gcm::Aes256Gcm::from_slice(s);
+            let key = key.as_ref().unwrap();
+            black_box(key.seal_in_place_detached(&[1; 12], b"aad", out).unwrap());
+            out.clear();
+        });
+        // A wrong tag: the message is decrypted all the same.
+        check(&format!("aes256gcm open {len}"), &secret(32), |s, out| {
+            out.resize(LEN.load(Ordering::Relaxed), 7);
+            let key = aes_gcm::Aes256Gcm::from_slice(s);
+            let key = key.as_ref().unwrap();
+            let tag = aes_gcm::Tag([0; 16]);
+            assert!(
+                key.open_in_place_detached(&[1; 12], b"aad", out, &tag)
+                    .is_err()
+            );
+            out.clear();
+        });
+        check(
+            &format!("chacha20poly1305 seal {len}"),
+            &secret(32),
+            |s, out| {
+                out.resize(LEN.load(Ordering::Relaxed), 7);
+                let key = chapoly::Key::copy_from_slice(s);
+                let key = key.as_ref().unwrap();
+                let nonce = chapoly::Nonce::new([1; 12]);
+                black_box(key.seal_in_place_detached(nonce, b"aad", out).unwrap());
+                out.clear();
+            },
         );
-        out.clear();
-    });
+        check(
+            &format!("chacha20poly1305 open {len}"),
+            &secret(32),
+            |s, out| {
+                out.resize(LEN.load(Ordering::Relaxed), 7);
+                let key = chapoly::Key::copy_from_slice(s);
+                let key = key.as_ref().unwrap();
+                let nonce = chapoly::Nonce::new([1; 12]);
+                let tag = chapoly::Tag::new([0; 16]);
+                assert!(
+                    key.open_in_place_detached(nonce, b"aad", out, &tag)
+                        .is_err()
+                );
+                out.clear();
+            },
+        );
+    }
 
     assert!(
         !FAILED.load(Ordering::Relaxed),

@@ -502,7 +502,7 @@ fn groups512<const R: usize, const OPEN: bool>(
                 } else {
                     let index = if ROUND < 5 { ROUND - 1 } else { ROUND - 2 } % LANES;
                     let mut four = reverse512(load512(&source[index]));
-                    if index % 4 == 0 {
+                    if index.is_multiple_of(4) {
                         four = _mm512_xor_si512(four, _mm512_zextsi128_si512(y));
                     }
                     acc.mul_add(

@@ -82,8 +82,12 @@ fn counter_block(nonce: &[u8; NONCE_LEN], counter: u32) -> [u8; BLOCK_LEN] {
 }
 
 /// Stack that sealing and opening use, overwritten afterwards: the kernels keep round keys, key
-/// powers and the keystream there.
-const WORK_STACK: usize = 1024;
+/// powers and the keystream there. The frames of the wide kernels add up to about 2 KiB.
+const WORK_STACK: usize = 3072;
+
+/// Payloads below this length never reach the wide kernels and need less stack.
+const SHORT: usize = 256;
+const SHORT_WORK_STACK: usize = 1536;
 
 /// Encrypts or decrypts `in_out` and returns the tag over `aad` and the ciphertext. The caller
 /// has checked the length.
@@ -123,6 +127,10 @@ fn seal(
     in_out: &mut [u8],
 ) -> Result<Tag, Error> {
     check_len(in_out)?;
+    if in_out.len() < SHORT {
+        let _clear = zeroize::ClearStack::<SHORT_WORK_STACK>;
+        return Ok(Tag(crypt::<false>(cipher, ghash, nonce, aad, in_out)));
+    }
     let _clear = zeroize::ClearStack::<WORK_STACK>;
     Ok(Tag(crypt::<false>(cipher, ghash, nonce, aad, in_out)))
 }
@@ -136,7 +144,23 @@ fn open(
     tag: &Tag,
 ) -> Result<(), Error> {
     check_len(in_out)?;
+    if in_out.len() < SHORT {
+        let _clear = zeroize::ClearStack::<SHORT_WORK_STACK>;
+        return open_checked(cipher, ghash, nonce, aad, in_out, tag);
+    }
     let _clear = zeroize::ClearStack::<WORK_STACK>;
+    open_checked(cipher, ghash, nonce, aad, in_out, tag)
+}
+
+#[inline(never)]
+fn open_checked(
+    cipher: &impl BlockCipher,
+    ghash: &ghash::Key,
+    nonce: &[u8; NONCE_LEN],
+    aad: &[u8],
+    in_out: &mut [u8],
+    tag: &Tag,
+) -> Result<(), Error> {
     // Until the comparison the plaintext stays inside this function.
     let mut expected = crypt::<true>(cipher, ghash, nonce, aad, in_out);
     let ok = crate::constant_time_eq(&expected, &tag.0);
