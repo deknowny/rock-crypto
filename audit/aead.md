@@ -5,21 +5,24 @@ Covers `src/aead/`.
 ## ChaCha20-Poly1305 (`src/aead/chacha20poly1305/`)
 
 RFC 8439 §2.8 composed from `crate::chacha20` and `crate::poly1305`; no new
-arithmetic.
+arithmetic. One function, `crypt_core`, seals and opens with every kernel, the
+portable code included.
 
 - Poly1305 one-time key: first 32 bytes of ChaCha20 block 0. The keystream
-  buffer and the stack slot left by the move into `poly1305::Key` are covered
-  by the `ClearStack` of the caller.
+  buffer and the state of Poly1305 are covered by the `ClearStack` of the caller;
+  neither wipes itself. `ct-check` (`residue`) searches the stack for the key, for
+  the one-time key and for the words made of its `r`.
 - Payload: ChaCha20 from counter 1. `MAX_IN_OUT_LEN = (2^32 - 1) * 64`; the
-  length check runs before anything is written, and `chacha20::apply_keystream`
-  independently enforces the counter range.
-- MAC data: `aad || pad16 || ct || pad16 || le64(len(aad)) || le64(len(ct))`
-  streamed through `poly1305::Context` (no concatenation buffer).
-- First blocks: the one-time key needs block 0, and vector code makes four
-  blocks in about the time of one, so blocks 1 to 3 encrypt the start of the
-  payload: all of it up to 192 bytes, otherwise the whole blocks that would
-  not have filled a group of the interleaved kernels. On x86_64 a payload of
-  193 to 448 bytes takes blocks 0 to 7 from one call of the eight-block kernel.
+  length check runs before anything is written.
+- MAC data: `aad || pad16 || ct || pad16 || le64(len(aad)) || le64(len(ct))`.
+  A last short block of the data is read as a number, which pads it with zeros.
+- A message of n whole blocks and a rest is split into the first `n mod g` blocks,
+  whole groups of g blocks, and the rest. The start and the rest are encrypted with
+  the batch that also makes block 0, the groups by the kernels that interleave
+  Poly1305 (see `audit/chacha20.md`). A message that fits the batch has no groups.
+- Order of hashing, start, groups, rest: when sealing each part is hashed after it
+  is encrypted, when opening before it is decrypted. Every byte goes once through
+  `Blocks::absorb` or a kernel.
 - `open_in_place_detached` computes the tag over the ciphertext, compares with
   `crate::constant_time_eq`, and on mismatch zeroes the entire buffer and
   returns `Error::AuthenticationFailed`. The interleaved kernels (see
@@ -44,6 +47,8 @@ arithmetic.
 - Tampering: every bit of ciphertext, tag, AAD and nonce; wrong key;
   truncated/extended AAD and ciphertext; bytes moved between AAD and
   ciphertext; all-zero tag. Every case fails and leaves a zeroed buffer.
+- Every kernel of the CPU against ring at every length up to 2200 bytes and around
+  group borders above, and with a changed bit in every block.
 - Length limit via `check_len_value` (a 256 GiB buffer cannot be allocated).
 
 ### Performance (Apple M-series, aarch64-apple-darwin, default `asm`)
@@ -58,11 +63,8 @@ jobs (heavy lane, not idle):
 | 1 KiB | 2063 | 1505 | 1.37x |
 | 16 KiB | 29216 | 21893 | 1.33x |
 
-The gap is Poly1305: on AArch64 rock has only the portable Poly1305 backend
-(asm exists for x86_64 only), while ring uses a fused ChaCha20-Poly1305 NEON
-kernel. A 16 KiB seal is ~1.78 ns/byte for rock; ChaCha20 alone is well below
-that. Next steps, in order of payoff: an AArch64 Poly1305 kernel, then a
-fused single-pass seal/open that interleaves keystream and MAC.
+This was before the kernels that interleave both parts. `README.md` has the
+current comparison.
 
 ## Constant-time check (dudect)
 

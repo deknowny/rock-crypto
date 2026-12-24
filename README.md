@@ -46,8 +46,8 @@ primitive are in `audit/*.md`.
 | `blake3` | BLAKE3: hash, keyed hash, key derivation | portable | for short inputs; the designers' vectors |
 | `sha2` | SHA-224, SHA-256, SHA-384, SHA-512 | portable, AArch64 SHA2/SHA512 instructions, x86_64 SHA extensions (SHA-224/256) | |
 | `hmac`, `hkdf` | HMAC, HKDF (RFC 2104, RFC 5869) | generic over `hash::Hash` | constant-time tag check |
-| `chacha20` | ChaCha20 (RFC 8439) | portable, AArch64 NEON, x86_64 SIMD | |
-| `poly1305` | Poly1305 (RFC 8439) | portable | |
+| `chacha20` | ChaCha20 (RFC 8439) | portable, AArch64 NEON and SVE2, x86_64 SSE2, AVX2 and AVX-512 | |
+| `poly1305` | Poly1305 (RFC 8439) | portable; AVX-512 IFMA in the AEAD | |
 | `aead` | ChaCha20-Poly1305, XChaCha20-Poly1305, AES-128/256-GCM | composes the above; GHASH on AArch64 PMULL and x86_64 PCLMULQDQ, else constant-time portable (BearSSL ctmul64 construction) | zeroes output on failure |
 | `aes` | AES-128/256 block, IGE, CTR (seekable), CBC | bitsliced constant-time portable, AArch64 AES instructions, x86_64 AES-NI | IGE decryption can hash the plaintext with SHA-256 in the same pass |
 | `x25519` | X25519 (RFC 7748) | portable | rejects all-zero shared secret |
@@ -112,7 +112,7 @@ omit `asm` or enable `portable`.
 
 Measured by the `bench.yml` workflow on GitHub runners (Rust 1.100.1, `--release`): x86_64 — `ubuntu-latest`,
 AArch64 Linux — `ubuntu-24.04-arm`, Apple Silicon — `macos-latest` (macos-26-arm64). The Linux columns
-show 2026-12-13 → 2026-12-23, the P-256 rows 2026-12-13 → 2026-12-24. The Apple Silicon column is from 2026-12-13, before the hardware
+show 2026-12-13 → 2026-12-23, the P-256 and ChaCha20-Poly1305 rows 2026-12-13 → 2026-12-24. The Apple Silicon column is from 2026-12-13, before the hardware
 kernels of 2026-12-23, except for the second numbers of the P-256 rows. The x86_64 runners of the two dates had different CPUs, so a small change in
 that column means nothing.
 
@@ -126,8 +126,8 @@ CSVs are in the `bench.yml` run logs.
 | --- | --- | ---: | ---: | ---: |
 | SHA-256, 16 KiB | ring | 7.37× → 1.00× | 1.30× → 1.02× | 1.14× |
 | SHA-512, 16 KiB | ring | 1.49× → 1.37× | 1.02× → 1.03× | 0.99× |
-| ChaCha20-Poly1305 seal, 64 B | ring | 1.29× → 1.85× | 1.82× → 1.74× | — |
-| ChaCha20-Poly1305 seal, 16 KiB | ring | 1.57× → 1.36× | 1.39× → 1.09× | — |
+| ChaCha20-Poly1305 seal, 64 B | ring | 1.29× → 1.13× | 1.82× → 0.94× | — |
+| ChaCha20-Poly1305 seal, 16 KiB | ring | 1.57× → 0.96× | 1.39× → 0.73× | — |
 | AES-256-CTR, 16 KiB | OpenSSL | 44.06× → 0.84× | 0.73× → 0.66× | 0.72× |
 | AES-256-IGE decrypt, 16 KiB | OpenSSL | 3.19× → 0.06× | 0.16× → 0.13× | 0.18× |
 | AES-256-IGE encrypt, 16 KiB | OpenSSL | 4.02× → 0.10× | 0.15× → 0.13× | 0.20× |
@@ -166,12 +166,19 @@ Takeaways:
 - Clearing the stack after an operation is part of these times. In one program on one x86_64 machine
   (Xeon 6975P-C), before and after: a new AES-256 key 0.83 → 0.94 µs, a new
   AES-256-GCM key 0.91 → 1.06 µs, X25519, P-256, P-384 and ML-KEM within 1%. ChaCha20-Poly1305 of
-  64 B did not change by more than 1% there either, so the larger ratio in the table is probably
-  due to the other CPU of that run.
-- ChaCha20-Poly1305 computes both parts in one pass on messages of 512 bytes (AArch64) or 1 KiB
-  (x86_64, AVX2) and more. The earlier figures for it here were wrong: the benchmark also timed a
-  copy and a checksum of the whole buffer. The table has the corrected ones; Apple Silicon was not
-  measured again.
+  64 B did not change by more than 1% there either.
+- ChaCha20-Poly1305 depends on the CPU, see the next table. The figures for it before 2026-12-23
+  were wrong: the benchmark also timed a copy and a checksum of the whole buffer. Apple Silicon has not
+  been measured again.
+
+ChaCha20-Poly1305, rock time / ring time in the same run, 2026-12-24, seal and open:
+
+| CPU | Kernel | 16 B | 64 B | 256 B | 1 KiB | 1350 B | 4 KiB | 16 KiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| EPYC 7763 | AVX2 | 1.15, 1.15 | 1.13, 1.14 | 1.32, 1.32 | 1.19, 1.05 | 1.02, 1.02 | 1.02, 0.97 | 0.96, 0.95 |
+| EPYC 9V45 | AVX-512 IFMA | 0.94, 0.94 | 0.96, 0.93 | 1.07, 1.05 | 0.81, 0.74 | 0.71, 0.69 | 0.54, 0.52 | 0.43, 0.43 |
+| Neoverse N2 | SVE2 | 0.94, 0.95 | 0.94, 0.96 | 0.79, 0.66 | 0.81, 0.73 | 0.77, 0.71 | 0.77, 0.74 | 0.73, 0.73 |
+| Neoverse V3 | SVE2 | 0.63, 0.68 | 0.65, 0.71 | 0.63, 0.55 | 0.64, 0.55 | 0.61, 0.54 | 0.60, 0.57 | 0.57, 0.56 |
 
 ### Constant time
 
@@ -228,18 +235,18 @@ this is no proof. Earlier versions had a dependence of the time of P-256 and P-3
 ### Poly1305
 
 Portable safe Rust: 44-bit limbs on 64-bit targets (`src/poly1305/wide.rs`), 26-bit limbs elsewhere
-(`src/poly1305/portable.rs`). There is no assembly backend.
+(`src/poly1305/portable.rs`). ChaCha20-Poly1305 has a state of its own in two 64-bit words
+(`src/poly1305/words.rs`), and on CPUs with AVX-512 IFMA absorbs eight blocks at once
+(`src/poly1305/ifma.rs`).
 
 See `audit/poly1305.md`.
 
 ### ChaCha20 Backend Policy
 
-ChaCha20 currently provides an RFC 8439 portable implementation and an AArch64
-NEON assembly backend (naked functions) when default `asm` is enabled. Rust owns counter
-overflow checks, tail handling, and key zeroization; the AArch64 backend
-processes complete 4-block groups in assembly and falls back to the portable
-block function for the public-length tail. Portable-only builds use the safe
-Rust backend.
+ChaCha20 has a portable implementation of RFC 8439 and, with the default `asm`, vector kernels: 16
+blocks at once with AVX-512 IFMA, eight with AVX-512VL or AVX2, four with SSE2 or SVE2, and four to
+eight with NEON (naked functions). Rust owns counter overflow checks, tail handling, and key
+zeroization. Portable-only builds use the safe Rust backend.
 
 See `audit/chacha20.md`.
 
@@ -251,8 +258,8 @@ Dispatch uses runtime detection with `std` and target features without it.
 `hmac` and `hkdf` are generic over the
 sealed `hash::Hash` trait. `aead::chacha20poly1305` composes the existing
 ChaCha20 and Poly1305 primitives (RFC 8439), verifies tags in constant time and
-zeroes the buffer on authentication failure. On AArch64 and x86_64 with AVX2 long
-messages go through one kernel that computes both.
+zeroes the buffer on authentication failure. On AArch64 and x86_64 with AVX2 or AVX-512
+one kernel computes both for whole groups of blocks, and one batch makes all other blocks.
 
 See `audit/sha2.md`, `audit/hmac.md`, and `audit/aead.md`. Third-party test
 vectors and their licences are listed in `tests/data/README.md`.

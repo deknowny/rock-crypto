@@ -41,6 +41,9 @@ Not audited; not published. Licensed under MIT OR Apache-2.0.
   the tag.
 - Faster P-256: a precomputed table of the generator (18 KiB), Jacobian formulas, and field
   arithmetic of its own with assembly kernels on AArch64 and x86_64 (BMI2).
+- Faster ChaCha20-Poly1305: 16 blocks at once with AVX-512, `XAR` on CPUs with SVE2, one batch for all
+  blocks outside the groups, and Poly1305 in two 64-bit words or, with AVX-512 IFMA, on eight blocks
+  at once. ChaCha20 alone uses the new kernels for long messages too.
 - `aes::modes::ige_decrypt_sha256`: AES-IGE decryption and SHA-256 of the plaintext in one pass.
 - Faster Poly1305 on 64-bit targets, ML-KEM transform, Keccak and ECDSA verification; SHA-256 on
   AArch64 level with ring.

@@ -7,12 +7,11 @@ and 32-bit block counter. The public API exposes a one-block keystream helper
 and an in-place stream XOR helper.
 
 The portable backend is the source-of-truth backend. AArch64 default `asm`
-builds use `global_asm!` for the one-block keystream function and for a
-vendor-style multiblock stream-XOR kernel. x86_64 default `asm` builds use a
-Rust `core::arch` streaming backend: AVX2 handles complete 512-byte groups,
-SSE2 covers the 256-byte boundary, and portable Rust handles shorter buffers,
-tails, or CPUs without AVX2. Rust still owns key parsing, counter overflow
-checks, public-length tail selection, and key zeroization.
+builds have naked functions for one block and for streams of several blocks
+(`asm/aarch64/*.s`). The AEAD, and streams on x86_64 and on AArch64 with SVE2,
+use the kernels in `lanes.rs`, see "Kernels of the AEAD" below. Rust owns key
+parsing, counter overflow checks, public-length tail selection, and key
+zeroization.
 
 ## Constant-Time Notes
 
@@ -36,7 +35,7 @@ packed vector XOR/stores for the NEON blocks; the scalar block is XORed with
 fixed-offset word loads/stores.
 
 The x86_64 stream backend branches only on public message length and CPU
-features. Its AVX2/SSE2 kernels use fixed-lane add/xor/shift operations and
+features. Its AVX-512, AVX2 and SSE2 kernels use fixed-lane add/xor/shift operations and
 fixed output stores. They do not branch on key, nonce, counter, or message
 bytes. The x86_64 one-block public helper remains portable because single-block
 SIMD setup did not show a useful win.
@@ -253,9 +252,10 @@ What this implies for `rock`:
 
 The x86_64 code uses Rust `core::arch` intrinsics. Streaming dispatch is:
 
-- groups of 512 bytes on AVX2 CPUs: eight blocks, a register per state word;
+- groups of 1024 bytes on CPUs with AVX-512 IFMA (16 blocks), groups of 512
+  bytes with AVX-512VL or AVX2 (eight): a register per state word;
 - groups of 256 bytes and any shorter rest: four blocks. With AVX2 a register
-  holds a row of the state of two blocks (`xor_four` in `wide.rs`), without it a
+  holds a row of the state of two blocks (`rows!` in `lanes.rs`), without it a
   state word of four blocks (SSE2).
 
 There is no scalar path: with the dependencies between the rounds four blocks in
@@ -263,7 +263,7 @@ rows take about as long as one, so a rest of any length costs one call into a
 temporary 256-byte buffer, wiped afterwards. The counter may wrap in blocks past
 the end of the message, which are not used.
 
-SSE2 is baseline on x86_64; AVX2 is checked at run time.
+SSE2 is baseline on x86_64; the others are checked at run time.
 
 Before the four-block kernel in rows, on a Ryzen 9 9950X with
 `RUSTFLAGS="-C target-cpu=native"`, ns/byte:
@@ -327,19 +327,42 @@ Future AEAD work should add ChaCha20-Poly1305 round trips against `ring`,
 OpenSSL, AWS-LC, or BoringSSL, plus tamper/failure tests once authentication is
 wired in.
 
-## Kernels interleaved with Poly1305
+## Kernels of the AEAD
 
-`src/chacha20/asm/aarch64/fused.rs` (four blocks, NEON) and
-`src/chacha20/asm/x86_64/wide.rs` (eight blocks, AVX2) absorb Poly1305 block
-pairs between the double rounds. ChaCha20 uses the vector units and Poly1305
-the integer multiplier, so an out-of-order core runs them together. Sealing
-hashes the previous group, opening the current one before it is decrypted.
-They run from two groups on; the rest of a message takes the two passes.
+Written from RFC 8439 and the instruction references. `src/chacha20/kernel.rs`
+chooses them by CPU and length; `asm/vertical.rs` holds what does not depend on
+the registers, `asm/*/lanes.rs` the operations on them.
 
+| CPU | group | rounds |
+| --- | ---: | --- |
+| AVX-512 IFMA | 16 blocks | ZMM, `VPROLD` |
+| AVX-512VL | 8 | YMM, `VPROLD`, 32 registers |
+| AVX2 | 8 | YMM, registers assigned by hand in `asm!` |
+| SVE2 | 4 | `XAR` on the low 128 bits, whatever the vector length |
+| NEON | 4 | `REV32`, `TBL`, `SHL` and `SRI` |
+| other | 4 | SSE2 or portable code, not interleaved |
+
+A register holds a state word of all blocks of a group. Between the double
+rounds the kernel absorbs a part of the ciphertext with Poly1305, which uses the
+integer multiplier (with IFMA: the vector one). Sealing hashes the group before,
+opening the current one before it is decrypted.
+
+The blocks that fill no group come from one batch, together with block 0 for the
+key of the tag and the keystream for a partial block at the end: `[0, 1, ...,
+n mod g, n + 1]`. The kernels for a batch take any counters. A batch is computed
+whole; blocks past those used are never read.
+
+- Every message block has the counter of its position plus one, in the batch or
+  in a group. `check_len` keeps that below 2^32; counters of unused blocks may
+  wrap.
 - State indices are constants. With indices taken from arrays LLVM kept the
   state in memory, and the kernel was slower than two passes.
 - On AArch64 the shift and insert is written with `asm!`, because LLVM turns
-  the intrinsic into a shift and accumulate.
+  the intrinsic into a shift and accumulate. On x86_64 the shuffles that rotate
+  are, because LLVM replaced one of them with two.
 - No branch or address depends on the key, the keystream or the data.
-- `interleaved_kernels_match_ring_around_group_boundaries` compares sealing,
-  opening and rejection with ring at every group boundary.
+- Tried and dropped: hashing two groups behind when sealing; groups of five, six
+  and eight blocks on AArch64 (NEON with general registers, two sets of NEON
+  registers, and SVE2 with general registers).
+- `aead_kernels_match_single_blocks`, `every_kernel_matches_ring_at_every_length`
+  and `every_kernel_refuses_a_change_in_any_block` run every kernel the CPU has.
