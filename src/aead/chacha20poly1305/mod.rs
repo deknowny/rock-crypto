@@ -99,7 +99,7 @@ impl Key {
         let mut poly = start_tag(poly1305_key(&first), aad);
         let (start, rest) = in_out.split_at_mut(start_len::<FIRST>(len));
         xor_bytes(start, &first[chacha20::BLOCK_LEN..]);
-        poly.update(whole_blocks(start));
+        poly.update_inner(whole_blocks(start));
         let counter = counter_after(start.len());
         let done =
             chacha20::xor_and_authenticate::<false>(&self.0, &nonce, counter, rest, &mut poly);
@@ -112,7 +112,7 @@ impl Key {
                 rest,
             )
             .map_err(|_| Error::TooLong)?;
-            poly.update(whole_blocks(rest));
+            poly.update_inner(whole_blocks(rest));
         }
         Ok(finish_tag(poly, &in_out[len - len % 16..], aad.len(), len))
     }
@@ -161,7 +161,7 @@ impl Key {
         chacha20::first_blocks(&self.0, &nonce, used, &mut first);
         let mut poly = start_tag(poly1305_key(&first), aad);
         let start = start_len::<FIRST>(len);
-        poly.update(whole_blocks(&in_out[..start]));
+        poly.update_inner(whole_blocks(&in_out[..start]));
         // Each group is hashed before it is decrypted. Until the comparison
         // below the plaintext stays inside this function.
         let done = chacha20::xor_and_authenticate::<true>(
@@ -171,7 +171,7 @@ impl Key {
             &mut in_out[start..],
             &mut poly,
         );
-        poly.update(whole_blocks(&in_out[start + done..]));
+        poly.update_inner(whole_blocks(&in_out[start + done..]));
         let expected = finish_tag(poly, &in_out[len - len % 16..], aad.len(), len);
         if !crate::constant_time_eq(expected.as_bytes(), tag.as_bytes()) {
             in_out.fill(0);
@@ -328,12 +328,12 @@ fn start_tag(poly_key: poly1305::Key, aad: &[u8]) -> poly1305::Context {
     let mut context = poly1305::Context::new_inner(&poly_key);
     let (blocks, rest) = aad.as_chunks::<16>();
     if !blocks.is_empty() {
-        context.update(blocks.as_flattened());
+        context.update_inner(blocks.as_flattened());
     }
     if !rest.is_empty() {
         let mut block = [0u8; 16];
         block[..rest.len()].copy_from_slice(rest);
-        context.update(&block);
+        context.update_inner(&block);
     }
     context
 }
@@ -351,6 +351,6 @@ fn finish_tag(mut context: poly1305::Context, rest: &[u8], aad_len: usize, len: 
     blocks[16..24].copy_from_slice(&(aad_len as u64).to_le_bytes());
     blocks[24..].copy_from_slice(&(len as u64).to_le_bytes());
     let start = if rest.is_empty() { 16 } else { 0 };
-    context.update(&blocks[start..]);
+    context.update_inner(&blocks[start..]);
     Tag(*context.finish_inner().as_bytes())
 }

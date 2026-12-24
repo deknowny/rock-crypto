@@ -267,8 +267,19 @@ impl Context {
     ///
     /// Calling `update` any number of times is equivalent to concatenating the
     /// inputs and authenticating them with [`sign`].
-    #[inline]
     pub fn update(&mut self, input: &[u8]) {
+        let _clear = zeroize::ClearStack::<WORK_STACK>;
+        self.update_core(input);
+    }
+
+    #[inline(never)]
+    fn update_core(&mut self, input: &[u8]) {
+        self.0.update(input);
+    }
+
+    /// [`Self::update`] for the AEAD, which overwrites its stack itself.
+    #[inline]
+    pub(crate) fn update_inner(&mut self, input: &[u8]) {
         self.0.update(input);
     }
 
