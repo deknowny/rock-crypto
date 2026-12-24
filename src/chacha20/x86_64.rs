@@ -1,0 +1,303 @@
+//! ChaCha20 on YMM registers, eight blocks at a time: register `i` holds word `i` of all eight.
+//!
+//! In that layout a round is the same for all blocks and moves nothing between lanes; the words
+//! come back into order at the end. The 16 words, the shuffle masks and a temporary do not fit into
+//! the 16 registers of AVX2, so the compiler keeps some of them in memory. AVX-512VL has 32
+//! registers and a rotation instruction; registers of 512 bits would make more keystream than the
+//! integer units can authenticate in the same time.
+//!
+//! Between rounds the kernels run other work on the integer units. `audit/chacha20-rfc.md` has the
+//! counts behind this.
+//!
+//! Constant time: additions, XORs, rotations by fixed distances and fixed permutations; addresses
+//! and branches depend on lengths alone.
+
+use core::arch::x86_64::{
+    __m256i, _mm256_add_epi32, _mm256_loadu_si256, _mm256_or_si256, _mm256_permute2x128_si256,
+    _mm256_rol_epi32, _mm256_set1_epi32, _mm256_setr_epi8, _mm256_setr_epi32, _mm256_setzero_si256,
+    _mm256_shuffle_epi8, _mm256_slli_epi32, _mm256_srli_epi32, _mm256_storeu_si256,
+    _mm256_unpackhi_epi32, _mm256_unpackhi_epi64, _mm256_unpacklo_epi32, _mm256_unpacklo_epi64,
+    _mm256_xor_si256,
+};
+
+use super::kernel::{Idle, Kernel, ROUNDS, Side};
+use super::{BLOCK_LEN, State};
+use crate::poly1305::{self, Beside};
+
+/// Word `i` of eight blocks in register `i`.
+type Words = [__m256i; 16];
+
+/// Blocks in a group.
+const LANES: usize = 8;
+type Group = [[u8; BLOCK_LEN]; LANES];
+
+/// Blocks of the authenticator after each round. A group has 32, so the last rounds go without.
+const PER_ROUND: usize = 2;
+
+/// Permission to use AVX2 and BMI2, whose `MULX` serves the authenticator.
+#[derive(Clone, Copy)]
+pub(crate) struct Avx2(());
+
+/// Permission to use AVX-512 F and VL as well.
+#[derive(Clone, Copy)]
+pub(crate) struct Avx512Vl(());
+
+impl Avx2 {
+    #[inline]
+    pub(crate) fn detect() -> Option<Self> {
+        (crate::cpu::avx2() && crate::cpu::bmi2()).then_some(Self(()))
+    }
+}
+
+impl Avx512Vl {
+    #[inline]
+    pub(crate) fn detect() -> Option<Self> {
+        (crate::cpu::avx512vl() && Avx2::detect().is_some()).then_some(Self(()))
+    }
+}
+
+/// The words of the eight blocks from the counter in `state` on, before the rounds.
+#[inline]
+#[target_feature(enable = "avx2")]
+fn spread(state: &State) -> Words {
+    let mut words = [_mm256_setzero_si256(); 16];
+    for (word, value) in words.iter_mut().zip(state) {
+        *word = _mm256_set1_epi32(value.cast_signed());
+    }
+    words[12] = _mm256_add_epi32(words[12], _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7));
+    words
+}
+
+/// Rotates to the left by `N`; `REST` is `32 - N`.
+#[inline]
+#[target_feature(enable = "avx2")]
+fn by_shifts<const N: i32, const REST: i32>(x: __m256i) -> __m256i {
+    _mm256_or_si256(_mm256_slli_epi32::<N>(x), _mm256_srli_epi32::<REST>(x))
+}
+
+/// Rotates to the left by 16, a move of bytes.
+#[inline]
+#[target_feature(enable = "avx2")]
+fn by_16(x: __m256i) -> __m256i {
+    let bytes = _mm256_setr_epi8(
+        2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13, //
+        2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13,
+    );
+    _mm256_shuffle_epi8(x, bytes)
+}
+
+/// Rotates to the left by 8, a move of bytes.
+#[inline]
+#[target_feature(enable = "avx2")]
+fn by_8(x: __m256i) -> __m256i {
+    let bytes = _mm256_setr_epi8(
+        3, 0, 1, 2, 7, 4, 5, 6, 11, 8, 9, 10, 15, 12, 13, 14, //
+        3, 0, 1, 2, 7, 4, 5, 6, 11, 8, 9, 10, 15, 12, 13, 14,
+    );
+    _mm256_shuffle_epi8(x, bytes)
+}
+
+/// The four quarter rounds of one round, step by step side by side.
+macro_rules! round {
+    ($x:ident, $diagonal:ident, $by_16:path, $by_12:path, $by_8:path, $by_7:path) => {
+        // Column i takes the words of its row from i, or for a diagonal from i + row.
+        let shift = usize::from($diagonal);
+        let index = |row: usize, i: usize| 4 * row + (i + row * shift) % 4;
+        for i in 0..4 {
+            $x[i] = _mm256_add_epi32($x[i], $x[index(1, i)]);
+            $x[index(3, i)] = $by_16(_mm256_xor_si256($x[index(3, i)], $x[i]));
+        }
+        for i in 0..4 {
+            $x[index(2, i)] = _mm256_add_epi32($x[index(2, i)], $x[index(3, i)]);
+            $x[index(1, i)] = $by_12(_mm256_xor_si256($x[index(1, i)], $x[index(2, i)]));
+        }
+        for i in 0..4 {
+            $x[i] = _mm256_add_epi32($x[i], $x[index(1, i)]);
+            $x[index(3, i)] = $by_8(_mm256_xor_si256($x[index(3, i)], $x[i]));
+        }
+        for i in 0..4 {
+            $x[index(2, i)] = _mm256_add_epi32($x[index(2, i)], $x[index(3, i)]);
+            $x[index(1, i)] = $by_7(_mm256_xor_si256($x[index(1, i)], $x[index(2, i)]));
+        }
+    };
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn round_avx2(x: &mut Words, diagonal: bool) {
+    round!(
+        x,
+        diagonal,
+        by_16,
+        by_shifts::<12, 20>,
+        by_8,
+        by_shifts::<7, 25>
+    );
+}
+
+#[inline]
+#[target_feature(enable = "avx2,avx512f,avx512vl")]
+fn round_avx512(x: &mut Words, diagonal: bool) {
+    round!(
+        x,
+        diagonal,
+        _mm256_rol_epi32::<16>,
+        _mm256_rol_epi32::<12>,
+        _mm256_rol_epi32::<8>,
+        _mm256_rol_epi32::<7>
+    );
+}
+
+/// The keystream of a group as words, and the counter after it.
+///
+/// # Safety
+///
+/// `ROL` requires AVX-512 F and VL.
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn keystream<const ROL: bool>(state: &mut State, side: &mut impl Side) -> Words {
+    let input = spread(state);
+    state[12] = state[12].wrapping_add(LANES as u32);
+    let mut x = input;
+    for pair in 0..ROUNDS / 2 {
+        for half in 0..2 {
+            if ROL {
+                // SAFETY: the caller guarantees the features.
+                unsafe { round_avx512(&mut x, half == 1) };
+            } else {
+                round_avx2(&mut x, half == 1);
+            }
+            side.round(2 * pair + half);
+        }
+    }
+    for (word, start) in x.iter_mut().zip(&input) {
+        *word = _mm256_add_epi32(*word, *start);
+    }
+    x
+}
+
+/// Four words of each block: lane 0 of result `i` has them for block `i`, lane 1 for block `i + 4`.
+#[inline]
+#[target_feature(enable = "avx2")]
+fn four_words(x: &[__m256i; 4]) -> [__m256i; 4] {
+    let [a, b, c, d] = *x;
+    let (ab01, ab23) = (_mm256_unpacklo_epi32(a, b), _mm256_unpackhi_epi32(a, b));
+    let (cd01, cd23) = (_mm256_unpacklo_epi32(c, d), _mm256_unpackhi_epi32(c, d));
+    [
+        _mm256_unpacklo_epi64(ab01, cd01),
+        _mm256_unpackhi_epi64(ab01, cd01),
+        _mm256_unpacklo_epi64(ab23, cd23),
+        _mm256_unpackhi_epi64(ab23, cd23),
+    ]
+}
+
+/// Writes the keystream to the blocks, or XORs it into them.
+#[inline]
+#[target_feature(enable = "avx2")]
+fn output<const XOR: bool>(x: &Words, group: &mut Group) {
+    for (half, x) in x.as_chunks::<8>().0.iter().enumerate() {
+        let (quarters, _) = x.as_chunks::<4>();
+        let (front, back) = (four_words(&quarters[0]), four_words(&quarters[1]));
+        for i in 0..4 {
+            let low = _mm256_permute2x128_si256::<0x20>(front[i], back[i]);
+            let high = _mm256_permute2x128_si256::<0x31>(front[i], back[i]);
+            for (block, mut value) in [(i, low), (i + 4, high)] {
+                let bytes = &mut group[block].as_chunks_mut::<32>().0[half];
+                // SAFETY: `bytes` is 32 bytes to read and write; no alignment is required.
+                unsafe {
+                    if XOR {
+                        value = _mm256_xor_si256(value, _mm256_loadu_si256(bytes.as_ptr().cast()));
+                    }
+                    _mm256_storeu_si256(bytes.as_mut_ptr().cast(), value);
+                }
+            }
+        }
+    }
+}
+
+macro_rules! kernel {
+    ($name:ident, $permission:ident, $features:literal, $rol:literal) => {
+        mod $name {
+            use super::*;
+
+            impl Kernel<LANES> for $permission {
+                #[inline]
+                fn stream(self, state: &mut State, out: &mut Group, side: &mut impl Side) {
+                    // SAFETY: the value of `self` exists only where these features do. The same holds for
+                    // the functions below.
+                    unsafe { stream(state, out, side) }
+                }
+
+                #[inline]
+                fn xor(self, state: &mut State, groups: &mut [Group]) {
+                    // SAFETY: as in `stream`.
+                    unsafe { xor(state, groups) }
+                }
+
+                #[inline]
+                fn seal(self, state: &mut State, mac: &mut poly1305::State, groups: &mut [Group]) {
+                    // SAFETY: as in `stream`.
+                    unsafe { seal(state, mac, groups) }
+                }
+
+                #[inline]
+                fn open(self, state: &mut State, mac: &mut poly1305::State, groups: &mut [Group]) {
+                    // SAFETY: as in `stream`.
+                    unsafe { open(state, mac, groups) }
+                }
+            }
+
+            #[inline(never)]
+            #[target_feature(enable = $features)]
+            fn stream(state: &mut State, out: &mut Group, side: &mut impl Side) {
+                // SAFETY: this function has the features that `$rol` requires.
+                output::<false>(&unsafe { super::keystream::<$rol>(state, side) }, out);
+            }
+
+            #[inline(never)]
+            #[target_feature(enable = $features)]
+            fn xor(state: &mut State, groups: &mut [Group]) {
+                for group in groups {
+                    // SAFETY: as in `stream`.
+                    output::<true>(
+                        &unsafe { super::keystream::<$rol>(state, &mut Idle) },
+                        group,
+                    );
+                }
+            }
+
+            #[inline(never)]
+            #[target_feature(enable = $features)]
+            fn seal(state: &mut State, mac: &mut poly1305::State, groups: &mut [Group]) {
+                let Some((mut before, groups)) = groups.split_first_mut() else {
+                    return;
+                };
+                for group in groups {
+                    let mut side =
+                        Beside::<PER_ROUND>::new(mac, before.as_flattened().as_chunks().0);
+                    // SAFETY: as in `stream`.
+                    let x = unsafe { super::keystream::<$rol>(state, &mut side) };
+                    side.finish(mac);
+                    output::<true>(&x, group);
+                    before = group;
+                }
+            }
+
+            #[inline(never)]
+            #[target_feature(enable = $features)]
+            fn open(state: &mut State, mac: &mut poly1305::State, groups: &mut [Group]) {
+                for group in groups {
+                    let mut side =
+                        Beside::<PER_ROUND>::new(mac, group.as_flattened().as_chunks().0);
+                    // SAFETY: as in `stream`.
+                    let x = unsafe { super::keystream::<$rol>(state, &mut side) };
+                    side.finish(mac);
+                    output::<true>(&x, group);
+                }
+            }
+        }
+    };
+}
+
+kernel!(avx2, Avx2, "avx2,bmi2", false);
+kernel!(avx512, Avx512Vl, "avx2,bmi2,avx512f,avx512vl", true);

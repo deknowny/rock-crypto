@@ -13,7 +13,7 @@ on:
       what:
         description: Examples to run
         type: choice
-        options: [all, bench, dudect, timing, compare]
+        options: [all, bench, dudect, timing, compare, chacha]
         default: all
       only:
         description: "For compare: only the cases whose name contains this (or one of a,b,c)"
@@ -38,7 +38,7 @@ env:
 
 jobs:
   run:
-    if: inputs.what != 'timing' && inputs.what != 'compare'
+    if: ${{ !contains('timing compare chacha', inputs.what) }}
     name: ${{ inputs.what }} on ${{ inputs.runner }}
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 90
@@ -72,6 +72,20 @@ jobs:
         env:
           ROCK_BENCH_ONLY: ${{ inputs.only }}
           ROCK_BENCH_SIZES: ${{ inputs.sizes }}
+
+  chacha:
+    # ChaCha20-Poly1305 against ring. The second run on arm64 goes without SVE2, as most phones do.
+    if: inputs.what == 'chacha'
+    name: ChaCha20-Poly1305 and ring on ${{ inputs.runner }}
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - run: grep -m1 -E '^model name' /proc/cpuinfo || lscpu || sysctl -n machdep.cpu.brand_string
+      - run: cargo run --locked --release --example aead_ring_bench
+      - run: cargo run --locked --release --example aead_ring_bench --no-default-features --features asm
 
   timing:
     if: inputs.what == 'timing'

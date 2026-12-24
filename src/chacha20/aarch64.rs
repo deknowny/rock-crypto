@@ -1,0 +1,327 @@
+//! ChaCha20 on NEON registers, four blocks to a group: register `i` holds word `i` of all four.
+//!
+//! In that layout a round is the same for all blocks and moves nothing between lanes; the words
+//! come back into order at the end. An addition, an XOR and a rotation take two cycles each on the
+//! cores that this is for, and the 16 registers of a group give enough independent work for two
+//! vector units. A core with four can take two groups at once.
+//!
+//! With SVE2 one instruction, `XAR`, does an XOR and a rotation. It works on the NEON registers as
+//! the low 128 bits of the SVE registers, whatever their length, so the rest of the code is the same.
+//!
+//! Between rounds the kernels run other work, given as a closure, on the integer units.
+//! `audit/chacha20-rfc.md` has the counts behind this.
+//!
+//! Constant time: additions, XORs, rotations by fixed distances and fixed permutations; addresses
+//! and branches depend on lengths alone.
+
+use core::arch::aarch64::{
+    uint32x4_t, vaddq_u32, vdupq_n_u32, veorq_u8, veorq_u32, vld1q_u8, vld1q_u32, vqtbl1q_u8,
+    vreinterpretq_u8_u32, vreinterpretq_u8_u64, vreinterpretq_u16_u32, vreinterpretq_u32_u8,
+    vreinterpretq_u32_u16, vreinterpretq_u64_u32, vrev32q_u16, vshlq_n_u32, vsriq_n_u32, vst1q_u8,
+    vzip1q_u32, vzip1q_u64, vzip2q_u32, vzip2q_u64,
+};
+
+use super::kernel::{Idle, Kernel, ROUNDS, Side};
+use super::{BLOCK_LEN, State};
+use crate::poly1305::{self, Beside};
+
+/// Word `i` of four blocks in register `i`.
+type Words = [uint32x4_t; 16];
+
+/// Blocks in one group of registers.
+const LANES: usize = 4;
+
+/// Blocks at a time with [`Neon`]: the cores of Apple have four vector units.
+pub(crate) const NEON_BLOCKS: usize = if cfg!(target_vendor = "apple") { 8 } else { 4 };
+
+/// Permission to use NEON.
+#[derive(Clone, Copy)]
+pub(crate) struct Neon(());
+
+/// Permission to use SVE2 and NEON.
+#[derive(Clone, Copy)]
+pub(crate) struct Sve2(());
+
+impl Neon {
+    #[inline]
+    pub(crate) fn detect() -> Option<Self> {
+        crate::cpu::neon().then_some(Self(()))
+    }
+}
+
+impl Sve2 {
+    #[inline]
+    pub(crate) fn detect() -> Option<Self> {
+        (crate::cpu::neon() && crate::cpu::sve2()).then_some(Self(()))
+    }
+}
+
+/// The words of the four blocks from the counter in `state` on, before the rounds.
+#[inline]
+#[target_feature(enable = "neon")]
+fn spread(state: &State) -> Words {
+    let mut words = [vdupq_n_u32(0); 16];
+    for (word, value) in words.iter_mut().zip(state) {
+        *word = vdupq_n_u32(*value);
+    }
+    let steps = [0, 1, 2, 3];
+    // SAFETY: `steps` is four readable words.
+    words[12] = vaddq_u32(words[12], unsafe { vld1q_u32(steps.as_ptr()) });
+    words
+}
+
+/// The four quarter rounds of one round, step by step side by side.
+#[inline]
+#[target_feature(enable = "neon")]
+fn round_neon(x: &mut Words, diagonal: bool) {
+    // Column i takes the words of its row from i, or for a diagonal from i + row.
+    let shift = usize::from(diagonal);
+    let index = |row: usize, i: usize| 4 * row + (i + row * shift) % 4;
+    let bytes: [u8; 16] = [3, 0, 1, 2, 7, 4, 5, 6, 11, 8, 9, 10, 15, 12, 13, 14];
+    // SAFETY: `bytes` is 16 readable bytes.
+    let left_by_8 = unsafe { vld1q_u8(bytes.as_ptr()) };
+
+    for i in 0..4 {
+        x[i] = vaddq_u32(x[i], x[index(1, i)]);
+        let y = veorq_u32(x[index(3, i)], x[i]);
+        x[index(3, i)] = vreinterpretq_u32_u16(vrev32q_u16(vreinterpretq_u16_u32(y)));
+    }
+    for i in 0..4 {
+        x[index(2, i)] = vaddq_u32(x[index(2, i)], x[index(3, i)]);
+        let y = veorq_u32(x[index(1, i)], x[index(2, i)]);
+        x[index(1, i)] = vsriq_n_u32::<20>(vshlq_n_u32::<12>(y), y);
+    }
+    for i in 0..4 {
+        x[i] = vaddq_u32(x[i], x[index(1, i)]);
+        let y = veorq_u32(x[index(3, i)], x[i]);
+        x[index(3, i)] = vreinterpretq_u32_u8(vqtbl1q_u8(vreinterpretq_u8_u32(y), left_by_8));
+    }
+    for i in 0..4 {
+        x[index(2, i)] = vaddq_u32(x[index(2, i)], x[index(3, i)]);
+        let y = veorq_u32(x[index(1, i)], x[index(2, i)]);
+        x[index(1, i)] = vsriq_n_u32::<25>(vshlq_n_u32::<7>(y), y);
+    }
+}
+
+/// `x += y` for the words `x` and `y`, by number.
+macro_rules! add {
+    ($x:literal, $y:literal) => {
+        concat!("add v", $x, ".4s, v", $x, ".4s, v", $y, ".4s")
+    };
+}
+
+/// `x = (x ^ y) >>> n`. The instruction rotates to the right.
+macro_rules! xar {
+    ($x:literal, $y:literal, $n:literal) => {
+        concat!("xar z", $x, ".s, z", $x, ".s, z", $y, ".s, #", $n)
+    };
+}
+
+/// A round of the quarter rounds on the given words: the steps of all four side by side.
+macro_rules! round_sve2 {
+    ($words:ident, $($a:literal $b:literal $c:literal $d:literal),*) => {
+        // SAFETY: `XAR` is an SVE2 instruction, and only a value of `Sve2` leads here. The block
+        // changes nothing but its operands. `XAR` also writes the bits of the registers above
+        // 128, which no code in this program can expect to keep: any NEON instruction zeroes them.
+        unsafe {
+            core::arch::asm!(
+                ".arch_extension sve2",
+                $(add!($a, $b),)*
+                $(xar!($d, $a, 16),)*
+                $(add!($c, $d),)*
+                $(xar!($b, $c, 20),)*
+                $(add!($a, $b),)*
+                $(xar!($d, $a, 24),)*
+                $(add!($c, $d),)*
+                $(xar!($b, $c, 25),)*
+                inout("v0") $words[0], inout("v1") $words[1],
+                inout("v2") $words[2], inout("v3") $words[3],
+                inout("v4") $words[4], inout("v5") $words[5],
+                inout("v6") $words[6], inout("v7") $words[7],
+                inout("v8") $words[8], inout("v9") $words[9],
+                inout("v10") $words[10], inout("v11") $words[11],
+                inout("v12") $words[12], inout("v13") $words[13],
+                inout("v14") $words[14], inout("v15") $words[15],
+                options(pure, nomem, nostack, preserves_flags),
+            );
+        }
+    };
+}
+
+/// [`round_neon`] with `XAR`.
+#[inline]
+#[target_feature(enable = "neon")]
+fn round_xar(x: &mut Words, diagonal: bool) {
+    if diagonal {
+        round_sve2!(x, 0 5 10 15, 1 6 11 12, 2 7 8 13, 3 4 9 14);
+    } else {
+        round_sve2!(x, 0 4 8 12, 1 5 9 13, 2 6 10 14, 3 7 11 15);
+    }
+}
+
+/// The keystream of `GROUPS * 4` blocks as words, and the counter after them.
+#[inline]
+#[target_feature(enable = "neon")]
+fn groups<const GROUPS: usize, const XAR: bool>(
+    state: &mut State,
+    side: &mut impl Side,
+) -> [Words; GROUPS] {
+    let mut input = [spread(state); GROUPS];
+    for (step, input) in input.iter_mut().enumerate() {
+        input[12] = vaddq_u32(input[12], vdupq_n_u32((step * LANES) as u32));
+    }
+    state[12] = state[12].wrapping_add((GROUPS * LANES) as u32);
+    let mut x = input;
+    for pair in 0..ROUNDS / 2 {
+        for half in 0..2 {
+            for x in &mut x {
+                if XAR {
+                    round_xar(x, half == 1);
+                } else {
+                    round_neon(x, half == 1);
+                }
+            }
+            side.round(2 * pair + half);
+        }
+    }
+    for (x, input) in x.iter_mut().zip(&input) {
+        for (word, start) in x.iter_mut().zip(input) {
+            *word = vaddq_u32(*word, *start);
+        }
+    }
+    x
+}
+
+/// The four blocks, each as four rows of 16 bytes.
+#[inline]
+#[target_feature(enable = "neon")]
+fn rows(x: &Words) -> [[uint32x4_t; 4]; LANES] {
+    let mut blocks = [[vdupq_n_u32(0); 4]; LANES];
+    for row in 0..4 {
+        let [a, b, c, d] = [x[4 * row], x[4 * row + 1], x[4 * row + 2], x[4 * row + 3]];
+        // Words 0 and 1 of the blocks 0 and 1, then of the blocks 2 and 3; the same for 2 and 3.
+        let (ab01, ab23) = (vzip1q_u32(a, b), vzip2q_u32(a, b));
+        let (cd01, cd23) = (vzip1q_u32(c, d), vzip2q_u32(c, d));
+        blocks[0][row] = low_halves(ab01, cd01);
+        blocks[1][row] = high_halves(ab01, cd01);
+        blocks[2][row] = low_halves(ab23, cd23);
+        blocks[3][row] = high_halves(ab23, cd23);
+    }
+    blocks
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn low_halves(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
+    let pair = vzip1q_u64(vreinterpretq_u64_u32(a), vreinterpretq_u64_u32(b));
+    vreinterpretq_u32_u8(vreinterpretq_u8_u64(pair))
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn high_halves(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
+    let pair = vzip2q_u64(vreinterpretq_u64_u32(a), vreinterpretq_u64_u32(b));
+    vreinterpretq_u32_u8(vreinterpretq_u8_u64(pair))
+}
+
+/// Writes the keystream to the blocks, or XORs it into them.
+#[inline]
+#[target_feature(enable = "neon")]
+fn output<const XOR: bool>(x: &[Words], blocks: &mut [[u8; BLOCK_LEN]]) {
+    for (x, blocks) in x.iter().zip(blocks.as_chunks_mut::<LANES>().0) {
+        for (rows, block) in rows(x).iter().zip(blocks) {
+            for (row, bytes) in rows.iter().zip(block.as_chunks_mut::<16>().0) {
+                let mut row = vreinterpretq_u8_u32(*row);
+                // SAFETY: `bytes` is 16 bytes to read and write; no alignment is required.
+                unsafe {
+                    if XOR {
+                        row = veorq_u8(row, vld1q_u8(bytes.as_ptr()));
+                    }
+                    vst1q_u8(bytes.as_mut_ptr(), row);
+                }
+            }
+        }
+    }
+}
+
+macro_rules! kernel {
+    ($name:ident, $permission:ident, $groups:literal, $xar:literal) => {
+        mod $name {
+            use super::*;
+
+            const N: usize = $groups * LANES;
+            type Group = [[u8; BLOCK_LEN]; N];
+
+            impl Kernel<N> for $permission {
+                #[inline]
+                fn stream(self, state: &mut State, out: &mut Group, side: &mut impl Side) {
+                    // SAFETY: the value of `self` exists only where NEON does. The same holds for
+                    // the functions below.
+                    unsafe { stream(state, out, side) }
+                }
+
+                #[inline]
+                fn xor(self, state: &mut State, groups: &mut [Group]) {
+                    // SAFETY: as in `stream`.
+                    unsafe { xor(state, groups) }
+                }
+
+                #[inline]
+                fn seal(self, state: &mut State, mac: &mut poly1305::State, groups: &mut [Group]) {
+                    // SAFETY: as in `stream`.
+                    unsafe { seal(state, mac, groups) }
+                }
+
+                #[inline]
+                fn open(self, state: &mut State, mac: &mut poly1305::State, groups: &mut [Group]) {
+                    // SAFETY: as in `stream`.
+                    unsafe { open(state, mac, groups) }
+                }
+            }
+
+            #[inline(never)]
+            #[target_feature(enable = "neon")]
+            fn stream(state: &mut State, out: &mut Group, side: &mut impl Side) {
+                output::<false>(&super::groups::<$groups, $xar>(state, side), out);
+            }
+
+            #[inline(never)]
+            #[target_feature(enable = "neon")]
+            fn xor(state: &mut State, groups: &mut [Group]) {
+                for group in groups {
+                    output::<true>(&super::groups::<$groups, $xar>(state, &mut Idle), group);
+                }
+            }
+
+            #[inline(never)]
+            #[target_feature(enable = "neon")]
+            fn seal(state: &mut State, mac: &mut poly1305::State, groups: &mut [Group]) {
+                let Some((mut before, groups)) = groups.split_first_mut() else {
+                    return;
+                };
+                for group in groups {
+                    let mut side = Beside::<$groups>::new(mac, before.as_flattened().as_chunks().0);
+                    let x = super::groups::<$groups, $xar>(state, &mut side);
+                    side.finish(mac);
+                    output::<true>(&x, group);
+                    before = group;
+                }
+            }
+
+            #[inline(never)]
+            #[target_feature(enable = "neon")]
+            fn open(state: &mut State, mac: &mut poly1305::State, groups: &mut [Group]) {
+                for group in groups {
+                    let mut side = Beside::<$groups>::new(mac, group.as_flattened().as_chunks().0);
+                    let x = super::groups::<$groups, $xar>(state, &mut side);
+                    side.finish(mac);
+                    output::<true>(&x, group);
+                }
+            }
+        }
+    };
+}
+
+kernel!(four, Neon, 1, false);
+kernel!(eight, Neon, 2, false);
+kernel!(four_sve2, Sve2, 1, true);

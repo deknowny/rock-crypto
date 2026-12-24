@@ -11,9 +11,19 @@ use core::fmt;
 
 use crate::zeroize;
 
+#[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
+pub(crate) mod aarch64;
+#[cfg(all(
+    feature = "asm",
+    not(feature = "portable"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+pub(crate) mod kernel;
 pub(crate) mod portable;
 #[cfg(test)]
 mod tests;
+#[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+pub(crate) mod x86_64;
 
 /// Length in bytes of a ChaCha20 key.
 pub const KEY_LEN: usize = 32;
@@ -129,7 +139,7 @@ impl core::error::Error for CounterOverflow {}
 pub(crate) type State = [u32; 16];
 
 /// Stack that the functions here use, overwritten afterwards: words of the state are spilled there.
-const WORK_STACK: usize = 1024;
+const WORK_STACK: usize = 4096;
 
 /// The state before the rounds. The last row is the counter with the nonce, or for HChaCha20 the
 /// input of 16 bytes.
@@ -204,7 +214,47 @@ where
 
 #[inline(never)]
 fn apply_keystream_inner(key: &Key, nonce: &Nonce, counter: u32, buffer: &mut [u8]) {
-    portable::xor(&initial_state(&key.0, counter, &nonce.0), buffer);
+    let state = initial_state(&key.0, counter, &nonce.0);
+    // For a single block a kernel would throw away most of its work.
+    #[cfg(all(
+        feature = "asm",
+        not(feature = "portable"),
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    if buffer.len() > BLOCK_LEN && xor_on_vectors(&state, buffer) {
+        return;
+    }
+    portable::xor(&state, buffer);
+}
+
+/// XORs the keystream into `buffer` with the best kernel of this CPU, or returns `false`.
+#[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
+#[inline]
+fn xor_on_vectors(state: &State, buffer: &mut [u8]) -> bool {
+    let state = &mut { *state };
+    if let Some(sve2) = aarch64::Sve2::detect() {
+        kernel::xor::<4>(sve2, state, buffer);
+    } else if let Some(neon) = aarch64::Neon::detect() {
+        kernel::xor::<{ aarch64::NEON_BLOCKS }>(neon, state, buffer);
+    } else {
+        return false;
+    }
+    true
+}
+
+/// XORs the keystream into `buffer` with the best kernel of this CPU, or returns `false`.
+#[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+#[inline]
+fn xor_on_vectors(state: &State, buffer: &mut [u8]) -> bool {
+    let state = &mut { *state };
+    if let Some(avx512) = x86_64::Avx512Vl::detect() {
+        kernel::xor(avx512, state, buffer);
+    } else if let Some(avx2) = x86_64::Avx2::detect() {
+        kernel::xor(avx2, state, buffer);
+    } else {
+        return false;
+    }
+    true
 }
 
 /// HChaCha20 (draft-irtf-cfrg-xchacha section 2.2): a new key from `key` and

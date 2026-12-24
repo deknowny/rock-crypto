@@ -25,6 +25,12 @@ use core::fmt;
 
 use crate::{chacha20, poly1305, zeroize};
 
+#[cfg(all(
+    feature = "asm",
+    not(feature = "portable"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+mod fused;
 #[cfg(test)]
 mod tests;
 
@@ -121,7 +127,7 @@ impl Key {
 }
 
 /// Stack that sealing and opening use, overwritten afterwards.
-const WORK_STACK: usize = 1024;
+const WORK_STACK: usize = 4096;
 
 fn check_len(in_out: &[u8]) -> Result<(), Error> {
     if in_out.len() as u64 > MAX_IN_OUT_LEN {
@@ -139,10 +145,19 @@ fn crypt<const OPEN: bool>(
     aad: &[u8],
     in_out: &mut [u8],
 ) -> [u8; TAG_LEN] {
+    #[cfg(all(
+        feature = "asm",
+        not(feature = "portable"),
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    if let Some(tag) = fused::crypt::<OPEN>(key, nonce, aad, in_out) {
+        return tag;
+    }
     two_passes::<OPEN>(key, nonce, aad, in_out)
 }
 
 /// The construction of RFC 8439, section 2.8, one step after the other.
+#[inline(never)]
 fn two_passes<const OPEN: bool>(
     key: &Key,
     nonce: &Nonce,

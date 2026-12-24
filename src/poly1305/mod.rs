@@ -31,11 +31,11 @@ use core::fmt;
 use crate::zeroize;
 
 #[cfg(any(test, not(target_pointer_width = "64")))]
-mod narrow;
+pub(crate) mod narrow;
 #[cfg(test)]
 mod tests;
 #[cfg(any(test, target_pointer_width = "64"))]
-mod wide;
+pub(crate) mod wide;
 
 #[cfg(not(target_pointer_width = "64"))]
 pub(crate) use narrow as limbs;
@@ -283,6 +283,58 @@ impl State {
     #[inline(always)]
     pub(crate) fn tag(&self) -> [u8; TAG_LEN] {
         limbs::tag(self.sum, &self.pad)
+    }
+}
+
+/// Whole blocks that are absorbed `PER_ROUND` at a time between the rounds of a ChaCha20 kernel.
+#[cfg(all(
+    feature = "asm",
+    not(feature = "portable"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+pub(crate) struct Beside<'a, const PER_ROUND: usize> {
+    r: limbs::Multiplier,
+    sum: limbs::Sum,
+    blocks: &'a [[u8; 16]],
+}
+
+#[cfg(all(
+    feature = "asm",
+    not(feature = "portable"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+impl<'a, const PER_ROUND: usize> Beside<'a, PER_ROUND> {
+    #[inline(always)]
+    pub(crate) fn new(state: &State, blocks: &'a [[u8; 16]]) -> Self {
+        Self {
+            r: state.r,
+            sum: state.sum,
+            blocks,
+        }
+    }
+
+    /// Absorbs what is left and updates `state`.
+    #[inline(always)]
+    pub(crate) fn finish(self, state: &mut State) {
+        state.sum = self.sum;
+        state.blocks(self.blocks);
+    }
+}
+
+#[cfg(all(
+    feature = "asm",
+    not(feature = "portable"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+impl<const PER_ROUND: usize> crate::chacha20::kernel::Side for Beside<'_, PER_ROUND> {
+    #[inline(always)]
+    fn round(&mut self, _: usize) {
+        if let Some((now, later)) = self.blocks.split_first_chunk::<PER_ROUND>() {
+            for block in now {
+                self.sum = self.r.absorb(self.sum, block, limbs::FULL_BLOCK);
+            }
+            self.blocks = later;
+        }
     }
 }
 

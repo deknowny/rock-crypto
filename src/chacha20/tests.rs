@@ -72,9 +72,52 @@ fn oracle(key: [u8; 32], nonce: [u8; 12], counter: u32, data: &mut [u8]) {
     cipher.apply_keystream(data);
 }
 
+type Xor = fn(&State, &mut [u8]);
+
+/// Every kernel that this CPU can run, also those that the dispatch would not choose.
+fn kernels() -> Vec<(&'static str, Xor)> {
+    let mut kernels: Vec<(&'static str, Xor)> = vec![("portable", portable::xor)];
+    #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
+    {
+        use super::aarch64::{Neon, Sve2};
+        if Neon::detect().is_some() {
+            kernels.push(("NEON, 4 blocks", |state, data| {
+                kernel::xor::<4>(Neon::detect().unwrap(), &mut { *state }, data);
+            }));
+            kernels.push(("NEON, 8 blocks", |state, data| {
+                kernel::xor::<8>(Neon::detect().unwrap(), &mut { *state }, data);
+            }));
+        }
+        if Sve2::detect().is_some() {
+            kernels.push(("SVE2", |state, data| {
+                kernel::xor::<4>(Sve2::detect().unwrap(), &mut { *state }, data);
+            }));
+        }
+    }
+    #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+    {
+        use super::x86_64::{Avx2, Avx512Vl};
+        if Avx2::detect().is_some() {
+            kernels.push(("AVX2", |state, data| {
+                kernel::xor(Avx2::detect().unwrap(), &mut { *state }, data);
+            }));
+        }
+        if Avx512Vl::detect().is_some() {
+            kernels.push(("AVX-512VL", |state, data| {
+                kernel::xor(Avx512Vl::detect().unwrap(), &mut { *state }, data);
+            }));
+        }
+    }
+    kernels
+}
+
 /// Every length for every kernel, at every alignment in turn, with guard bytes on both sides.
 #[test]
-fn every_length_matches_the_portable_code_and_the_oracle() {
+fn every_length_matches_the_oracle_in_every_kernel() {
+    let kernels = kernels();
+    for (name, _) in &kernels {
+        std::println!("kernel: {name}");
+    }
     let mut rng = TestRng::new(21);
     let key: [u8; 32] = core::array::from_fn(|_| rng.next_u64() as u8);
     let nonce: [u8; 12] = core::array::from_fn(|_| rng.next_u64() as u8);
@@ -85,9 +128,11 @@ fn every_length_matches_the_portable_code_and_the_oracle() {
         let mut expected = plain[..len].to_vec();
         oracle(key, nonce, counter, &mut expected);
 
-        let mut portable = plain[..len].to_vec();
-        portable::xor(&initial_state(&key, counter, &nonce), &mut portable);
-        assert_eq!(portable, expected, "portable, {len}");
+        for (name, xor) in &kernels {
+            let mut data = plain[..len].to_vec();
+            xor(&initial_state(&key, counter, &nonce), &mut data);
+            assert_eq!(data, expected, "{name}, {len}");
+        }
 
         let mut data = vec![0xee; start + len + 70];
         data[start..start + len].copy_from_slice(&plain[..len]);

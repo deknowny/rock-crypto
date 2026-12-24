@@ -111,7 +111,62 @@ fn oracle_seal(key: &[u8; 32], nonce: [u8; 12], aad: &[u8], data: &mut [u8]) -> 
         .to_vec()
 }
 
-/// One message through the oracle, the code in two passes and the public functions. It starts at
+type Crypt = fn(bool, &Key, &Nonce, &[u8], &mut [u8]) -> [u8; TAG_LEN];
+
+/// Calls the function for `OPEN = open`.
+macro_rules! either {
+    ($open:ident, $function:ident [$($generic:tt)*], $($argument:expr),*) => {
+        if $open {
+            $function::<true $($generic)*>($($argument),*)
+        } else {
+            $function::<false $($generic)*>($($argument),*)
+        }
+    };
+}
+
+/// Every way through a message on this CPU, also those that the dispatch would not choose.
+fn kernels() -> Vec<(&'static str, Crypt)> {
+    let mut kernels: Vec<(&'static str, Crypt)> = vec![(
+        "two passes",
+        |open, key, nonce, aad, data| either!(open, two_passes[], key, nonce, aad, data),
+    )];
+    #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
+    {
+        use super::fused::message;
+        use crate::chacha20::aarch64::{Neon, Sve2};
+        if Neon::detect().is_some() {
+            kernels.push(("NEON, 4 blocks", |open, key, nonce, aad, data| {
+                either!(open, message[, 4], Neon::detect().unwrap(), key, nonce, aad, data)
+            }));
+            kernels.push(("NEON, 8 blocks", |open, key, nonce, aad, data| {
+                either!(open, message[, 8], Neon::detect().unwrap(), key, nonce, aad, data)
+            }));
+        }
+        if Sve2::detect().is_some() {
+            kernels.push(("SVE2", |open, key, nonce, aad, data| {
+                either!(open, message[, 4], Sve2::detect().unwrap(), key, nonce, aad, data)
+            }));
+        }
+    }
+    #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+    {
+        use super::fused::message;
+        use crate::chacha20::x86_64::{Avx2, Avx512Vl};
+        if Avx2::detect().is_some() {
+            kernels.push(("AVX2", |open, key, nonce, aad, data| {
+                either!(open, message[, 8], Avx2::detect().unwrap(), key, nonce, aad, data)
+            }));
+        }
+        if Avx512Vl::detect().is_some() {
+            kernels.push(("AVX-512VL", |open, key, nonce, aad, data| {
+                either!(open, message[, 8], Avx512Vl::detect().unwrap(), key, nonce, aad, data)
+            }));
+        }
+    }
+    kernels
+}
+
+/// One message through the oracle, every kernel and the public functions. It starts at
 /// `offset` in a longer buffer, whose other bytes must not change.
 fn compare(rng: &mut TestRng, len: usize, aad_len: usize, offset: usize) {
     let key: [u8; 32] = core::array::from_fn(|_| rng.next_u64() as u8);
@@ -123,15 +178,21 @@ fn compare(rng: &mut TestRng, len: usize, aad_len: usize, offset: usize) {
     let expected_tag = oracle_seal(&key, nonce, &aad, &mut expected);
     let (key, nonce) = (Key::new(key), Nonce::new(nonce));
 
-    let mut data = plain.clone();
-    let tag = two_passes::<false>(&key, &nonce, &aad, &mut data);
-    assert_eq!(
-        (&data, &tag[..]),
-        (&expected, &expected_tag[..]),
-        "{what:?}"
-    );
-    let tag = two_passes::<true>(&key, &nonce, &aad, &mut data);
-    assert_eq!((&data, &tag[..]), (&plain, &expected_tag[..]), "{what:?}");
+    for (name, crypt) in kernels() {
+        let mut data = plain.clone();
+        let tag = crypt(false, &key, &nonce, &aad, &mut data);
+        assert_eq!(
+            (&data, &tag[..]),
+            (&expected, &expected_tag[..]),
+            "{name}, {what:?}"
+        );
+        let tag = crypt(true, &key, &nonce, &aad, &mut data);
+        assert_eq!(
+            (&data, &tag[..]),
+            (&plain, &expected_tag[..]),
+            "{name}, {what:?}"
+        );
+    }
 
     let mut buffer = vec![0xee; offset + len + 65];
     let place = offset..offset + len;
@@ -152,7 +213,10 @@ fn compare(rng: &mut TestRng, len: usize, aad_len: usize, offset: usize) {
 }
 
 #[test]
-fn every_length_matches_ring_and_the_portable_code() {
+fn every_length_matches_ring_in_every_kernel() {
+    for (name, _) in kernels() {
+        std::println!("kernel: {name}");
+    }
     let mut rng = TestRng::new(31);
     for len in 0..=2200 {
         compare(&mut rng, len, len % 41, len % 67);

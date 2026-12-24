@@ -41,6 +41,22 @@ pub(crate) fn avx2() -> bool {
     }
 }
 
+/// AVX-512 F and VL, which has the new instructions on YMM registers. The policy of
+/// [`crate::backend`] asks for DQ too.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+pub(crate) fn avx512vl() -> bool {
+    #[cfg(feature = "std")]
+    {
+        std::arch::is_x86_feature_detected!("avx512f")
+            && std::arch::is_x86_feature_detected!("avx512vl")
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        crate::backend::has(crate::backend::AVX512)
+    }
+}
+
 #[cfg(target_arch = "aarch64")]
 #[inline]
 pub(crate) fn aes() -> bool {
@@ -77,6 +93,21 @@ pub(crate) fn sha3() -> bool {
     #[cfg(not(feature = "std"))]
     {
         crate::backend::has(crate::backend::SHA3)
+    }
+}
+
+/// SVE2, of which the kernels use `XAR` on the NEON registers. Without `std` only a target that
+/// guarantees it counts.
+#[cfg(target_arch = "aarch64")]
+#[inline]
+pub(crate) fn sve2() -> bool {
+    #[cfg(feature = "std")]
+    {
+        cfg!(target_feature = "sve2") || std::arch::is_aarch64_feature_detected!("sve2")
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        cfg!(target_feature = "sve2") && crate::backend::has(crate::backend::BASELINE)
     }
 }
 

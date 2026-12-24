@@ -18,18 +18,28 @@ fn quarter_round(state: &mut State, a: usize, b: usize, c: usize, d: usize) {
     state[b] = (state[b] ^ state[c]).rotate_left(7);
 }
 
+/// A column round, or a diagonal round if `diagonal`.
+#[inline(always)]
+pub(super) fn round(state: &mut State, diagonal: bool) {
+    if diagonal {
+        quarter_round(state, 0, 5, 10, 15);
+        quarter_round(state, 1, 6, 11, 12);
+        quarter_round(state, 2, 7, 8, 13);
+        quarter_round(state, 3, 4, 9, 14);
+    } else {
+        quarter_round(state, 0, 4, 8, 12);
+        quarter_round(state, 1, 5, 9, 13);
+        quarter_round(state, 2, 6, 10, 14);
+        quarter_round(state, 3, 7, 11, 15);
+    }
+}
+
 /// The 20 rounds without the addition of the input, which HChaCha20 leaves out.
 #[inline(always)]
 pub(super) fn rounds(mut state: State) -> State {
     for _ in 0..10 {
-        quarter_round(&mut state, 0, 4, 8, 12);
-        quarter_round(&mut state, 1, 5, 9, 13);
-        quarter_round(&mut state, 2, 6, 10, 14);
-        quarter_round(&mut state, 3, 7, 11, 15);
-        quarter_round(&mut state, 0, 5, 10, 15);
-        quarter_round(&mut state, 1, 6, 11, 12);
-        quarter_round(&mut state, 2, 7, 8, 13);
-        quarter_round(&mut state, 3, 4, 9, 14);
+        round(&mut state, false);
+        round(&mut state, true);
     }
     state
 }

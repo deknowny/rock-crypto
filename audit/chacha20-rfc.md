@@ -1,0 +1,87 @@
+# ChaCha20 and ChaCha20-Poly1305
+
+Notes to `src/chacha20` and `src/aead/chacha20poly1305`. The code was written from RFC 8439 and the XChaCha draft; the
+list of sources is at the end.
+
+## Counting
+
+A round is four independent quarter rounds, each a serial chain of 4 additions, 4 XORs and 4 rotations.
+
+**Layout.** With word `i` of several blocks in register `i`, a round needs no moves between lanes, only one
+transposition at the end, and 16 registers. With a row of one block in a register, every round needs three moves per
+block. The kernels use the first layout.
+
+**AArch64.** A rotation by 16 or 8 is one instruction (`REV32`, `TBL`), by 12 or 7 two (`SHL`, `SRI`). For four blocks this is
+16 + 16 + 24 = 56 instructions per round, and the chain takes 28 cycles with a latency of 2. On a core with two vector
+units both limits are 28 cycles, so one group of four blocks is enough; a core with four units needs two groups.
+The two groups together have more values than there are registers, so some go through memory.
+
+`XAR` of SVE2 is an XOR and a rotation in one instruction: 32 instructions per round and a chain of 16 cycles. On a
+Neoverse N2 `XAR` has one unit and the additions take the other: again both limits are the same, 16 cycles.
+
+**x86_64.** Eight blocks per group. AVX2 needs a byte shuffle for the rotations by 16 and 8 and three instructions for the
+others, 64 per round. AVX-512VL has 32 registers and a rotation instruction, 48 per round, on registers of 256 bits.
+
+**The authenticator** has a chain of some 10 to 13 cycles per block of 16 bytes on the integer units and only 6
+multiplications (see `poly1305-rfc.md`). Four blocks of ChaCha20 are 16 of its blocks, eight are 32. That is less than
+the 20 rounds take in all kernels, so it runs between the rounds: one or two blocks after each of the first 16 rounds.
+Nothing is gained by vectors for Poly1305 while this holds. It would not hold for registers of 512 bits, therefore the
+AVX-512 kernel uses 256.
+
+**The one-time key** is the block with counter 0. In the first group the integer units have no message to
+authenticate yet, because the key does not exist. They compute this block instead, and the vector kernel starts at counter 1,
+so that all groups begin at a multiple of the group size.
+
+## Order of the work
+
+- Opening authenticates a group between the rounds that make its keystream, then decrypts it.
+- Sealing authenticates the group before, since the ciphertext of the current one does not exist yet.
+- The first group of an opened message and the last of a sealed one are authenticated alone.
+- The rest of a message that is not a whole group uses the keystream of a whole group from a buffer.
+
+Opening therefore decrypts before the tag is known. The plaintext stays in the caller's buffer, which is zeroed if the
+tag is wrong; the public documentation says so.
+
+## Constant time and memory
+
+Additions, XORs, rotations by constants and fixed permutations only. Branches and addresses depend on lengths, which
+are public. `ct-check` runs the compiled code under Memcheck with the key marked as undefined.
+
+The compiler spills words of the state, and the kernels keep a group of keystream on the stack. Every public
+function overwrites the stack below it, and `ct-check/src/bin/residue.rs` looks for the keys and the one-time key there.
+Registers keep their content.
+
+## Unsafe code
+
+- Loads and stores of the vector kernels, each through a reference to an array of the right length.
+- Calls of functions with target features. A value of `Neon`, `Sve2`, `Avx2` or `Avx512Vl` is made only by the
+  detection, and a kernel cannot be called without one.
+- One assembly block per round for `XAR`, on the low 128 bits of the SVE registers, so it is correct for every vector
+  length. It has no memory operands and does not touch the stack or the flags.
+
+## Tests
+
+- all vectors of RFC 8439, sections 2.3 to 2.8 and appendix A, and of the XChaCha draft, sections 2.2.1 and A. The program
+  `ct-check/src/bin/vectors.rs` repeats them on x86_64, AArch64, 32-bit x86, big-endian s390x and WebAssembly;
+- the vector files of ring and Wycheproof;
+- every length from 0 to 2200 bytes for every kernel that the CPU has, at changing alignments, against ring and
+  RustCrypto; bytes around the message must not change;
+- the counter up to `u32::MAX`, and the refusal to go beyond;
+- a changed bit in the tag, the nonce, the AAD and every byte of the ciphertext, and the zeroed buffer after that.
+
+## Sources
+
+Opened on 2026-12-24:
+
+- RFC 8439, <https://www.rfc-editor.org/rfc/rfc8439.txt>
+- draft-irtf-cfrg-xchacha-03, <https://www.ietf.org/archive/id/draft-irtf-cfrg-xchacha-03.txt>
+- D. J. Bernstein, ChaCha, a variant of Salsa20, <https://cr.yp.to/chacha/chacha-20080128.pdf>
+- Arm Neoverse N2 Software Optimization Guide, <https://documentation-service.arm.com/static/66880d189082ad344b14c342>
+- D. Johnson, Apple M1 Firestorm instruction tables, <https://dougallj.github.io/applecpu/firestorm-simd.html>
+- uops.info, `VPROLD` and `VPSHUFB`, <https://uops.info/html-instr/VPROLD_YMM_YMM_I8.html>,
+  <https://uops.info/html-instr/VPSHUFB_YMM_YMM_YMM.html>
+- Rust documentation of `core::arch`, <https://doc.rust-lang.org/nightly/core/arch/aarch64/fn.vsriq_n_u32.html>
+
+No source code of another implementation of ChaCha20 or of this AEAD was opened while this one was written, neither from
+other projects nor an earlier one from this repository. `ring` and RustCrypto serve the tests through their public
+functions.
