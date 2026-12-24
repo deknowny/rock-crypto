@@ -86,12 +86,12 @@ const AARCH64: bool = cfg!(target_arch = "aarch64");
 /// Stack that sealing and opening use, overwritten afterwards: the kernels keep round keys, key
 /// powers and the keystream there. The frames of the wide kernels, which only x86_64 has, add up to
 /// about 2 KiB.
-const WORK_STACK: usize = if AARCH64 { 1536 } else { 3072 };
+const WORK_STACK: usize = if AARCH64 { 1024 } else { 3072 };
 
 /// Payloads up to this length take the kernel for short messages on AArch64 and stay below the wide
 /// kernels on x86_64. They need less stack.
-const SHORT_MOST: usize = if AARCH64 { 256 } else { 255 };
-const SHORT_WORK_STACK: usize = if AARCH64 { 768 } else { 1536 };
+const SHORT_MOST: usize = if AARCH64 { 127 } else { 255 };
+const SHORT_WORK_STACK: usize = if AARCH64 { 640 } else { 1536 };
 
 /// Stack of the code without the one-pass kernels.
 const TWO_PASSES_WORK_STACK: usize = 3072;

@@ -38,12 +38,12 @@ pub(super) fn crypt<const OPEN: bool>(
     }
 }
 
-/// The longest message for [`short`].
-const SHORT_MOST: usize = 2 * LANES * 16;
+/// The longest message for [`short`]: less than a group of eight blocks.
+const SHORT_MOST: usize = LANES * 16 - 1;
 
-/// Messages of at most [`SHORT_MOST`] bytes. The mask of the tag is encrypted with the first eight
-/// blocks; sealing absorbs those while it encrypts the next eight. The frame is small, so the
-/// caller has less stack to clear, which for such a message costs as much as the encryption.
+/// Messages of at most [`SHORT_MOST`] bytes, encrypted together with the mask of the tag. The frame
+/// is small, so the caller has less stack to clear, which for such a message costs as much as the
+/// encryption.
 #[inline(never)]
 #[target_feature(enable = "aes")]
 fn short<const R: usize, const OPEN: bool>(
@@ -70,30 +70,10 @@ fn short<const R: usize, const OPEN: bool>(
         *lane = vreinterpretq_u8_u32(advance(first, 1 + step as u32));
     }
     encrypt_first::<R>(round_keys, &mut x, 1 + total);
-    let [mask, mut stream @ ..] = x;
+    let [mask, stream @ ..] = x;
 
-    // More than eight blocks: the first eight, then the rest.
-    let first_group = if total > LANES { LANES } else { 0 };
-    let (start, blocks) = blocks.split_at_mut(first_group);
-    if let Some(start) = start.first_chunk_mut::<LANES>() {
-        xor_group(start, &stream);
-        for (step, lane) in stream.iter_mut().enumerate() {
-            let counter = advance(first, 2 + (LANES + step) as u32);
-            *lane = vrev32q_u8(vreinterpretq_u8_u32(counter));
-        }
-        if OPEN {
-            encrypt::<R, LANES>(round_keys, &mut stream);
-        } else {
-            y = encrypt_and_absorb::<R>(round_keys, hash, &mut stream, y, start);
-        }
-    }
-    // At most eight blocks are left, the partial one included.
-    if let Some((group, _)) = blocks.split_first_chunk_mut::<LANES>() {
-        xor_group(group, &stream);
-    } else {
-        for (block, &stream) in blocks.iter_mut().zip(&stream) {
-            xor_into(block, stream);
-        }
+    for (block, &stream) in blocks.iter_mut().zip(&stream) {
+        xor_into(block, stream);
     }
     if !partial.is_empty() {
         xor_into(&mut last, stream[blocks.len() % LANES]);
@@ -105,14 +85,6 @@ fn short<const R: usize, const OPEN: bool>(
         y = finish(hash, y, blocks, &last, !partial.is_empty(), lengths);
     }
     tag(y, mask)
-}
-
-#[inline]
-#[target_feature(enable = "aes")]
-fn xor_group(group: &mut [[u8; 16]; LANES], stream: &[uint8x16_t; LANES]) {
-    for (block, &stream) in group.iter_mut().zip(stream) {
-        xor_into(block, stream);
-    }
 }
 
 /// The length block in the form of `reverse_halves`.
