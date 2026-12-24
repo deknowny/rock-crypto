@@ -128,7 +128,7 @@ fn every_length_matches_the_oracle_in_every_kernel() {
     let plain = rng.bytes(2300);
     for len in 0..=2200 {
         let start = len % 67;
-        let counter = len as u32 * 0x0101_0101;
+        let counter = len as u32 * 0x0001_0101;
         let mut expected = plain[..len].to_vec();
         oracle(key, nonce, counter, &mut expected);
 

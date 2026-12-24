@@ -125,19 +125,18 @@ macro_rules! round {
     };
 }
 
+/// Two quarter rounds and then the other two, unlike [`round_avx512`]: 16 words and a temporary for
+/// the shifts are more than the registers. In this order two words wait in memory for half a round.
+/// The CPU still overlaps the halves, which do not depend on each other.
 #[inline]
 #[target_feature(enable = "avx2")]
 fn round_avx2<const DIAGONAL: bool>(x: &mut Words) {
     if DIAGONAL {
-        round!(
-            x, by_16, by_shifts::<12, 20>, by_8, by_shifts::<7, 25>,
-            0 5 10 15, 1 6 11 12, 2 7 8 13, 3 4 9 14
-        );
+        round!(x, by_16, by_shifts::<12, 20>, by_8, by_shifts::<7, 25>, 0 5 10 15, 1 6 11 12);
+        round!(x, by_16, by_shifts::<12, 20>, by_8, by_shifts::<7, 25>, 2 7 8 13, 3 4 9 14);
     } else {
-        round!(
-            x, by_16, by_shifts::<12, 20>, by_8, by_shifts::<7, 25>,
-            0 4 8 12, 1 5 9 13, 2 6 10 14, 3 7 11 15
-        );
+        round!(x, by_16, by_shifts::<12, 20>, by_8, by_shifts::<7, 25>, 0 4 8 12, 1 5 9 13);
+        round!(x, by_16, by_shifts::<12, 20>, by_8, by_shifts::<7, 25>, 2 6 10 14, 3 7 11 15);
     }
 }
 
