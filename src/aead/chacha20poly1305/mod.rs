@@ -137,14 +137,16 @@ impl Key {
 /// Stack that sealing and opening use, overwritten afterwards.
 const WORK_STACK: usize = 4096;
 
-/// Messages up to this length take a way that needs only [`SHORT_STACK`].
-#[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
-const SHORT_LEN: usize = fused::SHORT_LEN;
-#[cfg(not(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64")))]
-const SHORT_LEN: usize = 0;
+/// Messages up to this length need only [`SHORT_STACK`].
+const SHORT_LEN: usize = 5 * chacha20::BLOCK_LEN;
 
-/// The same as [`WORK_STACK`] for short messages, where the time for it matters.
-const SHORT_STACK: usize = if SHORT_LEN == 0 { WORK_STACK } else { 1536 };
+/// The same as [`WORK_STACK`] for short messages. On x86_64 they have a kernel of their own, and
+/// clearing more would be a good part of its time.
+const SHORT_STACK: usize = if cfg!(target_arch = "x86_64") {
+    1536
+} else {
+    WORK_STACK
+};
 
 fn check_len(in_out: &[u8]) -> Result<(), Error> {
     if in_out.len() as u64 > MAX_IN_OUT_LEN {

@@ -6,6 +6,8 @@
 //!
 //! The reference for the tests is `two_passes`.
 
+#[cfg(target_arch = "x86_64")]
+use super::SHORT_LEN;
 use super::{Key, Nonce, TAG_LEN, length_block};
 use crate::chacha20::kernel::{Kernel, xor_bytes};
 use crate::chacha20::{self, BLOCK_LEN};
@@ -52,9 +54,9 @@ pub(super) fn crypt<const OPEN: bool>(
     }
 }
 
-/// Longest message for [`short`]. One of the blocks has the one-time key.
+// One of the blocks has the one-time key.
 #[cfg(target_arch = "x86_64")]
-pub(super) const SHORT_LEN: usize = (chacha20::x86_64::MAX_ROWS_BLOCKS - 1) * BLOCK_LEN;
+const _: () = assert!(SHORT_LEN == (chacha20::x86_64::MAX_ROWS_BLOCKS - 1) * BLOCK_LEN);
 
 /// The same as [`message`] for at most [`SHORT_LEN`] bytes: the keystream first, then the tag.
 #[cfg(target_arch = "x86_64")]

@@ -154,7 +154,7 @@ fn kernels() -> Vec<(&'static str, Crypt)> {
     }
     #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
     {
-        use super::fused::{SHORT_LEN, message, short};
+        use super::fused::{message, short};
         use crate::chacha20::x86_64::{Avx2, Avx512Vl};
         if Avx2::detect().is_some() {
             kernels.push(("AVX2, rows", |open, key, nonce, aad, data| {
