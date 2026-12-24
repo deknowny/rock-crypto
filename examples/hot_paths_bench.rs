@@ -128,6 +128,27 @@ fn main() {
                 .open_in_place_detached(chacha_nonce, &aad, black_box(&mut opened), &tag)
                 .expect("open");
         });
+        {
+            // ring on the same machine, with the same nonce every time as above.
+            use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
+            let ring_key =
+                LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, &[0x42; 32]).expect("key"));
+            bench("ring chacha20poly1305-seal", size, || {
+                let nonce = Nonce::assume_unique_for_key(nonce);
+                let aad = Aad::from(&aad);
+                black_box(ring_key.seal_in_place_separate_tag(nonce, aad, black_box(&mut buffer)))
+                    .expect("seal");
+            });
+            bench("ring chacha20poly1305-open", size, || {
+                opened.copy_from_slice(&sealed);
+                let nonce = Nonce::assume_unique_for_key(nonce);
+                let (aad, opened) = (Aad::from(&aad), black_box(&mut opened));
+                let tag = (*tag.as_bytes()).into();
+                ring_key
+                    .open_in_place_separate_tag(nonce, aad, tag, opened, 0..)
+                    .expect("open");
+            });
+        }
         bench("poly1305", size, || {
             black_box(poly1305::sign([0x24u8; 32], black_box(&buffer)));
         });
