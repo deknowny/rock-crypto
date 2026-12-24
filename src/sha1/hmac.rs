@@ -67,6 +67,8 @@ impl HmacSha1 {
     }
 
     /// Returns the 20-byte tag of the message absorbed so far.
+    // Not inlined: that would put another copy of the hash states in the caller.
+    #[inline(never)]
     #[must_use]
     pub fn finalize(self) -> [u8; OUTPUT_LEN] {
         let _clear = zeroize::ClearStack::<WORK_STACK>;

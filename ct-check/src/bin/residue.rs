@@ -12,7 +12,7 @@ use std::mem::MaybeUninit;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use rock::aead::{aes_gcm, chacha20poly1305 as chapoly};
+use rock::aead::{aes_gcm, chacha20poly1305 as chapoly, xchacha20poly1305 as xchapoly};
 use rock::aes::modes;
 use rock::sha2::{Sha256, Sha512};
 use rock::{
@@ -213,6 +213,30 @@ fn with_limbs(key: &[u8]) -> Vec<u8> {
         out.extend_from_slice(&(limb as u64 & 0xfff_ffff_ffff).to_le_bytes());
     }
     out
+}
+
+/// The key of AES-GCM with what follows from it: `H`, as it is and in the form that GHASH stores
+/// (multiplied by `x` in the field of RFC 8452), and the mask of the tag for the nonce `[1; 12]`.
+fn with_hash_key(key: &[u8]) -> Vec<u8> {
+    let cipher = aes::Aes256::from_slice(key).unwrap();
+    let mut h = [0; 16];
+    cipher.encrypt_block(&mut h);
+    let mut mask = [1; 16];
+    mask[12..].copy_from_slice(&1u32.to_be_bytes());
+    cipher.encrypt_block(&mut mask);
+    let value = u128::from_be_bytes(h);
+    let reduction = (0b11 << 126) | (1 << 121) | 1;
+    let stored = (value << 1) ^ if value >> 127 == 1 { reduction } else { 0 };
+    [key, &h, &stored.to_le_bytes(), &mask].concat()
+}
+
+/// The key of XChaCha20-Poly1305, the key for the nonce `[1; 24]`, and that of Poly1305 there.
+fn with_message_key(key: &[u8]) -> Vec<u8> {
+    let message_key = chacha20::hchacha20(key.try_into().unwrap(), &[1; 16]);
+    let mut nonce = [1; 12];
+    nonce[..4].fill(0);
+    let block = chacha20::keystream_block(HeapKey(&message_key), 0, nonce);
+    [key, &message_key, &with_limbs(&block[..32])].concat()
 }
 
 fn main() {
@@ -445,32 +469,70 @@ fn main() {
     let key = secret(32);
     let block = chacha20::keystream_block(HeapKey(&key), 0, [1; 12]);
     let both = [&key[..], &with_limbs(&block[..32])[..]].concat();
+    let with_hash_key = with_hash_key(&key);
+    let with_message_key = with_message_key(&key);
     for len in LENGTHS {
         LEN.store(len, Ordering::Relaxed);
-        check(&format!("aes256gcm seal {len}"), &secret(32), |s, out| {
-            out.resize(LEN.load(Ordering::Relaxed), 7);
-            let key = aes_gcm::Aes256Gcm::from_slice(s);
-            let key = key.as_ref().unwrap();
-            black_box(key.seal_in_place_detached(&[1; 12], b"aad", out).unwrap());
-            out.clear();
-        });
+        check_part(
+            &format!("aes256gcm seal {len}"),
+            &key,
+            &with_hash_key,
+            |s, out| {
+                out.resize(LEN.load(Ordering::Relaxed), 7);
+                let key = aes_gcm::Aes256Gcm::from_slice(s);
+                let key = key.as_ref().unwrap();
+                black_box(key.seal_in_place_detached(&[1; 12], b"aad", out).unwrap());
+                out.clear();
+            },
+        );
         check(&format!("chacha20 {len}"), &secret(32), |s, out| {
             out.resize(LEN.load(Ordering::Relaxed), 7);
             chacha20::apply_keystream(HeapKey(s), [1; 12], 1, out).unwrap();
             out.clear();
         });
+        check_part(
+            &format!("xchacha20poly1305 seal {len}"),
+            &key,
+            &with_message_key,
+            |s, out| {
+                out.resize(LEN.load(Ordering::Relaxed), 7);
+                let key = xchapoly::Key::new(s.try_into().unwrap());
+                black_box(key.seal_in_place_detached(&[1; 24], b"aad", out).unwrap());
+                out.clear();
+            },
+        );
+        check_part(
+            &format!("xchacha20poly1305 open {len}"),
+            &key,
+            &with_message_key,
+            |s, out| {
+                out.resize(LEN.load(Ordering::Relaxed), 7);
+                let key = xchapoly::Key::new(s.try_into().unwrap());
+                let tag = xchapoly::Tag::new([0; 16]);
+                assert!(
+                    key.open_in_place_detached(&[1; 24], b"aad", out, &tag)
+                        .is_err()
+                );
+                out.clear();
+            },
+        );
         // A wrong tag: the message is decrypted all the same.
-        check(&format!("aes256gcm open {len}"), &secret(32), |s, out| {
-            out.resize(LEN.load(Ordering::Relaxed), 7);
-            let key = aes_gcm::Aes256Gcm::from_slice(s);
-            let key = key.as_ref().unwrap();
-            let tag = aes_gcm::Tag([0; 16]);
-            assert!(
-                key.open_in_place_detached(&[1; 12], b"aad", out, &tag)
-                    .is_err()
-            );
-            out.clear();
-        });
+        check_part(
+            &format!("aes256gcm open {len}"),
+            &key,
+            &with_hash_key,
+            |s, out| {
+                out.resize(LEN.load(Ordering::Relaxed), 7);
+                let key = aes_gcm::Aes256Gcm::from_slice(s);
+                let key = key.as_ref().unwrap();
+                let tag = aes_gcm::Tag([0; 16]);
+                assert!(
+                    key.open_in_place_detached(&[1; 12], b"aad", out, &tag)
+                        .is_err()
+                );
+                out.clear();
+            },
+        );
         check_part(
             &format!("chacha20poly1305 seal {len}"),
             &key,

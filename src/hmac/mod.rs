@@ -151,6 +151,8 @@ impl<H: Hash> Context<H> {
     }
 
     /// Finishes the computation and returns the tag.
+    // Not inlined: that would put another copy of the hash states in the caller.
+    #[inline(never)]
     #[must_use]
     pub fn finish(mut self) -> Tag {
         let _clear = zeroize::ClearStack::<WORK_STACK>;
