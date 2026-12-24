@@ -140,7 +140,7 @@ CSVs are in the `bench.yml` run logs.
 | ECDSA P-256 verify | ring | 2.69× → 1.19× | 2.61× → 0.92× | 2.65× → 0.95× |
 | P-384 ECDH agree | ring | 1.17× → 1.43× | 1.18× → 1.18× | 1.26× |
 | ECDSA P-384 verify | ring | 0.74× → 0.64× | 0.76× → 0.50× | 0.82× |
-| modexp 2048, secret exponent (DH/SRP) | OpenSSL | 1.82× → 1.20× | 1.83× → 1.11× | 2.35× → 1.07× |
+| modexp 2048, secret exponent (DH/SRP) | OpenSSL | 1.83× → 1.20× | 1.83× → 1.11× | 2.35× → 1.07× |
 | modexp 2048, e=65537 (RSA public) | OpenSSL | 1.60× → 0.96× | 1.79× → 0.94× | 1.99× → 1.02× |
 
 Without a reference in the same run, 16 KiB, 2026-12-23:
@@ -156,7 +156,8 @@ Takeaways:
 
 - The modexp rows are the code before and after the assembly kernels of `bignum` in one run (2026-12-24;
   Xeon 6975P-C, Neoverse V3, Apple M1), against OpenSSL with a constant-time exponent for the first
-  row and with a prepared modulus for the second. Earlier figures here used neither and are not
+  row and with a prepared modulus for the second. Both ratios use the time of OpenSSL next to the new
+  code; next to the old code OpenSSL was slower on the M1, which makes that 1.88× and not 2.35×. Earlier figures here used neither and are not
   comparable. The secret exponent took 1.35× the time of OpenSSL on an EPYC 7763 and 1.05× on an
   EPYC 9V45. 3072 and 4096 bits are in `audit/bignum.md`.
 - AES and SHA-256 run on CPU instructions on both architectures; SHA-256 is level with ring.

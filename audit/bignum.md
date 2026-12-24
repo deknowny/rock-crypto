@@ -95,7 +95,8 @@ run on a Python model of registers, flags and memory against plain integers (all
 moduli just below `2^(64L)`, on both sides of `2^(64L−1)`, at `L` = 4, 8, 32, 48, 64).
 
 Zeroization: the scratch `t` (`2L` words) lives on the stack and is not wiped per operation, as
-before; DH and SRP clear their stack afterwards with `ClearStack`, and `residue` checks it.
+before; DH and SRP clear their stack afterwards with `ClearStack`, and `residue` searches
+there for the exponent, the password hash and the shared secret, but not for intermediate powers.
 
 Outside `blocks` there is no assembly and no `unsafe` in these modules; with `portable` they
 compile under `forbid(unsafe_code)`. s2n-bignum/graviola were read as
@@ -113,7 +114,7 @@ does not use graviola).
   `t == 0` in SRP (degenerate server value, rejection is visible anyway) and
   for our own `g_b` range check (the retry is visible in the protocol).
 - Bounds checks in the hot loops index with public loop counters only.
-- `ct_lookup` reads all 32 entries for every selection, eight words of all of them at a time.
+- `ct_lookup` reads all 32 entries for every selection, one after another under a mask.
 - `ct-check` `memcheck` runs DH, SRP and `rsa_raw` under Valgrind with secrets undefined at all
   compiler settings in `deep.yml`, on x86_64 and AArch64, with the kernels; it is the check for
   branches LLVM might introduce in the Rust around them.
@@ -170,7 +171,9 @@ does not use graviola).
 GitHub runners, `bench.yml` with `what=compare`, run 51657421104: microseconds for one power, the
 fastest of five rounds; main before the kernels, with them, and OpenSSL in the same run (for the
 secret exponent with `BN_FLG_CONSTTIME`, for 65537 through an RSA key that keeps its Montgomery
-constants). Shared machines: differences of a few percent mean nothing.
+constants). Shared machines: differences of a few percent mean nothing. On the M1 the time of
+OpenSSL itself for the secret 2048-bit exponent was 2397 µs next to the old code and 1913 µs next
+to the new code.
 
 | bits, exponent | Xeon 6975P-C: before | after | OpenSSL | Neoverse V3: before | after | OpenSSL | Apple M1: before | after | OpenSSL |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
