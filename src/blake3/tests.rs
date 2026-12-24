@@ -58,3 +58,20 @@ fn short_output_is_a_prefix_of_long() {
     hasher.finish_into(&mut long);
     assert_eq!(hash(b"abc")[..], long[..32]);
 }
+
+/// `drop` wipes the subtrees in use only, so one that was joined with its neighbour must not stay
+/// in the array: it is derived from input that may be key material.
+#[test]
+fn joined_subtrees_are_wiped() {
+    let mut hasher = Blake3::new_keyed(KEY);
+    // The byte after a full chunk closes it. The fourth chunk joins two entries, the eighth three.
+    hasher.update(&[0x5a]);
+    for chunks in 1..=8u64 {
+        let depth = chunks.count_ones() as usize;
+        hasher.update(&[0x5a; super::CHUNK_LEN]);
+        assert_eq!((hasher.chunks, hasher.depth), (chunks, depth));
+        let (used, unused) = hasher.subtrees.split_at(depth);
+        assert!(used.iter().all(|subtree| *subtree != [0; 8]));
+        assert!(unused.iter().all(|subtree| *subtree == [0; 8]), "{chunks}");
+    }
+}

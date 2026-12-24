@@ -14,6 +14,16 @@
 #[cfg(any(feature = "std", test))]
 extern crate std;
 
+// The AArch64 kernels load key, message and state words in the byte order of the CPU and expect it
+// to be little-endian. On `aarch64_be-*` they would give wrong results without any error.
+#[cfg(all(
+    feature = "asm",
+    not(feature = "portable"),
+    target_arch = "aarch64",
+    target_endian = "big"
+))]
+compile_error!("the AArch64 backends are little-endian only: enable the `portable` feature");
+
 pub mod aead;
 pub mod aes;
 #[cfg(all(

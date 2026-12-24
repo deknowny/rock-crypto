@@ -234,11 +234,8 @@ pub fn compute_proof<H: SrpHash>(
         return Err(Error::PublicValueOutOfRange);
     }
     let a_bytes = a.expose();
-    if U2048::from_be_bytes(a_bytes)
-        .map_err(|_| Error::ZeroPrivateExponent)?
-        .ct_is_zero()
-        .declassify()
-    {
+    // Read in place: a `Uint` made for the comparison would be one more copy of `a` to wipe.
+    if crate::constant_time_eq(a_bytes, &[0; PRIME_LEN]) {
         return Err(Error::ZeroPrivateExponent);
     }
 
@@ -279,8 +276,9 @@ pub fn compute_proof<H: SrpHash>(
 
     // exponent = a + u x as 33 limbs (2112 bits) -> 264 big-endian bytes.
     let mut exponent_limbs = [0u64; 33];
-    let a_value = U2048::from_be_bytes(a_bytes).map_err(map_internal)?;
+    let mut a_value = U2048::from_be_bytes(a_bytes).map_err(map_internal)?;
     exponent_limbs[..32].copy_from_slice(a_value.limbs());
+    a_value.zeroize();
     let u_limbs = be32_to_limbs(&u_bytes);
     let mut x_limbs = be32_to_limbs(&x_bytes);
     zeroize::bytes(&mut x_bytes);
