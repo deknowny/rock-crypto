@@ -103,7 +103,7 @@ fn offsets(what: &str, stack: &[u8], secret: &[u8]) {
     if std::env::var_os("RESIDUE_OFFSETS").is_none() {
         return;
     }
-    for (index, piece) in secret.chunks_exact(8).enumerate().take(8) {
+    for (index, piece) in secret.chunks_exact(8).enumerate().take(16) {
         let found: Vec<usize> = (0..stack.len() - 7)
             .filter(|&at| holds(&stack[at..at + 8], piece))
             .map(|at| DEPTH - at)

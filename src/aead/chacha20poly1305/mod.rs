@@ -321,11 +321,7 @@ const WORK_STACK: usize = 3072;
 
 /// Payloads below this length need only the first four blocks of keystream and less stack.
 const SHORT: usize = FIRST_BLOCKS - chacha20::BLOCK_LEN + 1;
-const SHORT_WORK_STACK: usize = if cfg!(target_arch = "x86_64") {
-    1024
-} else {
-    2048
-};
+const SHORT_WORK_STACK: usize = 2048;
 
 /// Starts the RFC 8439 §2.8 MAC data: the padded AAD.
 fn start_tag(poly_key: poly1305::Key, aad: &[u8]) -> poly1305::Context {

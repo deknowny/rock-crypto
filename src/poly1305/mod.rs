@@ -241,7 +241,8 @@ impl Context {
     /// The key must not be reused with any other message. The constructor
     /// immediately clamps `r` in the backend state and copies the additive pad.
     /// The original key object is consumed and best-effort zeroized on drop.
-    #[inline]
+    // Not inlined, here and in `finish`: that would put another copy of the state in the caller.
+    #[inline(never)]
     #[must_use]
     pub fn new<K>(key: K) -> Self
     where
@@ -286,7 +287,7 @@ impl Context {
     ///
     /// This consumes the context so the same one-time key state cannot be
     /// accidentally finalized twice through this API.
-    #[inline]
+    #[inline(never)]
     #[must_use]
     pub fn finish(mut self) -> Tag {
         let _clear = zeroize::ClearStack::<WORK_STACK>;
