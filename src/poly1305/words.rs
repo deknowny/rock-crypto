@@ -103,3 +103,44 @@ impl Blocks {
         h.wrapping_add(self.pad).to_le_bytes()
     }
 }
+
+/// For the vector code, which takes limbs of 44 bits.
+#[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+impl Blocks {
+    /// The limbs of `h + h2 * 2^128`: below `2^44`, `2^44` and `2^42 + 2^24`.
+    #[inline(always)]
+    pub(super) fn limbs(&self) -> [u64; 3] {
+        const MASK: u64 = (1 << 44) - 1;
+        [
+            self.h as u64 & MASK,
+            (self.h >> 44) as u64 & MASK,
+            (self.h >> 88) as u64 | self.h2 << 40,
+        ]
+    }
+
+    /// The limbs of `r` to `r^8`.
+    #[inline(always)]
+    pub(super) fn powers(&self) -> [[u64; 3]; 8] {
+        let mut power = *self;
+        (power.h, power.h2) = (u128::from(self.r0) | u128::from(self.r1) << 64, 0);
+        let mut out = [power.limbs(); 8];
+        for limbs in &mut out[1..] {
+            power.block(0, 0);
+            *limbs = power.limbs();
+        }
+        out
+    }
+
+    /// Sets the accumulator to `l0 + l1 * 2^44 + l2 * 2^88`, which are below `2^47`, `2^48` and
+    /// `2^45`.
+    #[inline(always)]
+    pub(super) fn set_limbs(&mut self, [l0, l1, l2]: [u64; 3]) {
+        let low = u128::from(l0) + (u128::from(l1) << 44);
+        let (low, carry) = low.overflowing_add(u128::from(l2) << 88);
+        // At most 2^5; from 2^130 on it comes back times 5.
+        let top = (l2 >> 40) + u64::from(carry);
+        let (h, carry) = low.overflowing_add(u128::from(5 * (top >> 2)));
+        self.h = h;
+        self.h2 = (top & 3) + u64::from(carry);
+    }
+}

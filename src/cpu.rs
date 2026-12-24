@@ -57,6 +57,20 @@ pub(crate) fn avx512() -> bool {
     }
 }
 
+/// The 52-bit multiplier of AVX-512, on top of [`avx512`].
+#[cfg(target_arch = "x86_64")]
+#[inline]
+pub(crate) fn avx512_ifma() -> bool {
+    #[cfg(feature = "std")]
+    {
+        avx512() && std::arch::is_x86_feature_detected!("avx512ifma")
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        avx512() && crate::backend::has(crate::backend::IFMA)
+    }
+}
+
 /// SVE2. No [`crate::backend`] policy permits it, so without `std` this is false.
 #[cfg(target_arch = "aarch64")]
 #[inline]

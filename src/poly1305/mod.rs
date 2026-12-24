@@ -32,11 +32,15 @@ use core::fmt;
 
 use crate::zeroize;
 
+#[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+mod ifma;
 mod portable;
 #[cfg(target_pointer_width = "64")]
 mod wide;
 #[cfg(target_pointer_width = "64")]
 mod words;
+#[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+pub(crate) use ifma::EightLanes;
 /// Poly1305 over whole blocks for the AEAD.
 #[cfg(not(target_pointer_width = "64"))]
 pub(crate) use portable::Blocks;

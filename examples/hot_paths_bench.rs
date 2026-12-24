@@ -136,8 +136,13 @@ fn main() {
             bench("ring chacha20poly1305-seal", size, || {
                 let nonce = Nonce::assume_unique_for_key(nonce);
                 let aad = Aad::from(&aad);
-                black_box(ring_key.seal_in_place_separate_tag(nonce, aad, black_box(&mut buffer)))
-                    .expect("seal");
+                let tag = black_box(ring_key.seal_in_place_separate_tag(
+                    nonce,
+                    aad,
+                    black_box(&mut buffer),
+                ))
+                .expect("seal");
+                black_box(tag);
             });
             bench("ring chacha20poly1305-open", size, || {
                 opened.copy_from_slice(&sealed);

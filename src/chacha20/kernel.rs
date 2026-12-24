@@ -17,7 +17,7 @@ pub(crate) const MOST_BLOCKS: usize = if cfg!(all(
 )) {
     17
 } else {
-    5
+    6
 };
 
 /// The kernels for one CPU. The variants for vector instructions exist only if the CPU has them:
@@ -36,7 +36,7 @@ pub(crate) enum Kernel {
     /// Eight blocks at once with AVX-512VL.
     #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
     Avx512Vl,
-    /// Sixteen.
+    /// Sixteen, and eight blocks at once in Poly1305 with AVX-512 IFMA.
     #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
     Avx512,
 }
@@ -56,8 +56,7 @@ impl Kernel {
         #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
         {
             if crate::cpu::avx512() {
-                // `VAES` on ZMM registers tells the CPUs on which these are known to be worth it.
-                return if crate::cpu::vaes512() {
+                return if crate::cpu::avx512_ifma() {
                     Self::Avx512
                 } else {
                     Self::Avx512Vl
@@ -95,7 +94,10 @@ impl Kernel {
                 out.push(Self::Avx2);
             }
             if crate::cpu::avx512() {
-                out.extend([Self::Avx512Vl, Self::Avx512]);
+                out.push(Self::Avx512Vl);
+            }
+            if crate::cpu::avx512_ifma() {
+                out.push(Self::Avx512);
             }
         }
         out
@@ -109,7 +111,9 @@ impl Kernel {
         let (at_once, group) = match self {
             Self::Portable => (4, 4),
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
-            Self::Neon | Self::Sve2 => (5, 4),
+            Self::Neon => (5, 4),
+            #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
+            Self::Sve2 => (5, 5),
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
             Self::Sse2 => (4, 4),
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
@@ -218,13 +222,21 @@ impl Kernel {
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
             Self::Neon => run!(four),
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
-            Self::Sve2 => run!(xar),
+            Self::Sve2 => run!(xar_five),
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
             Self::Avx2 => run!(avx2),
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
             Self::Avx512Vl => run!(avx512vl),
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
-            Self::Avx512 => run!(avx512),
+            Self::Avx512 => {
+                let groups = groups.as_chunks_mut().0;
+                // SAFETY: the CPU has the features, or `self` would be another variant.
+                unsafe {
+                    lanes::avx512::groups_with_tag::<OPEN>(
+                        key, nonce, counter, before, groups, tag,
+                    );
+                }
+            }
             // One after the other, a group at a time so that it stays in the first cache.
             _ => {
                 tag.absorb(before);

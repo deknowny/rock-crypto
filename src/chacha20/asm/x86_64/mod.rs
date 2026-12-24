@@ -41,8 +41,8 @@ pub(super) fn apply_keystream(
     }
     if buffer.len() >= lanes::avx2::GROUP_LEN {
         if crate::cpu::avx512() {
-            // As in the AEAD, see `Kernel::best`.
-            if buffer.len() >= lanes::avx512::GROUP_LEN && crate::cpu::vaes512() {
+            // CPUs with IFMA run code on ZMM registers without a large loss of frequency.
+            if buffer.len() >= lanes::avx512::GROUP_LEN && crate::cpu::avx512_ifma() {
                 run!(avx512);
             }
             if buffer.len() >= lanes::avx512vl::GROUP_LEN {

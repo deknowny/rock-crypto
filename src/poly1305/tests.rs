@@ -504,3 +504,53 @@ fn aead_blocks_match_reference() {
         }
     }
 }
+
+/// Eight blocks at once against the 5x26 reference, from accumulators that single blocks made.
+#[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+#[test]
+fn eight_lanes_match_reference() {
+    if !crate::cpu::avx512_ifma() {
+        return;
+    }
+    let mut seed = 0x1f3a_u64;
+    for round in 0..3000usize {
+        let mut key = [0u8; KEY_LEN];
+        fill_pseudorandom(&mut seed, &mut key);
+        match round % 4 {
+            0 => key[..16].fill(0xff),
+            1 => key[..16].copy_from_slice(&(round as u128 % 5).to_le_bytes()),
+            _ => {}
+        }
+        let single = 16 * (round % 5);
+        let mut message = vec![0u8; single + 128 * (1 + round % 9)];
+        fill_pseudorandom(&mut seed, &mut message);
+        for block in message.chunks_mut(16) {
+            match next_pseudorandom(&mut seed) % 5 {
+                0..2 => block.fill(0xff),
+                2 => {
+                    block.fill(0xff);
+                    block[0] = 0xf8 | (next_pseudorandom(&mut seed) as u8 & 7);
+                }
+                3 => block.fill(0),
+                _ => {}
+            }
+        }
+        let mut blocks = Blocks::new(&key);
+        blocks.absorb(&message[..single]);
+        let (first, rest) = message[single..]
+            .as_chunks::<128>()
+            .0
+            .split_first()
+            .unwrap();
+        // SAFETY: the features were checked above.
+        unsafe {
+            let mut lanes = EightLanes::start(&blocks, first);
+            for part in rest {
+                lanes.absorb(part);
+            }
+            lanes.finish(&mut blocks);
+        }
+        let expected = super::portable::sign(&key, &message);
+        assert_eq!(blocks.finish(), expected, "round {round}");
+    }
+}

@@ -366,7 +366,7 @@ pub(crate) mod avx512 {
     use super::*;
     use crate::chacha20::asm::vertical::counters_from;
     use crate::chacha20::{KEY_LEN, NONCE_LEN};
-    use crate::poly1305::Blocks;
+    use crate::poly1305::{Blocks, EightLanes};
 
     type Word = __m512i;
     const LANES: usize = 16;
@@ -446,5 +446,70 @@ pub(crate) mod avx512 {
     initial_state!("avx512f");
     some_blocks!("avx512f");
     groups!("avx512f");
-    groups_with_tag!("avx512f");
+
+    /// Like the function from `groups_with_tag!`, but with eight blocks at once in Poly1305 as
+    /// well, and it leaves nothing to the caller.
+    #[target_feature(enable = "avx512f,avx512ifma")]
+    pub(crate) fn groups_with_tag<const OPEN: bool>(
+        key: &[u8; KEY_LEN],
+        nonce: &[u8; NONCE_LEN],
+        counter: u32,
+        before: &[u8],
+        groups: &mut [[u8; GROUP_LEN]],
+        tag: &mut Blocks,
+    ) {
+        let mut initial = initial_state(key, nonce, &counters_from(counter));
+        // Fewer blocks than a group, one by one: they are too few for the lanes.
+        let mut single = *tag;
+        let mut before = before.as_chunks::<64>().0.iter();
+        let mut lanes: Option<EightLanes> = None;
+        for index in 0..groups.len() {
+            let (done, rest) = groups.split_at_mut(index);
+            let group = &mut rest[0];
+            let source: Option<&[u8; GROUP_LEN]> = if OPEN { Some(&*group) } else { done.last() };
+            let mut parts = source
+                .map_or(&[][..], |group| group.as_chunks::<128>().0)
+                .iter();
+            if lanes.is_none() {
+                lanes = parts.next().map(|part| EightLanes::start(&single, part));
+            }
+            let mut x = initial;
+            for _ in 0..5 {
+                // Eight parts at most in ten double rounds, and usually 15 blocks at most before.
+                for _ in 0..2 {
+                    double_round(&mut x);
+                    if let (Some(lanes), Some(part)) = (&mut lanes, parts.next()) {
+                        lanes.absorb(part);
+                    }
+                }
+                for block in before.by_ref().take(3) {
+                    single.absorb(block);
+                }
+            }
+            // Nothing, unless there were more than a group.
+            for block in before.by_ref() {
+                single.absorb(block);
+            }
+            xor_group(group, &x, &initial);
+            initial[12] = add(initial[12], splat(LANES as u32));
+        }
+        for block in before {
+            single.absorb(block);
+        }
+        if !OPEN && let Some(last) = groups.last() {
+            let mut parts = last.as_chunks::<128>().0.iter();
+            if lanes.is_none() {
+                lanes = parts.next().map(|part| EightLanes::start(&single, part));
+            }
+            if let Some(lanes) = &mut lanes {
+                for part in parts {
+                    lanes.absorb(part);
+                }
+            }
+        }
+        *tag = single;
+        if let Some(lanes) = lanes {
+            lanes.finish(tag);
+        }
+    }
 }

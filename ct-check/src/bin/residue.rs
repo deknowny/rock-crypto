@@ -453,10 +453,10 @@ fn main() {
     // blocks and every group of the kernels.
     #[cfg(target_arch = "x86_64")]
     println!(
-        "avx2 {}, avx512vl {}, vaes {}",
+        "avx2 {}, avx512vl {}, avx512ifma {}",
         is_x86_feature_detected!("avx2"),
         is_x86_feature_detected!("avx512vl"),
-        is_x86_feature_detected!("vaes"),
+        is_x86_feature_detected!("avx512ifma"),
     );
     let key = secret(32);
     let block = chacha20::keystream_block(HeapKey(&key), 0, [1; 12]);

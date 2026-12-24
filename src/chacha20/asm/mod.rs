@@ -20,6 +20,7 @@ pub(super) fn block(
 }
 
 /// XORs four keystream blocks into `blocks`.
+#[cfg(target_arch = "x86_64")]
 #[inline]
 pub(super) fn xor_four(
     key: &[u8; super::KEY_LEN],
@@ -27,9 +28,6 @@ pub(super) fn xor_four(
     counter: u32,
     blocks: &mut [u8; 4 * super::BLOCK_LEN],
 ) {
-    #[cfg(target_arch = "aarch64")]
-    aarch64::xor_four(key, nonce, counter, blocks);
-    #[cfg(target_arch = "x86_64")]
     x86_64::xor_four(key, nonce, counter, blocks);
 }
 

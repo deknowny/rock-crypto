@@ -285,7 +285,7 @@ const SHORT_BLOCKS: usize = if cfg!(target_arch = "x86_64") { 4 } else { 5 };
 /// keystream there.
 const SHORT_WORK_STACK: usize = 2048;
 const WORK_STACK: usize = if cfg!(target_arch = "x86_64") {
-    4096
+    6144
 } else {
     3072
 };
