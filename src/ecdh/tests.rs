@@ -199,6 +199,38 @@ fn ring_oracle_both_directions() {
     check_ring_oracle(&p384_api(), 0x5033_3834);
 }
 
+/// The digits, tables and formulas of P-256 change at these scalars: few bits set, long runs of
+/// ones, both halves of the range, repeated hexadecimal digits.
+#[test]
+fn p256_edge_scalars_match_ring() {
+    let api = p256_api();
+    let peer = (api.public)(&[0x5a; 32]).unwrap();
+    let mut scalars: Vec<Vec<u8>> = (1..0xffu8).map(|byte| vec![byte; 32]).collect();
+    for bit in 0..256 {
+        let mut single = vec![0u8; 32];
+        single[31 - bit / 8] = 1 << (bit % 8);
+        let mut ones = vec![0u8; 32];
+        ones[31 - bit / 8..].fill(0xff);
+        ones[31 - bit / 8] >>= 7 - bit % 8;
+        scalars.extend([single, ones]);
+    }
+    let n = hex("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551");
+    let half = hex("7fffffff800000007fffffffffffffffde737d56d38bcf4279dce5617e3192a8");
+    for base in [n, half] {
+        for offset in 0..20 {
+            let mut scalar = base.clone();
+            scalar[31] = scalar[31].wrapping_sub(10).wrapping_add(offset);
+            scalars.push(scalar);
+        }
+    }
+    for scalar in &scalars {
+        let public = (api.public)(scalar).ok();
+        assert_eq!(public, ring_public(api.ring, scalar), "{scalar:02x?}");
+        let secret = (api.agree)(scalar, &peer).ok();
+        assert_eq!(secret, ring_agree(api.ring, scalar, &peer), "{scalar:02x?}");
+    }
+}
+
 fn check_private_key_range(api: &Api, n_hex: &str) {
     let n = hex(n_hex);
     let mut n_minus_1 = n.clone();

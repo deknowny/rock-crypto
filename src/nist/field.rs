@@ -61,7 +61,7 @@ const fn mac(acc: u64, a: u64, b: u64, carry: u64) -> (u64, u64) {
 /// Reduces `hi 2^(64 N) + t` (`hi` in `{0, 1}`, value `< 2m`) to `[0, m)`
 /// with one masked subtraction.
 #[inline(always)]
-const fn reduce_once<const N: usize>(t: &[u64; N], hi: u64, m: &[u64; N]) -> [u64; N] {
+pub(super) const fn reduce_once<const N: usize>(t: &[u64; N], hi: u64, m: &[u64; N]) -> [u64; N] {
     let mut d = [0u64; N];
     let mut borrow = 0;
     let mut i = 0;
@@ -103,7 +103,7 @@ const fn add_mod<const N: usize>(a: &[u64; N], b: &[u64; N], m: &[u64; N]) -> [u
 /// `(a - b) mod m` for `a, b < m`: subtract, then add `m` under the borrow
 /// mask.
 #[inline(always)]
-const fn sub_mod<const N: usize>(a: &[u64; N], b: &[u64; N], m: &[u64; N]) -> [u64; N] {
+pub(super) const fn sub_mod<const N: usize>(a: &[u64; N], b: &[u64; N], m: &[u64; N]) -> [u64; N] {
     let mut d = [0u64; N];
     let mut borrow = 0;
     let mut i = 0;
@@ -245,7 +245,8 @@ impl<F: FieldParams<N>, const N: usize> Elem<F, N> {
     /// Encoded length in bytes.
     pub(crate) const BYTES: usize = 8 * N;
 
-    const fn from_mont_limbs(limbs: [u64; N]) -> Self {
+    /// Wraps limbs that are in Montgomery form and `< m` already.
+    pub(super) const fn from_mont_limbs(limbs: [u64; N]) -> Self {
         Self {
             limbs,
             field: PhantomData,
@@ -362,8 +363,8 @@ impl<F: FieldParams<N>, const N: usize> Elem<F, N> {
         Self::from_mont_limbs(sub_mod(&self.limbs, &rhs.limbs, &F::MODULUS.m))
     }
 
-    /// `-self`. Test-only (point negation in the group tests).
-    #[cfg(test)]
+    /// `-self`.
+    #[inline]
     pub(crate) fn neg(&self) -> Self {
         Self::ZERO.sub(self)
     }
@@ -372,6 +373,22 @@ impl<F: FieldParams<N>, const N: usize> Elem<F, N> {
     #[inline]
     pub(crate) fn double(&self) -> Self {
         self.add(self)
+    }
+
+    /// `self / 2`: `(self + m) / 2` for odd limbs, which is below `m` too.
+    #[inline]
+    pub(crate) fn half(&self) -> Self {
+        let odd = Mask::from_bit(self.limbs[0] & 1);
+        let mut limbs = [0u64; N];
+        let mut carry = 0;
+        for ((out, a), m) in limbs.iter_mut().zip(&self.limbs).zip(&F::MODULUS.m) {
+            (*out, carry) = adc(*a, m & odd.0, carry);
+        }
+        for i in 0..N {
+            let above = if i + 1 < N { limbs[i + 1] } else { carry };
+            limbs[i] = (limbs[i] >> 1) | (above << 63);
+        }
+        Self::from_mont_limbs(limbs)
     }
 
     /// `self * rhs`.

@@ -4,7 +4,10 @@
 //! prints them and checks that `G` is on the curve and `n G = O`.
 
 use super::field::{Elem, FieldParams, Modulus};
-use super::point::Curve;
+use super::point::{Curve, Point};
+
+mod mul;
+mod table;
 
 /// The P-256 curve marker.
 #[derive(Clone, Copy)]
@@ -57,4 +60,12 @@ impl Curve<4> for P256 {
         0x8ee7eb4a7c0f9e16,
         0x4fe342e2fe1a7f9b,
     ]);
+
+    fn mul_ct(point: &Point<Self, 4>, scalar: &[u64; 4]) -> Point<Self, 4> {
+        mul::point(point, scalar)
+    }
+
+    fn mul_base_ct(scalar: &[u64; 4]) -> Point<Self, 4> {
+        mul::base(scalar)
+    }
 }

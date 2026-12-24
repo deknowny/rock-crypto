@@ -220,6 +220,9 @@ fn check<F: FieldParams<N>, const N: usize>(patterns: &[u64]) {
         assert_eq!(big(&reduced.to_canonical_limbs()), &v % &m);
         if v < m {
             assert_eq!(decoded.to_canonical_limbs(), *value);
+            let half = Elem::<F, N>::from_mont_limbs(*value).half();
+            assert!(big(&half.limbs) < m);
+            assert_eq!(half.double().limbs, *value);
             let product = decoded.mul(&decoded.invert()).to_canonical_limbs();
             assert_eq!(big(&product), BigUint::from(u8::from(v != BigUint::ZERO)));
         }
