@@ -18,7 +18,7 @@
 //!   a key.
 //!
 //! Scalar multiplication by `d` is constant time (fixed window with masked
-//! table scans, complete formulas, Fermat inversion); see `audit/nist.md`.
+//! table scans, no exceptional points, Fermat inversion); see `audit/nist.md`.
 //! Because `1 <= d < n` and the peer point has order `n`, `d Q` is never the
 //! identity, so agreement on validated inputs cannot fail.
 

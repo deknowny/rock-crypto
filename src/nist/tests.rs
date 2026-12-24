@@ -20,7 +20,7 @@ fn limbs<const N: usize>(bytes: &[u8]) -> [u64; N] {
 }
 
 /// Uncompressed encoding, or `None` for the identity.
-fn encoding<C: Curve<N>, const N: usize>(point: &Point<C, N>) -> Option<Vec<u8>> {
+pub(super) fn encoding<C: Curve<N>, const N: usize>(point: &Point<C, N>) -> Option<Vec<u8>> {
     if point.is_identity().bit() == 1 {
         return None;
     }

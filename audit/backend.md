@@ -14,6 +14,9 @@ kernel also requires its own CPUID bit. The wide AES-GCM kernels need the VAES a
 VPCLMULQDQ bits (leaf 7, ECX) on top of AVX2, and AVX-512 F and BW for ZMM registers. The execution environment must keep
 those capabilities and state enables valid on every CPU where the crate
 instance can run. This matters for bare-metal initialization and task migration.
+The P-256 multiplications need the BMI2 bit (leaf 7, EBX) and only general
+registers, so no saved state. Other P-256 kernels, all on AArch64 and the additions on
+x86_64, use base instructions on general registers and ignore the policy.
 Portable and baseline policies can be installed before dispatch without CPUID.
 AArch64 uses the compiler's target features to establish instruction
 availability. NEON must be enabled before dispatch can use SIMD or crypto kernels.
