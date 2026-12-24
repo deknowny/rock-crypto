@@ -135,6 +135,13 @@ portable code, and the tests compare the two.
 - Unauthenticated plaintext: opening decrypts in the caller's buffer before the
   comparison, as ChaCha20-Poly1305 does. The buffer is borrowed exclusively
   until the function returns and is zeroed on failure.
+- AArch64 products use `asm!` for `PMULL` and `PMULL2`: with the intrinsics LLVM
+  splits the operands and moves key powers through general registers. The blocks
+  only touch registers.
+- Speed against two passes on shared CI runners, 16 KiB: AES-256-GCM seal
+  4850 to 1872 ns on an EPYC 9V74 (ZMM), 5042 to 4477 ns on a Neoverse N2;
+  1350 bytes: 487 to 230 ns and 503 to 428 ns. Rough values; `bench.yml` with
+  `compare` repeats them.
 - Tests: all lengths to 1200 bytes and around larger groups, for both key sizes
   and each width the CPU has, against the portable code and ring, sealed and
   opened; a forged byte in every block; Wycheproof and random inputs against
