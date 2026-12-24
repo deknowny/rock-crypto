@@ -56,7 +56,10 @@ impl Kernel {
                 return Self::Sve2;
             }
             if crate::cpu::neon() {
-                return if cfg!(target_vendor = "apple") {
+                return if match option_env!("ROCK_LAB") {
+                    Some(lab) => lab.len() == 5,
+                    None => cfg!(target_vendor = "apple"),
+                } {
                     Self::NeonEight
                 } else {
                     Self::Neon
