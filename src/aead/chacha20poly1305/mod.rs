@@ -329,7 +329,7 @@ const SHORT_WORK_STACK: usize = if cfg!(target_arch = "x86_64") {
 
 /// Starts the RFC 8439 §2.8 MAC data: the padded AAD.
 fn start_tag(poly_key: poly1305::Key, aad: &[u8]) -> poly1305::Context {
-    let mut context = poly1305::Context::new(poly_key);
+    let mut context = poly1305::Context::new_inner(&poly_key);
     let (blocks, rest) = aad.as_chunks::<16>();
     if !blocks.is_empty() {
         context.update(blocks.as_flattened());
@@ -356,5 +356,5 @@ fn finish_tag(mut context: poly1305::Context, rest: &[u8], aad_len: usize, len: 
     blocks[24..].copy_from_slice(&(len as u64).to_le_bytes());
     let start = if rest.is_empty() { 16 } else { 0 };
     context.update(&blocks[start..]);
-    Tag(*context.finish().as_bytes())
+    Tag(*context.finish_inner().as_bytes())
 }

@@ -76,7 +76,7 @@ impl Key {
         front.copy_from_slice(&nonce[..16]);
         let mut back = [0; inner::NONCE_LEN];
         back[4..].copy_from_slice(&nonce[16..]);
-        let mut key = chacha20::hchacha20(&self.0, &front);
+        let mut key = chacha20::hchacha20_inner(&self.0, &front);
         let out = inner::Key::new(key);
         zeroize::bytes(&mut key);
         (out, inner::Nonce::new(back))

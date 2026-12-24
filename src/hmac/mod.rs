@@ -27,6 +27,10 @@ mod tests;
 const IPAD: u8 = 0x36;
 const OPAD: u8 = 0x5c;
 
+/// Stack that one call uses, overwritten afterwards: copies of the hash states and the message
+/// schedule, which for SHA-512 is 640 bytes.
+pub(crate) const WORK_STACK: usize = 2048;
+
 /// A precomputed HMAC key for hash function `H`.
 ///
 /// Holds the inner and outer hash states after absorbing the padded key, so
@@ -55,6 +59,13 @@ impl<H: Hash> Key<H> {
     /// absent salt. The padded key block is wiped before returning.
     #[must_use]
     pub fn new(key: &[u8]) -> Self {
+        let _clear = zeroize::ClearStack::<WORK_STACK>;
+        Self::new_inner(key)
+    }
+
+    /// [`Self::new`] for callers that overwrite their stack themselves.
+    #[inline(never)]
+    pub(crate) fn new_inner(key: &[u8]) -> Self {
         let mut padded = [0u8; MAX_BLOCK_LEN];
         let block = &mut padded[..H::BLOCK_LEN];
         // Branch on the public key length only.
@@ -142,6 +153,12 @@ impl<H: Hash> Context<H> {
     /// Finishes the computation and returns the tag.
     #[must_use]
     pub fn finish(mut self) -> Tag {
+        let _clear = zeroize::ClearStack::<WORK_STACK>;
+        self.finish_core()
+    }
+
+    #[inline(never)]
+    fn finish_core(&mut self) -> Tag {
         Tag(Digest::new(H::OUTPUT_LEN, |out| self.finish_into(out)))
     }
 
@@ -157,9 +174,16 @@ impl<H: Hash> Context<H> {
 /// Computes the HMAC tag of `data` under `key`.
 #[must_use]
 pub fn sign<H: Hash>(key: &Key<H>, data: &[u8]) -> Tag {
+    let _clear = zeroize::ClearStack::<WORK_STACK>;
+    sign_inner(key, data)
+}
+
+/// [`sign`] for callers that overwrite their stack themselves.
+#[inline(never)]
+pub(crate) fn sign_inner<H: Hash>(key: &Key<H>, data: &[u8]) -> Tag {
     let mut context = Context::with_key(key);
     context.update(data);
-    context.finish()
+    context.finish_core()
 }
 
 /// Error returned when HMAC verification fails.

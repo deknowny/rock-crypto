@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use rock::aead::{aes_gcm, chacha20poly1305 as chapoly};
 use rock::aes::modes;
 use rock::sha2::{Sha256, Sha512};
-use rock::{aes, chacha20, dh, ecdh, ecdsa, ed25519, hkdf, hmac, mlkem, srp, x25519};
+use rock::{aes, chacha20, dh, ecdh, ecdsa, ed25519, hkdf, hmac, mlkem, poly1305, srp, x25519};
 
 const DEPTH: usize = 256 * 1024;
 const REGISTERS: usize = 32 * 16;
@@ -76,12 +76,14 @@ fn copy_registers(out: &mut [u8; REGISTERS]) {
     }
 }
 
-/// Whether 8 bytes of memory are the piece in either byte order, or one of its 32-bit words
-/// twice, which is how vector code spreads a key over the lanes.
+/// Whether 8 bytes of memory are the piece, in either byte order of 64-bit or 32-bit words (hash
+/// functions read big-endian words), or one of its 32-bit words twice, which is how vector code
+/// spreads a key over the lanes.
 fn holds(window: &[u8], piece: &[u8]) -> bool {
     let (low, high) = window.split_at(4);
     window == piece
         || window.iter().eq(piece.iter().rev())
+        || low.iter().eq(piece[..4].iter().rev()) && high.iter().eq(piece[4..].iter().rev())
         || low == high && (low == &piece[..4] || low == &piece[4..])
 }
 
@@ -183,6 +185,32 @@ impl From<HeapKey<'_>> for chacha20::Key {
     fn from(key: HeapKey<'_>) -> Self {
         Self::new(key.0.try_into().unwrap())
     }
+}
+
+impl From<HeapKey<'_>> for poly1305::Key {
+    #[inline(never)]
+    fn from(key: HeapKey<'_>) -> Self {
+        Self::new(key.0.try_into().unwrap())
+    }
+}
+
+/// The key, and the key combined with the two pads of HMAC.
+fn with_pads(key: &[u8]) -> Vec<u8> {
+    [0, 0x36, 0x5c]
+        .iter()
+        .flat_map(|pad| key.iter().map(move |byte| byte ^ pad))
+        .collect()
+}
+
+/// The key of Poly1305, and `r` in the limbs of 44 bits that the 64-bit code uses.
+fn with_limbs(key: &[u8]) -> Vec<u8> {
+    let r = u128::from_le_bytes(key[..16].try_into().unwrap());
+    let r = r & 0x0fff_fffc_0fff_fffc_0fff_fffc_0fff_ffff;
+    let mut out = key.to_vec();
+    for limb in [r, r >> 44, r >> 88] {
+        out.extend_from_slice(&(limb as u64 & 0xfff_ffff_ffff).to_le_bytes());
+    }
+    out
 }
 
 fn main() {
@@ -310,12 +338,28 @@ fn main() {
     check("chacha20 keystream block", &secret(32), |s, _| {
         black_box(chacha20::keystream_block(HeapKey(s), 1, [1; 12]));
     });
-    check("hmac sign", &secret(32), |s, _| {
+    check("hchacha20", &secret(32), |s, _| {
+        black_box(chacha20::hchacha20(s.try_into().unwrap(), &[1; 16]));
+    });
+    let key = secret(32);
+    check_part("poly1305 sign", &key, &with_limbs(&key), |s, _| {
+        black_box(poly1305::sign(HeapKey(s), &[7; 100]));
+    });
+    check_part("hmac key sha256", &key, &with_pads(&key), |s, _| {
+        black_box(&hmac::Key::<Sha256>::new(s));
+    });
+    check_part("hmac key sha512", &key, &with_pads(&key), |s, _| {
+        black_box(&hmac::Key::<Sha512>::new(s));
+    });
+    check("hmac sign", &key, |s, _| {
         black_box(hmac::sign(&hmac::Key::<Sha256>::new(s), b"message"));
     });
-    check("hkdf", &secret(32), |s, out| {
+    check("hkdf extract", &key, |s, _| {
+        black_box(&hkdf::extract::<Sha256>(b"salt", s));
+    });
+    check_part("hkdf expand", &key, &with_pads(&key), |s, out| {
         out.resize(64, 0);
-        let prk = hkdf::extract::<Sha256>(b"salt", s);
+        let prk = hkdf::Prk::<Sha256>::from_secret(s);
         prk.expand(&[b"info"], out).unwrap();
     });
     check("aes256 key and block", &secret(32), |s, _| {

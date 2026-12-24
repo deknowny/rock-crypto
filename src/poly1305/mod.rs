@@ -195,7 +195,16 @@ where
     K: Into<Key>,
 {
     let key = key.into();
-    Tag(scalar::sign(&key.0, message))
+    let _clear = zeroize::ClearStack::<WORK_STACK>;
+    sign_core(&key.0, message)
+}
+
+/// Stack that one call uses, overwritten afterwards.
+const WORK_STACK: usize = 1024;
+
+#[inline(never)]
+fn sign_core(key: &[u8; KEY_LEN], message: &[u8]) -> Tag {
+    Tag(scalar::sign(key, message))
 }
 
 /// Verifies that `expected` is the Poly1305 tag for `message` under `key`.
@@ -239,6 +248,13 @@ impl Context {
         K: Into<Key>,
     {
         let key = key.into();
+        let _clear = zeroize::ClearStack::<WORK_STACK>;
+        Self::new_inner(&key)
+    }
+
+    /// [`Self::new`] for the AEAD, which overwrites its stack itself.
+    #[inline(never)]
+    pub(crate) fn new_inner(key: &Key) -> Self {
         Self(scalar::Context::new(&key.0))
     }
 
@@ -273,6 +289,13 @@ impl Context {
     #[inline]
     #[must_use]
     pub fn finish(self) -> Tag {
+        let _clear = zeroize::ClearStack::<WORK_STACK>;
+        self.finish_inner()
+    }
+
+    /// [`Self::finish`] for the AEAD, which overwrites its stack itself.
+    #[inline(never)]
+    pub(crate) fn finish_inner(self) -> Tag {
         Tag(self.0.finish())
     }
 }
