@@ -30,7 +30,7 @@ placed in the public domain (or MIT, at the user's choice). `audit/poly1305.md` 
 The 44/44/42-bit limb split of `wide.rs` is the one of its 64-bit version; the two-block step with
 `r^2` is written for rock.
 
-Copies of that code in other libraries were read as well, at the commits named under ChaCha20 below:
+Copies of that code in other libraries were read as well, at the commits named under ChaCha20:
 `crypto/poly1305/poly1305.c` of ring and AWS-LC (Copyright (c) 2014, Google Inc.; ISC, text below),
 `crypto/poly1305/poly1305.cc` of BoringSSL (Copyright 2014 The BoringSSL Authors; Apache-2.0) and
 `crypto/poly1305/poly1305.c` of OpenSSL (Copyright 2015-2025 The OpenSSL Project Authors; Apache-2.0).
@@ -47,8 +47,9 @@ The AArch64 kernels in `src/chacha20/asm/aarch64/*.s` were written for rock afte
 implementations, so they are not an independent design. Taken from them as ideas: one or two scalar blocks
 interleaved with four or six NEON blocks, the 512-byte loop of `xor8.s` with six NEON and two scalar blocks and an
 in-frame tail block, rotation by 8 bits with `tbl`, constants kept in registers between groups, and the transposition
-before the output is stored. `audit/chacha20.md` describes the comparison. The other code in `src/chacha20/` was
-written later in the same project, with the results of that study at hand.
+before the output is stored. `audit/chacha20.md` describes the comparison. The portable
+code and the first one-block kernel were committed shortly before the notes of that study; whether the files had been
+read by then is not recorded. The x86_64 code came after it, with its results at hand.
 
 Files studied, at the versions used:
 
@@ -67,8 +68,8 @@ dual-licensed there; the copies studied were the ones above, under the Apache Li
 they are adapted from public domain eSTREAM code by D. J. Bernstein.
 
 A mechanical comparison of the AArch64 kernels, with macros expanded, against the assembly generated from the
-OpenSSL file finds no common run of more than two identical instructions. It says that lines were not copied, not that
-the design is independent.
+OpenSSL file finds no common run of more than two identical instructions, and none of more than nine when registers
+are ignored. It says that lines were not copied, not that the design is independent.
 
 The Apache License 2.0 is in [LICENSE-APACHE](LICENSE-APACHE). AWS-LC has a `NOTICE` file:
 
