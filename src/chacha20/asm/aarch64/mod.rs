@@ -129,14 +129,44 @@ pub(super) fn apply_keystream(
     }
 
     let processed_blocks = processed_blocks + groups4 * 4;
-    let processed_bytes = processed_blocks * BLOCK_LEN;
-    for (block_index, chunk) in buffer[processed_bytes..].chunks_mut(BLOCK_LEN).enumerate() {
-        let counter = counter.wrapping_add((processed_blocks + block_index) as u32);
-        let mut keystream = portable::block(key, counter, nonce);
-        for (byte, &key_byte) in chunk.iter_mut().zip(keystream.iter()) {
-            *byte ^= key_byte;
-        }
+    let tail = &mut buffer[processed_blocks * BLOCK_LEN..];
+    let counter = counter.wrapping_add(processed_blocks as u32);
+    if tail.len() > BLOCK_LEN {
+        // Four blocks at once cost no more than two of scalar code.
+        let mut keystream = [0u8; 4 * BLOCK_LEN];
+        xor_four(key, nonce, counter, &mut keystream);
+        xor_bytes(tail, &keystream);
         crate::zeroize::bytes(&mut keystream);
+    } else if !tail.is_empty() {
+        let mut keystream = portable::block(key, counter, nonce);
+        xor_bytes(tail, &keystream);
+        crate::zeroize::bytes(&mut keystream);
+    }
+}
+
+fn xor_bytes(bytes: &mut [u8], keystream: &[u8]) {
+    for (byte, &key_byte) in bytes.iter_mut().zip(keystream) {
+        *byte ^= key_byte;
+    }
+}
+
+/// XORs four keystream blocks into `blocks`. The counter may wrap: the caller does not use the
+/// blocks after that.
+pub(super) fn xor_four(
+    key: &[u8; KEY_LEN],
+    nonce: &[u8; NONCE_LEN],
+    counter: u32,
+    blocks: &mut [u8; 4 * BLOCK_LEN],
+) {
+    // SAFETY: `blocks` is one complete group, and the other pointers are valid references.
+    unsafe {
+        xor4_kernel(
+            blocks.as_mut_ptr(),
+            key.as_ptr(),
+            counter,
+            nonce.as_ptr(),
+            1,
+        );
     }
 }
 

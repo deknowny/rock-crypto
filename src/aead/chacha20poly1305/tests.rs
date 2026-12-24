@@ -360,3 +360,32 @@ fn interleaved_kernels_match_ring_around_group_boundaries() {
         }
     }
 }
+
+#[test]
+fn every_short_length_matches_ring() {
+    use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce as RingNonce, UnboundKey};
+
+    // The first keystream blocks, the groups and the tails meet at different places for each
+    // length up to three groups of 512 bytes.
+    let mut rng = crate::test_util::TestRng::new(0x6669_7273_7434_626c);
+    for len in 0..=1600 {
+        let key: [u8; 32] = rng.bytes(32).try_into().unwrap();
+        let nonce: [u8; 12] = rng.bytes(12).try_into().unwrap();
+        let aad = rng.bytes(len % 19);
+        let plain = rng.bytes(len);
+        let oracle = LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, &key).unwrap());
+        let mut expected = plain.clone();
+        let expected_tag = oracle
+            .seal_in_place_separate_tag(
+                RingNonce::assume_unique_for_key(nonce),
+                Aad::from(&aad),
+                &mut expected,
+            )
+            .unwrap();
+        let (sealed, tag) = seal(&key, &nonce, &aad, &plain);
+        assert_eq!(sealed, expected, "len={len}");
+        assert_eq!(tag, expected_tag.as_ref(), "len={len}");
+        let opened = open(&key, &nonce, &aad, &sealed, &tag);
+        assert_eq!(opened, (Ok(()), plain), "len={len}");
+    }
+}

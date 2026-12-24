@@ -1,15 +1,16 @@
-//! ChaCha20 on eight blocks with AVX2, alone and interleaved with Poly1305.
+//! ChaCha20 on eight blocks with AVX2, alone and interleaved with Poly1305, and on four.
 //!
-//! Every ChaCha20 state word has its own register, one lane per block. Written
+//! With eight blocks every ChaCha20 state word has its own register, one lane per block. Written
 //! from RFC 8439 and the instruction descriptions. No branches or addresses
 //! depend on secrets. `chacha20::portable` with `poly1305` is the reference
 //! the tests compare against.
 
 use core::arch::x86_64::{
-    __m256i, _mm256_add_epi32, _mm256_loadu_si256, _mm256_or_si256, _mm256_permute2x128_si256,
-    _mm256_set1_epi32, _mm256_setr_epi8, _mm256_setr_epi32, _mm256_shuffle_epi8, _mm256_slli_epi32,
-    _mm256_srli_epi32, _mm256_storeu_si256, _mm256_unpackhi_epi32, _mm256_unpackhi_epi64,
-    _mm256_unpacklo_epi32, _mm256_unpacklo_epi64, _mm256_xor_si256,
+    __m128i, __m256i, _mm_loadu_si128, _mm256_add_epi32, _mm256_broadcastsi128_si256,
+    _mm256_loadu_si256, _mm256_or_si256, _mm256_permute2x128_si256, _mm256_set1_epi32,
+    _mm256_setr_epi8, _mm256_setr_epi32, _mm256_shuffle_epi8, _mm256_shuffle_epi32,
+    _mm256_slli_epi32, _mm256_srli_epi32, _mm256_storeu_si256, _mm256_unpackhi_epi32,
+    _mm256_unpackhi_epi64, _mm256_unpacklo_epi32, _mm256_unpacklo_epi64, _mm256_xor_si256,
 };
 
 use crate::chacha20::{KEY_LEN, NONCE_LEN};
@@ -42,6 +43,103 @@ pub(super) fn xor_groups(
         xor_group(group, &x, &initial);
         initial[12] = next_counters(initial[12]);
     }
+}
+
+/// XORs four keystream blocks into `blocks`, in about the time of a single one: each register
+/// holds a row of the state of two blocks, and the two pairs of blocks run side by side.
+#[target_feature(enable = "avx2")]
+pub(super) fn xor_four(
+    key: &[u8; KEY_LEN],
+    nonce: &[u8; NONCE_LEN],
+    counter: u32,
+    blocks: &mut [u8; 256],
+) {
+    let [key_low, key_high] = key.as_chunks::<16>().0 else {
+        unreachable!("the key has 32 bytes")
+    };
+    let mut last = [0u8; 16];
+    last[..4].copy_from_slice(&counter.to_le_bytes());
+    last[4..].copy_from_slice(nonce);
+    let start = [
+        both_halves(b"expand 32-byte k"),
+        both_halves(key_low),
+        both_halves(key_high),
+        both_halves(&last),
+    ];
+    let counters = [
+        add(start[3], _mm256_setr_epi32(0, 0, 0, 0, 1, 0, 0, 0)),
+        add(start[3], _mm256_setr_epi32(2, 0, 0, 0, 3, 0, 0, 0)),
+    ];
+    // Two pairs of blocks, each row in a variable of its own so that it stays in a register.
+    let (mut a, mut b, mut c, mut d) = (start[0], start[1], start[2], counters[0]);
+    let (mut e, mut f, mut g, mut h) = (start[0], start[1], start[2], counters[1]);
+    macro_rules! quarter_rounds {
+        () => {
+            (a, e) = (add(a, b), add(e, f));
+            (d, h) = (rotl16(xor(d, a)), rotl16(xor(h, e)));
+            (c, g) = (add(c, d), add(g, h));
+            (b, f) = (rotl::<12, 20>(xor(b, c)), rotl::<12, 20>(xor(f, g)));
+            (a, e) = (add(a, b), add(e, f));
+            (d, h) = (rotl8(xor(d, a)), rotl8(xor(h, e)));
+            (c, g) = (add(c, d), add(g, h));
+            (b, f) = (rotl::<7, 25>(xor(b, c)), rotl::<7, 25>(xor(f, g)));
+        };
+    }
+    for _ in 0..10 {
+        quarter_rounds!();
+        // The diagonals become columns, and back.
+        (b, f) = (
+            rotate_row::<0b00_11_10_01>(b),
+            rotate_row::<0b00_11_10_01>(f),
+        );
+        (c, g) = (
+            rotate_row::<0b01_00_11_10>(c),
+            rotate_row::<0b01_00_11_10>(g),
+        );
+        (d, h) = (
+            rotate_row::<0b10_01_00_11>(d),
+            rotate_row::<0b10_01_00_11>(h),
+        );
+        quarter_rounds!();
+        (b, f) = (
+            rotate_row::<0b10_01_00_11>(b),
+            rotate_row::<0b10_01_00_11>(f),
+        );
+        (c, g) = (
+            rotate_row::<0b01_00_11_10>(c),
+            rotate_row::<0b01_00_11_10>(g),
+        );
+        (d, h) = (
+            rotate_row::<0b00_11_10_01>(d),
+            rotate_row::<0b00_11_10_01>(h),
+        );
+    }
+    let rows = [[a, b, c, d], [e, f, g, h]];
+    let pairs = blocks.as_chunks_mut::<128>().0;
+    for ((pair, [a, b, c, d]), counters) in pairs.iter_mut().zip(rows).zip(counters) {
+        let a = add(a, start[0]);
+        let b = add(b, start[1]);
+        let c = add(c, start[2]);
+        let d = add(d, counters);
+        let halves = pair.as_chunks_mut::<32>().0;
+        xor_into(&mut halves[0], _mm256_permute2x128_si256::<0x20>(a, b));
+        xor_into(&mut halves[1], _mm256_permute2x128_si256::<0x20>(c, d));
+        xor_into(&mut halves[2], _mm256_permute2x128_si256::<0x31>(a, b));
+        xor_into(&mut halves[3], _mm256_permute2x128_si256::<0x31>(c, d));
+    }
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn rotate_row<const ORDER: i32>(row: __m256i) -> __m256i {
+    _mm256_shuffle_epi32::<ORDER>(row)
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn both_halves(bytes: &[u8; 16]) -> __m256i {
+    // SAFETY: `bytes` is 16 readable bytes; the unaligned form has no other requirement.
+    _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(bytes.as_ptr().cast::<__m128i>()) })
 }
 
 /// XORs whole groups and absorbs their ciphertext into `poly`, a few Poly1305

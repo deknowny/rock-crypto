@@ -13,6 +13,21 @@ pub(crate) fn neon() -> bool {
     }
 }
 
+/// Whether kernels on the SSE2 registers every x86_64 CPU has may be used: only a
+/// [`crate::backend`] policy can forbid them.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+pub(crate) fn vector_baseline() -> bool {
+    #[cfg(feature = "std")]
+    {
+        true
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        crate::backend::has(crate::backend::BASELINE)
+    }
+}
+
 #[cfg(target_arch = "x86_64")]
 #[inline]
 pub(crate) fn avx2() -> bool {
@@ -84,6 +99,39 @@ pub(crate) fn aes_clmul() -> bool {
     #[cfg(not(feature = "std"))]
     {
         crate::backend::has(crate::backend::AES_CLMUL)
+    }
+}
+
+/// `VAES` and `VPCLMULQDQ` on YMM registers, on top of [`aes_clmul`].
+#[cfg(target_arch = "x86_64")]
+#[inline]
+pub(crate) fn vaes() -> bool {
+    #[cfg(feature = "std")]
+    {
+        aes_clmul()
+            && avx2()
+            && std::arch::is_x86_feature_detected!("vaes")
+            && std::arch::is_x86_feature_detected!("vpclmulqdq")
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        crate::backend::has(crate::backend::VAES)
+    }
+}
+
+/// [`vaes`] on ZMM registers.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+pub(crate) fn vaes512() -> bool {
+    #[cfg(feature = "std")]
+    {
+        vaes()
+            && std::arch::is_x86_feature_detected!("avx512f")
+            && std::arch::is_x86_feature_detected!("avx512bw")
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        crate::backend::has(crate::backend::VAES512)
     }
 }
 

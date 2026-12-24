@@ -46,7 +46,7 @@ use crate::zeroize;
 pub(super) const MAX_ROUNDS: usize = 14;
 
 /// Round keys as bytes: `rounds + 1` used entries, the rest zero.
-pub(super) type RoundKeys = [[u8; 16]; MAX_ROUNDS + 1];
+pub(crate) type RoundKeys = [[u8; 16]; MAX_ROUNDS + 1];
 
 /// Four bitsliced blocks; see the module documentation for the layout.
 type State = [u64; 8];

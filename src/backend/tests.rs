@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn selection_is_one_time() {
-    let cache = AtomicU8::new(0);
+    let cache = AtomicU16::new(0);
     // The initialized bit distinguishes a portable decision from an empty
     // cache, even when automatic detection would find accelerated kernels.
     assert_eq!(configure_inner(&cache, Backend::Portable), Ok(()));
@@ -12,7 +12,7 @@ fn selection_is_one_time() {
         Err(ConfigureError::AlreadyConfigured)
     );
 
-    let cache = AtomicU8::new(0);
+    let cache = AtomicU16::new(0);
     assert_eq!(features(&cache), INITIALIZED | detect());
     assert_eq!(
         configure_inner(&cache, Backend::Portable),
@@ -45,6 +45,26 @@ fn vector_dispatch_requires_cpu_bits_and_os_state() {
     assert_eq!(vector_features(all, AVX512_STATE), AVX2 | AVX512 | IFMA);
 }
 
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[test]
+fn vaes_dispatch_requires_its_companions() {
+    use x86::{AVX512BW_BIT, VAES_BITS, vaes_features};
+
+    let all = AES_CLMUL | AVX2 | AVX512;
+    assert_eq!(vaes_features(all, AVX512BW_BIT, VAES_BITS), VAES | VAES512);
+    assert_eq!(vaes_features(all, 0, VAES_BITS), VAES);
+    assert_eq!(
+        vaes_features(AES_CLMUL | AVX2, AVX512BW_BIT, VAES_BITS),
+        VAES
+    );
+    for bit in [9, 10] {
+        assert_eq!(vaes_features(all, AVX512BW_BIT, VAES_BITS & !(1 << bit)), 0);
+    }
+    for feature in [AES_CLMUL, AVX2] {
+        assert_eq!(vaes_features(all & !feature, AVX512BW_BIT, VAES_BITS), 0);
+    }
+}
+
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
 fn detected_vector_features_match_std() {
@@ -67,5 +87,14 @@ fn detected_vector_features_match_std() {
     assert_eq!(
         has(SHA_NI),
         std::arch::is_x86_feature_detected!("sha") && std::arch::is_x86_feature_detected!("ssse3")
+    );
+    let vaes = has(AES_CLMUL)
+        && has(AVX2)
+        && std::arch::is_x86_feature_detected!("vaes")
+        && std::arch::is_x86_feature_detected!("vpclmulqdq");
+    assert_eq!(has(VAES), vaes);
+    assert_eq!(
+        has(VAES512),
+        vaes && avx512 && std::arch::is_x86_feature_detected!("avx512bw")
     );
 }

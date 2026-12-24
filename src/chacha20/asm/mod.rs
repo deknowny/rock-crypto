@@ -21,10 +21,18 @@ pub(super) fn block(
     aarch64::block(key, counter, nonce)
 }
 
-#[cfg(target_arch = "x86_64")]
+/// XORs four keystream blocks into `blocks`.
 #[inline]
-pub(super) fn is_available(buffer: &[u8]) -> bool {
-    x86_64::is_available(buffer)
+pub(super) fn xor_four(
+    key: &[u8; super::KEY_LEN],
+    nonce: &[u8; super::NONCE_LEN],
+    counter: u32,
+    blocks: &mut [u8; 4 * super::BLOCK_LEN],
+) {
+    #[cfg(target_arch = "aarch64")]
+    aarch64::xor_four(key, nonce, counter, blocks);
+    #[cfg(target_arch = "x86_64")]
+    x86_64::xor_four(key, nonce, counter, blocks);
 }
 
 #[cfg(target_arch = "aarch64")]

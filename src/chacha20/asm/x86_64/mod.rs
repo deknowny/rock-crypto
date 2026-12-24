@@ -1,14 +1,17 @@
 //! x86_64 ChaCha20 backend.
 //!
 //! The streaming hot path uses an eight-block AVX2 kernel for 512-byte groups
-//! and a four-block SSE2 kernel for the 256-byte boundary. SSE2 is baseline for
+//! and a four-block kernel, AVX2 or SSE2, for the rest: four blocks at once cost
+//! no more than one block of scalar code. SSE2 is baseline for
 //! x86_64; AVX2 is selected with runtime feature detection. Rust keeps the
 //! public counter-range check, tail handling, and key ownership; the unsafe
 //! boundary is limited to fixed-width SIMD operations over complete blocks.
 
 pub(crate) mod wide;
 
-use crate::chacha20::{BLOCK_LEN, KEY_LEN, NONCE_LEN, portable};
+#[cfg(test)]
+use crate::chacha20::portable;
+use crate::chacha20::{BLOCK_LEN, KEY_LEN, NONCE_LEN};
 use core::arch::x86_64::{
     __m128i, _mm_add_epi32, _mm_loadu_si128, _mm_set_epi32, _mm_set1_epi32, _mm_slli_epi32,
     _mm_srli_epi32, _mm_storeu_si128, _mm_unpackhi_epi32, _mm_unpackhi_epi64, _mm_unpacklo_epi32,
@@ -18,10 +21,6 @@ use core::arch::x86_64::{
 const CONSTANTS: [u32; 4] = [0x6170_7865, 0x3320_646e, 0x7962_2d32, 0x6b20_6574];
 const X4_BLOCKS: usize = 4;
 const X4_BYTES: usize = X4_BLOCKS * BLOCK_LEN;
-
-pub(super) fn is_available(buffer: &[u8]) -> bool {
-    buffer.len() >= X4_BYTES
-}
 
 pub(super) fn apply_keystream(
     key: &[u8; KEY_LEN],
@@ -37,20 +36,35 @@ pub(super) fn apply_keystream(
         buffer = rest;
     }
 
-    let groups4 = buffer.len() / X4_BYTES;
-    if groups4 != 0 {
-        // SAFETY: x86_64 guarantees SSE2, and the buffer covers the groups.
-        unsafe { xor4_groups_sse2(buffer.as_mut_ptr(), key, counter, nonce, groups4) };
-        counter = counter.wrapping_add((groups4 * X4_BLOCKS) as u32);
-        buffer = &mut buffer[groups4 * X4_BYTES..];
+    let (groups, tail) = buffer.as_chunks_mut::<X4_BYTES>();
+    for group in groups {
+        xor_four(key, nonce, counter, group);
+        counter = counter.wrapping_add(X4_BLOCKS as u32);
     }
-
-    for (block_index, chunk) in buffer.chunks_mut(BLOCK_LEN).enumerate() {
-        let mut keystream = portable::block(key, counter.wrapping_add(block_index as u32), nonce);
-        for (byte, &key_byte) in chunk.iter_mut().zip(keystream.iter()) {
+    if !tail.is_empty() {
+        let mut keystream = [0u8; X4_BYTES];
+        xor_four(key, nonce, counter, &mut keystream);
+        for (byte, &key_byte) in tail.iter_mut().zip(&keystream) {
             *byte ^= key_byte;
         }
         crate::zeroize::bytes(&mut keystream);
+    }
+}
+
+/// XORs four keystream blocks into `blocks`. The counter may wrap: the caller does not use the
+/// blocks after that.
+pub(super) fn xor_four(
+    key: &[u8; KEY_LEN],
+    nonce: &[u8; NONCE_LEN],
+    counter: u32,
+    blocks: &mut [u8; X4_BYTES],
+) {
+    if crate::cpu::avx2() {
+        // SAFETY: AVX2 was checked above.
+        unsafe { wide::xor_four(key, nonce, counter, blocks) };
+    } else {
+        // SAFETY: x86_64 guarantees SSE2, and `blocks` is one group.
+        unsafe { xor4_groups_sse2(blocks.as_mut_ptr(), key, counter, nonce, 1) };
     }
 }
 

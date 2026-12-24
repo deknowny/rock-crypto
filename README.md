@@ -297,8 +297,8 @@ See `audit/bignum.md`.
 
 ## Development
 
-MSRV is Rust 1.88. The current choice is driven by Edition 2024 plus
-`slice::as_chunks::<N>()` in the Poly1305 full-block loop. `core::error::Error`
+MSRV is Rust 1.89, the first version with stable `VAES` and `VPCLMULQDQ`
+intrinsics. `core::error::Error`
 is used for error types and is compatible with this MSRV.
 
 The toolchain is pinned in `rust-toolchain.toml` (latest stable); `rustup`

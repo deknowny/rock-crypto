@@ -233,3 +233,40 @@ fn x86_64_xor4_matches_portable_for_long_lengths() {
         assert_eq!(actual, expected, "length {len}");
     }
 }
+
+#[test]
+fn every_short_length_matches_single_blocks() {
+    let key: [u8; KEY_LEN] = core::array::from_fn(|index| 0xc5 ^ (index as u8).wrapping_mul(29));
+    let nonce: [u8; NONCE_LEN] = core::array::from_fn(|index| 0x3a ^ index as u8);
+    // The last start leaves exactly the 13 blocks that the longest buffer needs, so the kernels
+    // run past the end of the counter.
+    for start in [0, 1, 0x7fff_fffe, u32::MAX - 12] {
+        let expected: Vec<u8> = (0..13)
+            .flat_map(|block| super::portable::block(&key, start + block, &nonce))
+            .collect();
+        for len in 0..=expected.len() {
+            let mut actual = std::vec![0u8; len];
+            apply_keystream(key, nonce, start, &mut actual).unwrap();
+            assert_eq!(actual, expected[..len], "start {start} length {len}");
+        }
+        assert_eq!(keystream_block(key, start, nonce), expected[..64]);
+    }
+}
+
+/// A CPU with AVX2 does not run the SSE2 kernel for four blocks, and a test on it would not
+/// notice; the SSE2 one has its own test above.
+#[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+#[test]
+fn four_block_kernels_agree() {
+    let mut rng = crate::test_util::TestRng::new(0x666f_7572_626c_6b73);
+    for round in 0..200u32 {
+        let key: [u8; KEY_LEN] = rng.bytes(KEY_LEN).try_into().unwrap();
+        let nonce: [u8; NONCE_LEN] = rng.bytes(NONCE_LEN).try_into().unwrap();
+        let counter = round.wrapping_sub(2).wrapping_mul(0x0101_0101);
+        let mut wide: [u8; 256] = rng.bytes(256).try_into().unwrap();
+        let mut narrow = wide;
+        super::asm::xor_four(&key, &nonce, counter, &mut wide);
+        super::asm::apply_keystream_xor4_for_tests(&key, &nonce, counter, &mut narrow);
+        assert_eq!(wide, narrow, "round {round}");
+    }
+}

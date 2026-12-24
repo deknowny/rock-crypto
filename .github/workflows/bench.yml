@@ -13,8 +13,11 @@ on:
       what:
         description: Examples to run
         type: choice
-        options: [all, bench, dudect, timing]
+        options: [all, bench, dudect, timing, compare]
         default: all
+      only:
+        description: "For compare: only the cases whose name contains this"
+        default: ""
 
 concurrency:
   group: bench-${{ github.ref }}-${{ inputs.what }}-${{ inputs.runner }}
@@ -29,7 +32,7 @@ env:
 
 jobs:
   run:
-    if: inputs.what != 'timing'
+    if: inputs.what != 'timing' && inputs.what != 'compare'
     name: ${{ inputs.what }} on ${{ inputs.runner }}
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 90
@@ -38,6 +41,30 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Benchmarks and dudect
         run: sh scripts/bench-all.sh ${{ inputs.what }}
+
+  compare:
+    # The hot paths of main and of this branch in turn on one machine: different runners, and
+    # even different runs on one, are not comparable.
+    if: inputs.what == 'compare'
+    name: compare with main on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          ref: main
+          path: target/main
+      - run: python3 -I scripts/bench-compare.py target/main
+        env:
+          ROCK_BENCH_ONLY: ${{ inputs.only }}
 
   timing:
     if: inputs.what == 'timing'

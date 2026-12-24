@@ -143,7 +143,8 @@ jobs:
           RUSTFLAGS: -Zsanitizer=address
 
   miri:
-    # Miri runs intrinsics but not assembly, so it covers x86_64, with and without AVX2.
+    # Miri runs intrinsics but not assembly, so it covers x86_64: without AVX2, with it, and with
+    # the AES instructions, of which the 256-bit ones too.
     if: github.event.pull_request.draft != true && !inputs.groups
     name: Miri
     runs-on: ubuntu-latest
@@ -160,6 +161,9 @@ jobs:
       - run: cargo "+$NIGHTLY" miri run --bin memory
         env:
           RUSTFLAGS: -C target-feature=+avx2
+      - run: cargo "+$NIGHTLY" miri run --bin memory
+        env:
+          RUSTFLAGS: -C target-feature=+avx2,+aes,+pclmulqdq,+ssse3,+vaes,+vpclmulqdq
 
   fuzz:
     if: github.event.pull_request.draft != true && !inputs.groups
