@@ -133,9 +133,12 @@ portable code, and the tests compare the two.
   rests on the source, which has the same structure.
 - Memory: secrets that the compiler keeps on the stack are overwritten by
   `ClearStack` after the call. The frames of the wide kernels add up to about
-  2 KiB, so 3 KiB are cleared, and 1.5 KiB below 256 bytes and on AArch64, where
-  those kernels do not run. `ct-check` (`residue`) looks for the key after sealing and opening
-  at twelve lengths that reach every kernel.
+  2 KiB, so 3 KiB are cleared, and 1.5 KiB below 256 bytes, where those kernels
+  do not run. On AArch64 messages of up to 256 bytes have a kernel of their own
+  with a small frame, for which 768 bytes are enough, longer ones clear 1.5 KiB:
+  for a short message this costs as much as the encryption. AArch64 clears with
+  plain stores instead of `memset`. `ct-check` (`residue`) looks for the key
+  after sealing and opening at twelve lengths that reach every kernel.
 - Unauthenticated plaintext: opening decrypts in the caller's buffer before the
   comparison, as ChaCha20-Poly1305 does. The buffer is borrowed exclusively
   until the function returns and is zeroed on failure.

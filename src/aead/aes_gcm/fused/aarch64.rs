@@ -29,26 +29,87 @@ pub(super) fn crypt<const OPEN: bool>(
 ) -> [u8; TAG_LEN] {
     // SAFETY: a GHASH `Key` exists only on a CPU with the `aes` feature.
     unsafe {
-        match rounds {
-            10 => message::<10, OPEN>(round_keys, hash, nonce, aad, in_out),
-            _ => message::<14, OPEN>(round_keys, hash, nonce, aad, in_out),
+        match (rounds, in_out.len() <= SHORT_MOST) {
+            (10, true) => short::<10, OPEN>(round_keys, hash, nonce, aad, in_out),
+            (10, false) => message::<10, OPEN>(round_keys, hash, nonce, aad, in_out),
+            (_, true) => short::<14, OPEN>(round_keys, hash, nonce, aad, in_out),
+            (_, false) => message::<14, OPEN>(round_keys, hash, nonce, aad, in_out),
         }
     }
 }
 
+/// The longest message for [`short`].
+const SHORT_MOST: usize = 2 * LANES * 16;
+
+/// Messages of at most [`SHORT_MOST`] bytes. The hash and the encryption are not interleaved: there
+/// is little to gain, and without the key powers in registers the frame is small. The caller has
+/// less stack to clear, which for such a message costs as much as the encryption.
+#[inline(never)]
 #[target_feature(enable = "aes")]
-fn message<const R: usize, const OPEN: bool>(
+fn short<const R: usize, const OPEN: bool>(
     round_keys: &RoundKeys,
     hash: &Key,
     nonce: &[u8; NONCE_LEN],
     aad: &[u8],
     in_out: &mut [u8],
 ) -> [u8; TAG_LEN] {
-    // The length block in the form of `reverse_halves`.
-    let lengths = vcombine_u64(
+    let lengths = length_block(aad, in_out);
+    let mut y = absorb_aad(hash, aad);
+    let first = first_counter(nonce);
+
+    let (blocks, partial) = in_out.as_chunks_mut::<16>();
+    let mut last = padded(partial);
+    if OPEN {
+        y = finish(hash, y, blocks, &last, !partial.is_empty(), lengths);
+    }
+    // Counter 1 is for the mask of the tag, 2 and up for the message.
+    let mut x = [vreinterpretq_u8_u32(first); 1 + LANES];
+    for (step, lane) in x.iter_mut().enumerate() {
+        *lane = vreinterpretq_u8_u32(advance(first, 1 + step as u32));
+    }
+    let total = blocks.len() + usize::from(!partial.is_empty());
+    encrypt_first::<R>(round_keys, &mut x, 1 + total);
+    let mask = x[0];
+    let (start, rest) = blocks.split_at_mut(blocks.len().min(LANES));
+    for (block, &stream) in start.iter_mut().zip(&x[1..]) {
+        xor_into(block, stream);
+    }
+    let mut last_stream = x[1 + start.len() % LANES];
+    if total > LANES {
+        for (step, lane) in x.iter_mut().enumerate() {
+            *lane = vreinterpretq_u8_u32(advance(first, 2 + (LANES + step) as u32));
+        }
+        encrypt_first::<R>(round_keys, &mut x, total - LANES);
+        for (block, &stream) in rest.iter_mut().zip(&x) {
+            xor_into(block, stream);
+        }
+        last_stream = x[rest.len() % LANES];
+    }
+    if !partial.is_empty() {
+        xor_into(&mut last, last_stream);
+        let (used, padding) = last.split_at_mut(partial.len());
+        partial.copy_from_slice(used);
+        padding.fill(0);
+    }
+    if !OPEN {
+        y = finish(hash, y, blocks, &last, !partial.is_empty(), lengths);
+    }
+    tag(y, mask)
+}
+
+/// The length block in the form of `reverse_halves`.
+#[inline]
+#[target_feature(enable = "aes")]
+fn length_block(aad: &[u8], in_out: &[u8]) -> uint64x2_t {
+    vcombine_u64(
         vcreate_u64(aad.len() as u64 * 8),
         vcreate_u64(in_out.len() as u64 * 8),
-    );
+    )
+}
+
+#[inline]
+#[target_feature(enable = "aes")]
+fn absorb_aad(hash: &Key, aad: &[u8]) -> uint64x2_t {
     let mut y = vdupq_n_u64(0);
     if !aad.is_empty() {
         let (blocks, rest) = aad.as_chunks::<16>();
@@ -57,11 +118,41 @@ fn message<const R: usize, const OPEN: bool>(
             y = absorb(hash, y, &[padded(rest)]);
         }
     }
+    y
+}
 
-    // Counter blocks are kept as native 32-bit words, the counter in the last lane.
+/// The counter block 0 as native 32-bit words, the counter in the last lane.
+#[inline]
+#[target_feature(enable = "aes")]
+fn first_counter(nonce: &[u8; NONCE_LEN]) -> uint32x4_t {
     let mut first = [0u8; 16];
     first[..NONCE_LEN].copy_from_slice(nonce);
-    let first = vreinterpretq_u32_u8(vrev32q_u8(bytes(&first)));
+    vreinterpretq_u32_u8(vrev32q_u8(bytes(&first)))
+}
+
+#[inline]
+#[target_feature(enable = "aes")]
+fn tag(y: uint64x2_t, mask: uint8x16_t) -> [u8; TAG_LEN] {
+    let mut tag = [0u8; TAG_LEN];
+    store(
+        &mut tag,
+        veorq_u64(reverse_halves(y), vreinterpretq_u64_u8(mask)),
+    );
+    tag
+}
+
+#[inline(never)]
+#[target_feature(enable = "aes")]
+fn message<const R: usize, const OPEN: bool>(
+    round_keys: &RoundKeys,
+    hash: &Key,
+    nonce: &[u8; NONCE_LEN],
+    aad: &[u8],
+    in_out: &mut [u8],
+) -> [u8; TAG_LEN] {
+    let lengths = length_block(aad, in_out);
+    let mut y = absorb_aad(hash, aad);
+    let first = first_counter(nonce);
     let mut counter = advance(first, 2);
 
     let (blocks, partial) = in_out.as_chunks_mut::<16>();
@@ -78,15 +169,7 @@ fn message<const R: usize, const OPEN: bool>(
         *lane = vreinterpretq_u8_u32(advance(counter, step as u32));
     }
     let used = 1 + blocks.len() + usize::from(!partial.is_empty());
-    if used <= 2 {
-        encrypt_some::<R, 2>(round_keys, &mut x);
-    } else if used <= 4 {
-        encrypt_some::<R, 4>(round_keys, &mut x);
-    } else if used <= 6 {
-        encrypt_some::<R, 6>(round_keys, &mut x);
-    } else {
-        encrypt_some::<R, { 1 + LANES }>(round_keys, &mut x);
-    }
+    encrypt_first::<R>(round_keys, &mut x, used);
     let [mask, x @ ..] = x;
     for (block, &stream) in blocks.iter_mut().zip(&x) {
         xor_into(block, stream);
@@ -100,12 +183,7 @@ fn message<const R: usize, const OPEN: bool>(
     if !OPEN {
         y = finish(hash, y, blocks, &last, !partial.is_empty(), lengths);
     }
-    let mut tag = [0u8; TAG_LEN];
-    store(
-        &mut tag,
-        veorq_u64(reverse_halves(y), vreinterpretq_u64_u8(mask)),
-    );
-    tag
+    tag(y, mask)
 }
 
 /// Absorbs the last ciphertext blocks, of which `partial` is used if `has_partial`, and the
@@ -163,6 +241,25 @@ fn advance(counter: uint32x4_t, step: u32) -> uint32x4_t {
     let step = [0, 0, 0, step];
     // SAFETY: `step` is four readable words.
     vaddq_u32(counter, unsafe { vld1q_u32(step.as_ptr()) })
+}
+
+/// Encrypts at least the first `used` counter blocks of `x`, given as native words.
+#[inline]
+#[target_feature(enable = "aes")]
+fn encrypt_first<const R: usize>(
+    round_keys: &RoundKeys,
+    x: &mut [uint8x16_t; 1 + LANES],
+    used: usize,
+) {
+    if used <= 2 {
+        encrypt_some::<R, 2>(round_keys, x);
+    } else if used <= 4 {
+        encrypt_some::<R, 4>(round_keys, x);
+    } else if used <= 6 {
+        encrypt_some::<R, 6>(round_keys, x);
+    } else {
+        encrypt_some::<R, { 1 + LANES }>(round_keys, x);
+    }
 }
 
 /// Encrypts the first `N` counter blocks of `x`, given as native words.
