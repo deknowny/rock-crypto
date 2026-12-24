@@ -61,6 +61,10 @@ pub type U4096 = Uint<64>;
 const WINDOW_BITS: usize = 5;
 const TABLE_LEN: usize = 1 << WINDOW_BITS;
 
+/// Stack that an operation with a secret 2048-bit exponent uses, for `ClearStack`: the table takes
+/// 8 KiB of it.
+pub(crate) const WORK_STACK_2048: usize = 24 * 1024;
+
 /// A constant-time boolean represented as an all-zero or all-one 64-bit mask.
 ///
 /// `Choice` values are produced by comparisons in this module and consumed by

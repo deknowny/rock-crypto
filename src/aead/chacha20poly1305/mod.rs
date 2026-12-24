@@ -105,8 +105,13 @@ impl Key {
             chacha20::xor_and_authenticate::<false>(&self.0, &nonce, counter, rest, &mut poly);
         let rest = &mut rest[done..];
         if !rest.is_empty() {
-            chacha20::apply_keystream(self.0, nonce, counter_after(start.len() + done), rest)
-                .map_err(|_| Error::TooLong)?;
+            chacha20::apply_keystream_inner(
+                &self.0,
+                &nonce,
+                counter_after(start.len() + done),
+                rest,
+            )
+            .map_err(|_| Error::TooLong)?;
             poly.update(whole_blocks(rest));
         }
         Ok(finish_tag(poly, &in_out[len - len % 16..], aad.len(), len))
@@ -177,7 +182,7 @@ impl Key {
         if rest.is_empty() {
             return Ok(());
         }
-        chacha20::apply_keystream(self.0, nonce, counter_after(start + done), rest)
+        chacha20::apply_keystream_inner(&self.0, &nonce, counter_after(start + done), rest)
             .map_err(|_| Error::TooLong)
     }
 }

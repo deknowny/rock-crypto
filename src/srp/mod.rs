@@ -197,6 +197,18 @@ pub fn password_verifier<H: SrpHash>(
     salt1: &[u8],
     salt2: &[u8],
 ) -> [u8; PRIME_LEN] {
+    let _clear = zeroize::ClearStack::<{ bignum::WORK_STACK_2048 }>;
+    password_verifier_core(hash, group, password, salt1, salt2)
+}
+
+#[inline(never)]
+fn password_verifier_core<H: SrpHash>(
+    hash: &H,
+    group: &Group,
+    password: &[u8],
+    salt1: &[u8],
+    salt2: &[u8],
+) -> [u8; PRIME_LEN] {
     let mut x = ph2(hash, password, salt1, salt2);
     let g = group.g_residue();
     // `g` is reduced by construction, so pow_ct cannot fail.
@@ -218,6 +230,20 @@ pub fn password_verifier<H: SrpHash>(
 /// [`Error::ZeroScrambler`] when `u == 0`, and the other [`Error`] variants
 /// for degenerate inputs.
 pub fn compute_proof<H: SrpHash>(
+    hash: &H,
+    group: &Group,
+    password: &[u8],
+    salt1: &[u8],
+    salt2: &[u8],
+    srp_b: &[u8],
+    a: &PrivateExponent,
+) -> Result<Proof, Error> {
+    let _clear = zeroize::ClearStack::<{ bignum::WORK_STACK_2048 }>;
+    compute_proof_core(hash, group, password, salt1, salt2, srp_b, a)
+}
+
+#[inline(never)]
+fn compute_proof_core<H: SrpHash>(
     hash: &H,
     group: &Group,
     password: &[u8],
