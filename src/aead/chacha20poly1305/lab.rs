@@ -235,6 +235,44 @@ fn finish_with<K: Kernel, M: Mac, const OPEN: bool>(
     mac.finish()
 }
 
+/// Absorbs nothing, to time the cipher alone.
+#[derive(Clone, Copy)]
+struct Nothing;
+impl Mac for Nothing {
+    #[inline(always)]
+    fn new(_: &[u8; 32]) -> Self {
+        Self
+    }
+    #[inline(always)]
+    fn pair(&mut self, _: &[u8; 32]) {}
+    #[inline(always)]
+    fn number(&mut self, _: u128) {}
+    fn finish(self) -> [u8; 16] {
+        [0; 16]
+    }
+}
+
+/// Encrypts nothing, to time the tag alone.
+struct Silent;
+impl Kernel for Silent {
+    const LEN: usize = 512;
+    fn four(_: &[u8; 32], _: &[u8; 12], _: &[u32; 4], _: &mut [u8; 256]) {}
+    fn first(_: &[u8; 32], _: &[u8; 12], _: &[u32; 8], _: &mut [u8; 512]) {}
+    fn groups<M: Mac, const OPEN: bool>(
+        _: &[u8; 32],
+        _: &[u8; 12],
+        _: u32,
+        _: &[u8],
+        body: &mut [u8],
+        mac: &mut M,
+    ) -> usize {
+        let mut live = *mac;
+        absorb(&mut live, body);
+        *mac = live;
+        body.len()
+    }
+}
+
 macro_rules! variant {
     ($name:literal, $kernel:ident, $mac:ident) => {
         Variant {
@@ -290,6 +328,11 @@ mod arch {
     }
 
     pub static VARIANTS: &[Variant] = &[
+        variant!("only limbs", Silent, Limbs),
+        variant!("only words", Silent, Words),
+        variant!("only four", Four, Nothing),
+        variant!("only five", Five, Nothing),
+        variant!("only eight", Eight, Nothing),
         variant!("four limbs", Four, Limbs),
         variant!("four words", Four, Words),
         variant!("four words late", FourLate, Words),
@@ -348,6 +391,11 @@ mod arch {
     }
 
     pub static VARIANTS: &[Variant] = &[
+        variant!("only limbs", Silent, Limbs),
+        variant!("only words", Silent, Words),
+        variant!("only avx2", Avx2, Nothing),
+        variant!("only avx512vl", Vl, Nothing),
+        variant!("only avx512", Zmm, Nothing),
         variant!("avx2 limbs", Avx2, Limbs),
         variant!("avx2 words", Avx2, Words),
         variant!("avx2 words late", Avx2Late, Words),

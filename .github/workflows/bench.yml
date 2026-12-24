@@ -58,7 +58,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+        os: ${{ fromJSON(inputs.old != github.ref_name && '["ubuntu-latest", "ubuntu-24.04-arm", "macos-latest"]' || inputs.runner == 'macos-latest' && '["macos-latest"]' || '["ubuntu-latest", "ubuntu-24.04-arm"]') }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -70,6 +70,11 @@ jobs:
           path: target/main
       - run: cargo run --release --example chacha_lab
         if: inputs.old == github.ref_name
+      - if: inputs.old == github.ref_name && runner.os == 'Linux'
+        run: >-
+          grep -m1 'model name' /proc/cpuinfo;
+          objdump -d --no-show-raw-insn -C target/release/examples/chacha_lab |
+          awk '/^[0-9a-f]+ </ {show = /lanes::(avx512|avx2|five)::groups/ || /words::|Words/} show {print "asm " $0}'
       - if: inputs.old != github.ref_name
         run: python3 -I scripts/bench-compare.py target/main
         env:
