@@ -46,7 +46,7 @@ registers, and of the old place after the caller moves a value (`unwrap` and `?`
 | Jumps and addresses that depend on secrets | `ct-check/src/bin/memcheck.rs` | compiled code, 13 builds on Linux | the caller's own SRP hash backend, other systems, instructions that Valgrind does not know, variable-time instructions |
 | Timing | `ct-check/src/bin/timing.rs`, by hand | Linux x86_64 and AArch64, Apple Silicon | a proof: the machines are shared, Apple Silicon is very noisy |
 | Memory accesses: inaccessible pages, AddressSanitizer, Miri | `ct-check/src/bin/memory.rs` | the bulk code | Miri does not run the AArch64 assembly |
-| Secrets left on the stack | `ct-check/src/bin/residue.rs` | keys and results of the main operations, one optimized build on Linux x86_64 and AArch64 | registers, derived values such as nonces and round keys |
+| Secrets left on the stack | `ct-check/src/bin/residue.rs` | keys and results of the main operations, seven compiler settings on Linux x86_64 and AArch64 (`scripts/residue.py`) | registers, derived values such as nonces and round keys |
 | Fuzzing | `fuzz/` | parsing of keys, ciphertexts and signatures; AEADs, hashes, MACs and stream modes, cut at any places, against the portable backend | the AArch64 backends: it runs on x86_64 |
 
 `.github/workflows/deep.yml` and `ci.yml` have the exact commands.

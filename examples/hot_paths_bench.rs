@@ -80,6 +80,14 @@ fn main() {
     bench("aes256-key", 0, || {
         black_box(&Aes256::new(black_box(&[0x42; 32])));
     });
+    let aes = Aes256::new(&[0x42; 32]);
+    let mut block = [7u8; 16];
+    bench("aes256-encrypt-block", 16, || {
+        aes.encrypt_block(black_box(&mut block));
+    });
+    bench("aes256-decrypt-block", 16, || {
+        aes.decrypt_block(black_box(&mut block));
+    });
     bench("aes128gcm-key", 0, || {
         black_box(&Aes128Gcm::new(black_box(&[0x42; 16])));
     });
@@ -232,6 +240,11 @@ fn main() {
         black_box(mlkem::generate(black_box(&seed)));
     });
     let (dk, ek) = mlkem::generate(&seed);
+    bench("mlkem768-load", 0, || {
+        black_box(&mlkem::DecapsulationKey::from_bytes(black_box(
+            dk.as_bytes(),
+        )));
+    });
     bench("mlkem768-encaps", 0, || {
         black_box(ek.encapsulate(black_box(&[9u8; 32])));
     });
@@ -259,6 +272,9 @@ fn main() {
     let peer = ecdh::p256::PrivateKey::from_bytes(&[0x44; 32])
         .expect("key")
         .public_key();
+    bench("p256-private-key", 0, || {
+        black_box(&ecdh::p256::PrivateKey::from_bytes(black_box(&[0x33; 32])));
+    });
     bench("p256-public-key", 0, || {
         black_box(black_box(&private).public_key());
     });
@@ -317,6 +333,9 @@ fn main() {
     let peer = ecdh::p384::PrivateKey::from_bytes(&[0x44; 48])
         .expect("key")
         .public_key();
+    bench("p384-private-key", 0, || {
+        black_box(&ecdh::p384::PrivateKey::from_bytes(black_box(&[0x33; 48])));
+    });
     bench("p384-agree", 0, || {
         black_box(black_box(&private).agree(&peer));
     });
