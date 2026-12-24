@@ -166,7 +166,9 @@ fn check_part(name: &str, input: &[u8], part: &[u8], operation: fn(&[u8], &mut V
 fn check_depth(name: &str, input: &[u8], cleared: usize, operation: fn(&[u8], &mut Vec<u8>)) {
     let operation = black_box(operation);
     let mut stack = vec![0u8; DEPTH];
-    let mut result = Vec::with_capacity(4096);
+    // The input is also the message of the operations that work in place.
+    let mut result = Vec::with_capacity(8192);
+    result.extend_from_slice(input);
     paint();
     run(operation, input, &mut result);
     copy_stack(&mut stack);
@@ -360,7 +362,12 @@ fn main() {
     });
     // A key made from bytes, alone: the scalar multiplication could overwrite what that leaves.
     macro_rules! nist {
-        ($curve:ident, $len:literal, $algorithm:ident) => {
+        ($curve:ident, $len:literal, $algorithm:ident) => {{
+            static PEER: OnceLock<ecdh::$curve::PublicKey> = OnceLock::new();
+            PEER.get_or_init(|| {
+                let key = ecdh::$curve::PrivateKey::from_bytes(&[0x77; $len]);
+                key.unwrap().public_key()
+            });
             let load: fn(&[u8], &mut Vec<u8>) = |s, _| {
                 black_box(&ecdh::$curve::PrivateKey::from_slice(s));
             };
@@ -371,13 +378,8 @@ fn main() {
                     black_box(key.as_ref().unwrap().public_key());
                 }),
                 (concat!(stringify!($curve), " agree"), |s, _| {
-                    static PEER: OnceLock<ecdh::$curve::PublicKey> = OnceLock::new();
-                    let peer = PEER.get().unwrap_or_else(|| {
-                        let key = ecdh::$curve::PrivateKey::from_bytes(&[0x77; $len]);
-                        PEER.get_or_init(|| key.unwrap().public_key())
-                    });
                     let key = ecdh::$curve::PrivateKey::from_slice(s);
-                    black_box(&key.as_ref().unwrap().agree(peer));
+                    black_box(&key.as_ref().unwrap().agree(PEER.get().unwrap()));
                 }),
                 (concat!(stringify!($curve), " signing key"), |s, _| {
                     let algorithm = &ecdsa::$algorithm;
@@ -387,7 +389,7 @@ fn main() {
             for (name, operation) in operations {
                 check_depth(name, &secret($len), 7 * 1024, operation);
             }
-        };
+        }};
     }
     nist!(p256, 32, ECDSA_P256_SHA256_FIXED_SIGNING);
     nist!(p384, 48, ECDSA_P384_SHA384_FIXED_SIGNING);
@@ -649,8 +651,29 @@ fn main() {
     let both = [&key[..], &with_limbs(&block[..32])[..]].concat();
     let with_hash_key = with_hash_key(&key);
     let with_message_key = with_message_key(&key);
+    // The key is made before the stack is painted, because its setup uses and clears more than the
+    // operations. Nothing runs after the clearing here.
+    static GCM: OnceLock<aes_gcm::Aes256Gcm> = OnceLock::new();
+    GCM.get_or_init(|| aes_gcm::Aes256Gcm::from_slice(&key).unwrap());
     for len in LENGTHS {
         LEN.store(len, Ordering::Relaxed);
+        let seal: fn(&[u8], &mut Vec<u8>) = |_, out| {
+            let gcm = GCM.get().unwrap();
+            let _ = black_box(&gcm.seal_in_place_detached(&[1; 12], b"aad", out));
+        };
+        let open: fn(&[u8], &mut Vec<u8>) = |_, out| {
+            let tag = aes_gcm::Tag([0; 16]);
+            let gcm = GCM.get().unwrap();
+            let _ = black_box(&gcm.open_in_place_detached(&[1; 12], b"aad", out, &tag));
+        };
+        for (name, operation) in [("seal", seal), ("open", open)] {
+            check_depth(
+                &format!("aes256gcm {name} {len}"),
+                &[7; 4096][..len],
+                512,
+                operation,
+            );
+        }
         check_part(
             &format!("aes256gcm seal {len}"),
             &key,

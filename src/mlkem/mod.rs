@@ -671,13 +671,12 @@ const HASH_OFFSET: usize = EK_OFFSET + ENCAPSULATION_KEY_LEN;
 const Z_OFFSET: usize = HASH_OFFSET + 32;
 
 impl DecapsulationKey {
-    /// Without a key: until the bytes are written in place, copies hold no secret.
-    const fn empty() -> Self {
-        Self {
-            bytes: [0; DECAPSULATION_KEY_LEN],
-            matrix: [[Poly::ZERO; K]; K],
-        }
-    }
+    /// Without a key: until the bytes are written in place, copies hold no secret. A constant and not
+    /// a function, whose result would be one more copy of 7 KB on the stack.
+    const EMPTY: Self = Self {
+        bytes: [0; DECAPSULATION_KEY_LEN],
+        matrix: [[Poly::ZERO; K]; K],
+    };
 
     /// Loads a key, running the FIPS 203 §7.3 hash check: `H(ek)` stored in the key matches
     /// its encapsulation key.
@@ -698,7 +697,7 @@ impl DecapsulationKey {
         }
         let mut rho = [0u8; 32];
         rho.copy_from_slice(&bytes[HASH_OFFSET - 32..HASH_OFFSET]);
-        let mut key = Self::empty();
+        let mut key = Self::EMPTY;
         matrix(&rho, &mut key.matrix);
         key.bytes.copy_from_slice(bytes);
         Ok(key)
@@ -777,7 +776,7 @@ pub fn generate(seed: &[u8; KEY_SEED_LEN]) -> (DecapsulationKey, EncapsulationKe
 #[inline(never)]
 fn generate_core(seed: &[u8; KEY_SEED_LEN]) -> (DecapsulationKey, EncapsulationKey) {
     let mut keys = (
-        DecapsulationKey::empty(),
+        DecapsulationKey::EMPTY,
         EncapsulationKey([0; ENCAPSULATION_KEY_LEN]),
     );
     let (d, z) = seed.split_at(32);

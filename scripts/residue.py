@@ -2,7 +2,7 @@
 """Runs ct-check's `residue` for every compiler setting: which secrets an operation leaves on the stack
 depends on what the compiler inlines and copies.
 
-    python3 -I scripts/residue.py
+    python3 -I scripts/residue.py [SETTING...]
 
 The builds run side by side, each in a target directory of its own and at most `BUILDS` at once, so
 that a small machine has enough memory. The programs then run one after the other. All settings are
@@ -39,10 +39,13 @@ def build(setting):
 
 
 def main():
+    settings = [setting for setting in SETTINGS if setting[0] in sys.argv[1:] or len(sys.argv) == 1]
+    if not settings:
+        sys.exit(f"settings: {'; '.join(name for name, *_ in SETTINGS)}")
     with concurrent.futures.ThreadPoolExecutor(BUILDS) as pool:
-        builds = list(pool.map(build, SETTINGS))
+        builds = list(pool.map(build, settings))
     failed = []
-    for (name, *_), built in zip(SETTINGS, builds):
+    for (name, *_), built in zip(settings, builds):
         print(f"== {name}", flush=True)
         if built.returncode != 0:
             print(built.stderr)

@@ -85,6 +85,12 @@ impl Keys {
     pub(crate) fn encrypt_blocks(&self, blocks: &mut [[u8; 16]]) {
         // SAFETY: a `Keys` value proves the `aes` feature (see module docs).
         unsafe {
+            if let [block] = blocks {
+                return match self.rounds {
+                    10 => encrypt_one::<10>(&self.enc, block),
+                    _ => encrypt_one::<14>(&self.enc, block),
+                };
+            }
             match self.rounds {
                 10 => encrypt_blocks::<10>(&self.enc, blocks),
                 _ => encrypt_blocks::<14>(&self.enc, blocks),
@@ -95,6 +101,12 @@ impl Keys {
     pub(crate) fn decrypt_blocks(&self, blocks: &mut [[u8; 16]]) {
         // SAFETY: a `Keys` value proves the `aes` feature (see module docs).
         unsafe {
+            if let [block] = blocks {
+                return match self.rounds {
+                    10 => decrypt_one::<10>(&self.dec, block),
+                    _ => decrypt_one::<14>(&self.dec, block),
+                };
+            }
             match self.rounds {
                 10 => decrypt_blocks::<10>(&self.dec, blocks),
                 _ => decrypt_blocks::<14>(&self.dec, blocks),
@@ -297,6 +309,31 @@ fn decrypt1<const R: usize>(keys: &Vectors, mut x: uint8x16_t) -> uint8x16_t {
         x = vaesimcq_u8(vaesdq_u8(x, *key));
     }
     veorq_u8(vaesdq_u8(x, keys[R - 1]), keys[R])
+}
+
+/// One block. Loads each round key when its round needs it: [`load_keys`] makes an array of them,
+/// which stays on the stack in builds that do not unroll its loop.
+#[inline(never)]
+#[target_feature(enable = "aes")]
+fn encrypt_one<const R: usize>(round_keys: &RoundKeys, block: &mut [u8; 16]) {
+    let mut x = load(block);
+    for key in &round_keys[..R - 1] {
+        x = vaesmcq_u8(vaeseq_u8(x, load(key)));
+    }
+    let x = vaeseq_u8(x, load(&round_keys[R - 1]));
+    store(block, veorq_u8(x, load(&round_keys[R])));
+}
+
+/// The inverse of [`encrypt_one`], also without keys on the stack.
+#[inline(never)]
+#[target_feature(enable = "aes")]
+fn decrypt_one<const R: usize>(round_keys: &RoundKeys, block: &mut [u8; 16]) {
+    let mut x = load(block);
+    for key in &round_keys[..R - 1] {
+        x = vaesimcq_u8(vaesdq_u8(x, load(key)));
+    }
+    let x = vaesdq_u8(x, load(&round_keys[R - 1]));
+    store(block, veorq_u8(x, load(&round_keys[R])));
 }
 
 /// Runs `R` rounds over [`LANES`] independent blocks, round-major so each
