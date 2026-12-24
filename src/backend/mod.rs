@@ -59,7 +59,8 @@ pub enum Backend {
     Portable,
     /// Permit baseline kernels (NEON when enabled for the AArch64 target,
     /// or SSE2 and scalar kernels on x86_64, plus the AES-NI/`PCLMULQDQ`
-    /// AES and AES-GCM, the SHA extension and the BMI2 P-256 and modular arithmetic kernels when CPUID reports them).
+    /// AES and AES-GCM, the SHA extension and the BMI2 P-256 and modular arithmetic kernels
+    /// when CPUID reports them).
     Baseline,
     /// Permit AVX2 and baseline kernels, and `VAES` with `VPCLMULQDQ` on YMM
     /// registers when present.
