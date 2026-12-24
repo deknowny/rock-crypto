@@ -5,11 +5,15 @@
 //! cipher is constant-time with respect to key, nonce, counter, and message
 //! bytes: arithmetic uses fixed rotate/add/xor operations and has no
 //! secret-indexed tables. Message length is public, so loops and final-block
-//! handling branch on length.
+//! handling branch on length. `audit/chacha20-rfc.md` has the derivation and the sources.
 
 use core::fmt;
 
 use crate::zeroize;
+
+pub(crate) mod portable;
+#[cfg(test)]
+mod tests;
 
 /// Length in bytes of a ChaCha20 key.
 pub const KEY_LEN: usize = 32;
@@ -121,6 +125,37 @@ impl fmt::Display for CounterOverflow {
 
 impl core::error::Error for CounterOverflow {}
 
+/// The 16 words of RFC 8439, section 2.3: constants, key, counter, nonce.
+pub(crate) type State = [u32; 16];
+
+/// Stack that the functions here use, overwritten afterwards: words of the state are spilled there.
+const WORK_STACK: usize = 1024;
+
+/// The state before the rounds. The last row is the counter with the nonce, or for HChaCha20 the
+/// input of 16 bytes.
+#[inline(always)]
+fn state_of(key: &[u8; KEY_LEN], last_row: [u32; 4]) -> State {
+    let mut state = [0; 16];
+    let (rows, _) = state.as_chunks_mut::<4>();
+    // "expand 32-byte k"
+    rows[0] = [0x6170_7865, 0x3320_646e, 0x7962_2d32, 0x6b20_6574];
+    for (word, bytes) in rows[1..3].iter_mut().flatten().zip(key.as_chunks().0) {
+        *word = u32::from_le_bytes(*bytes);
+    }
+    rows[3] = last_row;
+    state
+}
+
+/// The state for the block `counter`.
+#[inline(always)]
+pub(crate) fn initial_state(key: &[u8; KEY_LEN], counter: u32, nonce: &[u8; NONCE_LEN]) -> State {
+    let mut last_row = [counter, 0, 0, 0];
+    for (word, bytes) in last_row[1..].iter_mut().zip(nonce.as_chunks().0) {
+        *word = u32::from_le_bytes(*bytes);
+    }
+    state_of(key, last_row)
+}
+
 /// Returns one 64-byte ChaCha20 keystream block.
 #[inline]
 #[must_use]
@@ -129,13 +164,24 @@ where
     K: Into<Key>,
     N: Into<Nonce>,
 {
-    todo!()
+    let key: Key = key.into();
+    let _clear = zeroize::ClearStack::<WORK_STACK>;
+    keystream_block_inner(&key, counter, &nonce.into())
+}
+
+#[inline(never)]
+fn keystream_block_inner(key: &Key, counter: u32, nonce: &Nonce) -> [u8; BLOCK_LEN] {
+    let mut out = [0; BLOCK_LEN];
+    portable::block(&initial_state(&key.0, counter, &nonce.0), &mut out);
+    out
 }
 
 /// XORs ChaCha20 keystream into `buffer` in place.
 ///
 /// Encryption and decryption are the same operation. The caller must ensure the
 /// `(key, nonce, counter range)` is never reused with another plaintext.
+///
+/// The last block may have the counter `u32::MAX`. A longer buffer is refused and left unchanged.
 pub fn apply_keystream<K, N>(
     key: K,
     nonce: N,
@@ -146,18 +192,46 @@ where
     K: Into<Key>,
     N: Into<Nonce>,
 {
-    todo!()
+    let key: Key = key.into();
+    let blocks_left = (1u64 << 32) - u64::from(counter);
+    if buffer.len().div_ceil(BLOCK_LEN) as u64 > blocks_left {
+        return Err(CounterOverflow);
+    }
+    let _clear = zeroize::ClearStack::<WORK_STACK>;
+    apply_keystream_inner(&key, &nonce.into(), counter, buffer);
+    Ok(())
+}
+
+#[inline(never)]
+fn apply_keystream_inner(key: &Key, nonce: &Nonce, counter: u32, buffer: &mut [u8]) {
+    portable::xor(&initial_state(&key.0, counter, &nonce.0), buffer);
 }
 
 /// HChaCha20 (draft-irtf-cfrg-xchacha section 2.2): a new key from `key` and
 /// 16 bytes of a long nonce. The output is secret.
 #[must_use]
 pub fn hchacha20(key: &[u8; KEY_LEN], input: &[u8; 16]) -> [u8; KEY_LEN] {
-    todo!()
+    let _clear = zeroize::ClearStack::<WORK_STACK>;
+    hchacha20_inner(key, input)
 }
 
 /// [`hchacha20`] for the AEAD, which overwrites its stack itself.
 #[inline(never)]
 pub(crate) fn hchacha20_inner(key: &[u8; KEY_LEN], input: &[u8; 16]) -> [u8; KEY_LEN] {
-    todo!()
+    let mut last_row = [0; 4];
+    for (word, bytes) in last_row.iter_mut().zip(input.as_chunks().0) {
+        *word = u32::from_le_bytes(*bytes);
+    }
+    let state = portable::rounds(state_of(key, last_row));
+    // The first and the last row, as they are after the rounds.
+    let mut out = [0; KEY_LEN];
+    for (bytes, word) in out
+        .as_chunks_mut()
+        .0
+        .iter_mut()
+        .zip(state[..4].iter().chain(&state[12..]))
+    {
+        *bytes = word.to_le_bytes();
+    }
+    out
 }

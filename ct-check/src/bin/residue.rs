@@ -204,11 +204,15 @@ fn with_pads(key: &[u8]) -> Vec<u8> {
         .collect()
 }
 
-/// The key of Poly1305, and `r` in the limbs of 44 bits that the 64-bit code uses.
+/// The key of Poly1305, and what the code computes from its first half: the clamped `r` in two words
+/// `r0` and `r1` of 64 bits, `5 r1 / 4`, and `r` in limbs of 44 bits, a common form.
 fn with_limbs(key: &[u8]) -> Vec<u8> {
     let r = u128::from_le_bytes(key[..16].try_into().unwrap());
     let r = r & 0x0fff_fffc_0fff_fffc_0fff_fffc_0fff_ffff;
     let mut out = key.to_vec();
+    out.extend_from_slice(&r.to_le_bytes());
+    let r1 = (r >> 64) as u64;
+    out.extend_from_slice(&(r1 / 4 * 5).to_le_bytes());
     for limb in [r, r >> 44, r >> 88] {
         out.extend_from_slice(&(limb as u64 & 0xfff_ffff_ffff).to_le_bytes());
     }

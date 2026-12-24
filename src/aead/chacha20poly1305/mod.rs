@@ -25,6 +25,9 @@ use core::fmt;
 
 use crate::{chacha20, poly1305, zeroize};
 
+#[cfg(test)]
+mod tests;
+
 /// Key length in bytes.
 pub const KEY_LEN: usize = chacha20::KEY_LEN;
 /// Nonce length in bytes.
@@ -69,7 +72,9 @@ impl Key {
         aad: &[u8],
         in_out: &mut [u8],
     ) -> Result<Tag, Error> {
-        todo!()
+        check_len(in_out)?;
+        let _clear = zeroize::ClearStack::<WORK_STACK>;
+        Ok(Tag(crypt::<false>(self, &nonce, aad, in_out)))
     }
 
     /// Verifies `tag` over `aad` and the ciphertext in `in_out` and decrypts in
@@ -90,8 +95,85 @@ impl Key {
         in_out: &mut [u8],
         tag: &Tag,
     ) -> Result<(), Error> {
-        todo!()
+        check_len(in_out)?;
+        let _clear = zeroize::ClearStack::<WORK_STACK>;
+        self.open_checked(&nonce, aad, in_out, tag)
     }
+
+    #[inline(never)]
+    fn open_checked(
+        &self,
+        nonce: &Nonce,
+        aad: &[u8],
+        in_out: &mut [u8],
+        tag: &Tag,
+    ) -> Result<(), Error> {
+        // Until the comparison the plaintext stays inside this function.
+        let mut expected = crypt::<true>(self, nonce, aad, in_out);
+        let ok = crate::constant_time_eq(&expected, &tag.0);
+        zeroize::bytes(&mut expected);
+        if !ok {
+            in_out.fill(0);
+            return Err(Error::AuthenticationFailed);
+        }
+        Ok(())
+    }
+}
+
+/// Stack that sealing and opening use, overwritten afterwards.
+const WORK_STACK: usize = 1024;
+
+fn check_len(in_out: &[u8]) -> Result<(), Error> {
+    if in_out.len() as u64 > MAX_IN_OUT_LEN {
+        return Err(Error::TooLong);
+    }
+    Ok(())
+}
+
+/// Encrypts (`OPEN = false`) or decrypts `in_out` and returns the tag over `aad` and the
+/// ciphertext. The caller has checked the length.
+#[inline(never)]
+fn crypt<const OPEN: bool>(
+    key: &Key,
+    nonce: &Nonce,
+    aad: &[u8],
+    in_out: &mut [u8],
+) -> [u8; TAG_LEN] {
+    two_passes::<OPEN>(key, nonce, aad, in_out)
+}
+
+/// The construction of RFC 8439, section 2.8, one step after the other.
+fn two_passes<const OPEN: bool>(
+    key: &Key,
+    nonce: &Nonce,
+    aad: &[u8],
+    in_out: &mut [u8],
+) -> [u8; TAG_LEN] {
+    let mut state = chacha20::initial_state(&key.0, 0, nonce.as_bytes());
+    let mut first = [0; chacha20::BLOCK_LEN];
+    chacha20::portable::block(&state, &mut first);
+    let mut mac = match first.first_chunk() {
+        Some(key) => poly1305::State::new(key),
+        None => unreachable!(),
+    };
+    state[12] = 1;
+
+    mac.padded(aad);
+    if OPEN {
+        mac.padded(in_out);
+    }
+    chacha20::portable::xor(&state, in_out);
+    if !OPEN {
+        mac.padded(in_out);
+    }
+    mac.blocks(&[length_block(aad, in_out)]);
+    mac.tag()
+}
+
+/// The lengths in bytes as two little-endian numbers.
+#[inline(always)]
+fn length_block(aad: &[u8], in_out: &[u8]) -> [u8; 16] {
+    (aad.len() as u128 | (in_out.len() as u128) << 64).to_le_bytes()
 }
 
 impl Drop for Key {
