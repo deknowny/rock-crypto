@@ -86,10 +86,10 @@ pub(crate) use portable::RoundKeys;
 /// The `_core` functions leave the clearing to their caller.
 const WORK_STACK: usize = 2048;
 
-/// Stack that the expansion of a key uses, overwritten afterwards. The frames add up to about 2 KiB,
-/// half of it a schedule on its way to the caller; the rest is a margin, because their sizes differ
-/// between builds.
-const KEY_STACK: usize = 3072;
+/// Stack that the expansion of a key uses, overwritten afterwards. The frames add up to at most
+/// 3 KiB, with the portable backend; the rest is a margin, because their sizes differ between
+/// builds.
+const KEY_STACK: usize = 4096;
 
 impl Schedule {
     /// A schedule without a key for the best available backend. The expansion writes into it: a

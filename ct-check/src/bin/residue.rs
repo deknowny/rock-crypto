@@ -496,8 +496,8 @@ fn main() {
             }
         };
     }
-    key_setup!(aes::Aes128, 16, 2048, <[u8]>::to_vec);
-    key_setup!(aes::Aes256, 32, 2048, <[u8]>::to_vec);
+    key_setup!(aes::Aes128, 16, 3072, <[u8]>::to_vec);
+    key_setup!(aes::Aes256, 32, 3072, <[u8]>::to_vec);
     key_setup!(aes_gcm::Aes128Gcm, 16, 5120, <[u8]>::to_vec);
     key_setup!(aes_gcm::Aes256Gcm, 32, 5120, with_hash_key);
     check("aes256 key and block", &secret(32), |s, _| {
