@@ -4,7 +4,11 @@
 //! prints them and checks that `G` is on the curve and `n G = O`.
 
 use super::field::{Elem, FieldParams, Modulus};
-use super::point::Curve;
+use super::point::{Curve, Point};
+
+mod arith;
+mod mul;
+mod table;
 
 /// The P-256 curve marker.
 #[derive(Clone, Copy)]
@@ -25,6 +29,30 @@ impl FieldParams<4> for Base {
         0x0000000000000000,
         0xffffffff00000001,
     ]);
+
+    #[inline(always)]
+    fn mont_mul(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
+        arith::mul_base(a, b)
+    }
+
+    #[inline(always)]
+    fn mont_square(a: &[u64; 4]) -> [u64; 4] {
+        arith::square_base(a)
+    }
+
+    #[inline(always)]
+    fn add(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
+        arith::add_base(a, b)
+    }
+
+    #[inline(always)]
+    fn sub(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
+        arith::sub_base(a, b)
+    }
+
+    fn invert(x: &Elem<Self, 4>) -> Elem<Self, 4> {
+        arith::invert_base(x)
+    }
 }
 
 impl FieldParams<4> for Scalar {
@@ -34,6 +62,20 @@ impl FieldParams<4> for Scalar {
         0xffffffffffffffff,
         0xffffffff00000000,
     ]);
+
+    #[inline(always)]
+    fn mont_mul(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
+        arith::mul_scalar(a, b)
+    }
+
+    #[inline(always)]
+    fn mont_square(a: &[u64; 4]) -> [u64; 4] {
+        arith::square_scalar(a)
+    }
+
+    fn invert(x: &Elem<Self, 4>) -> Elem<Self, 4> {
+        arith::invert_scalar(x)
+    }
 }
 
 impl Curve<4> for P256 {
@@ -57,4 +99,16 @@ impl Curve<4> for P256 {
         0x8ee7eb4a7c0f9e16,
         0x4fe342e2fe1a7f9b,
     ]);
+
+    fn mul_ct(point: &Point<Self, 4>, scalar: &[u64; 4]) -> Point<Self, 4> {
+        mul::point(point, scalar)
+    }
+
+    fn mul_base_ct(scalar: &[u64; 4]) -> Point<Self, 4> {
+        mul::base(scalar)
+    }
+
+    fn double_mul_vartime(u1: &[u64; 4], u2: &[u64; 4], q: &Point<Self, 4>) -> Point<Self, 4> {
+        mul::double_vartime(u1, u2, q)
+    }
 }

@@ -10,11 +10,12 @@
 //! points, so no input is exceptional and no code path depends on point
 //! values.
 //!
-//! [`Point::mul_ct`] (secret scalars) uses a fixed 4-bit window with a
+//! [`Point::mul_ct_complete`] (secret scalars) uses a fixed 4-bit window with a
 //! masked scan of the whole 16-entry table for every window, so the
 //! sequence of operations and memory accesses is independent of the scalar.
-//! [`Point::double_mul_vartime`] (ECDSA verification, public inputs only)
-//! skips zero windows and indexes its tables directly. See `audit/nist.md`.
+//! [`Point::double_mul_vartime_generic`] (ECDSA verification, public inputs only)
+//! skips zero windows and indexes its tables directly. They are the defaults of
+//! [`Curve`]; P-256 replaces them with its own. See `audit/nist.md`.
 
 use super::field::{Elem, FieldParams};
 use crate::curve25519::field::Mask;
@@ -32,6 +33,22 @@ pub(crate) trait Curve<const N: usize>: Copy + 'static {
     const GX: Elem<Self::F, N>;
     /// Affine `y` of the generator.
     const GY: Elem<Self::F, N>;
+
+    /// `k P` for a secret scalar `k < n` and a point `P` other than the identity, constant time.
+    /// P-256 needs both conditions: its additions are not complete.
+    fn mul_ct(point: &Point<Self, N>, scalar: &[u64; N]) -> Point<Self, N> {
+        point.mul_ct_complete(scalar)
+    }
+
+    /// `k G` for a secret scalar `k < n`, constant time.
+    fn mul_base_ct(scalar: &[u64; N]) -> Point<Self, N> {
+        Point::generator().mul_ct_complete(scalar)
+    }
+
+    /// `u1 G + u2 q` for public inputs, variable time.
+    fn double_mul_vartime(u1: &[u64; N], u2: &[u64; N], q: &Point<Self, N>) -> Point<Self, N> {
+        Point::double_mul_vartime_generic(u1, u2, q)
+    }
 }
 
 /// Why a SEC1 point encoding was rejected.
@@ -75,6 +92,21 @@ impl<C: Curve<N>, const N: usize> Point<C, N> {
 
     fn from_affine(x: Fe<C, N>, y: Fe<C, N>) -> Self {
         Self { x, y, z: Elem::ONE }
+    }
+
+    /// From Jacobian coordinates `x = X / Z^2`, `y = Y / Z^3`: `(X Z : Y : Z^3)`. The identity
+    /// has `Z = 0` and `Y != 0` in both.
+    pub(super) fn from_jacobian(x: &Fe<C, N>, y: &Fe<C, N>, z: &Fe<C, N>) -> Self {
+        Self {
+            x: x.mul(z),
+            y: *y,
+            z: z.square().mul(z),
+        }
+    }
+
+    /// Jacobian `(X Z, Y Z^2, Z)` of this point, which is not the identity.
+    pub(super) fn to_jacobian(self) -> (Fe<C, N>, Fe<C, N>, Fe<C, N>) {
+        (self.x.mul(&self.z), self.y.mul(&self.z.square()), self.z)
     }
 
     /// `-self` (negates `Y`; the identity maps to itself). Test-only.
@@ -270,15 +302,20 @@ impl<C: Curve<N>, const N: usize> Point<C, N> {
         table
     }
 
-    /// `k self` for a secret scalar given as canonical little-endian limbs
-    /// (any value `< 2^(64 N)` works; callers pass `k < n`).
+    /// `k self` for a secret scalar given as canonical little-endian limbs, `k < n`. `self` must
+    /// not be the identity. Constant time.
+    pub(crate) fn mul_ct(&self, scalar: &[u64; N]) -> Self {
+        C::mul_ct(self, scalar)
+    }
+
+    /// [`Point::mul_ct`] for every curve.
     ///
     /// Constant time: fixed 4-bit windows from the most significant end, four
     /// doublings and one complete addition per window, and every window
     /// reads all 16 table entries through a masked select keyed by the
     /// secret nibble. The table, the selected entry and the accumulator
     /// copies are wiped (best effort).
-    pub(crate) fn mul_ct(&self, scalar: &[u64; N]) -> Self {
+    pub(super) fn mul_ct_complete(&self, scalar: &[u64; N]) -> Self {
         let mut table = self.window_table();
         let mut acc = Self::IDENTITY;
         for limb in scalar.iter().rev() {
@@ -301,16 +338,20 @@ impl<C: Curve<N>, const N: usize> Point<C, N> {
         acc
     }
 
-    /// `k G` for a secret scalar, constant time (same algorithm as
-    /// [`Point::mul_ct`]).
+    /// `k G` for a secret scalar, constant time.
     pub(crate) fn mul_base_ct(scalar: &[u64; N]) -> Self {
-        Self::generator().mul_ct(scalar)
+        C::mul_base_ct(scalar)
     }
 
     /// `u1 G + u2 q` for public scalars (ECDSA verification). Variable time
-    /// and for public inputs only: interleaved width-5 wNAF over Jacobian
-    /// coordinates (see [`Jacobian`]), which branch on point values.
+    /// and for public inputs only.
     pub(crate) fn double_mul_vartime(u1: &[u64; N], u2: &[u64; N], q: &Self) -> Self {
+        C::double_mul_vartime(u1, u2, q)
+    }
+
+    /// [`Point::double_mul_vartime`] for every curve: interleaved width-5 wNAF over Jacobian
+    /// coordinates (see [`Jacobian`]), which branch on point values.
+    pub(super) fn double_mul_vartime_generic(u1: &[u64; N], u2: &[u64; N], q: &Self) -> Self {
         let g_table = Jacobian::<C, N>::odd_multiples(&Jacobian::from_point(&Self::generator()));
         let q_table = Jacobian::<C, N>::odd_multiples(&Jacobian::from_point(q));
         let d1 = wnaf::<N>(u1);

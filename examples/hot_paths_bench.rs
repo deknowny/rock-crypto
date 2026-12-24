@@ -1,6 +1,6 @@
 //! Benchmark of the primitives on the MTProto message path and the TLS hot path (TLS 1.3 record
 //! layer and handshake): AEADs, SHA-2/HMAC/HKDF, X25519, ML-KEM-768,
-//! SHA-3/SHAKE, ECDSA P-256 and RSA-2048 verification.
+//! SHA-3/SHAKE, ECDH and ECDSA on P-256 and P-384, RSA-2048 verification.
 //!
 //! Prints one CSV row per case: `case,size,ns_per_op,mb_per_s,ops_per_s`.
 //! `ROCK_BENCH_MIN_MS` (default 300) sets the time per row, `ROCK_BENCH_ONLY`
@@ -16,7 +16,7 @@ use rock::aead::chacha20poly1305;
 use rock::aes::Aes256;
 use rock::aes::modes::{Ctr, ige_decrypt, ige_decrypt_sha256, ige_encrypt};
 use rock::sha2::{Sha256, Sha384};
-use rock::{ecdsa, hkdf, hmac, mlkem, poly1305, rsa, sha2, sha3, x25519};
+use rock::{ecdh, ecdsa, hkdf, hmac, mlkem, poly1305, rsa, sha2, sha3, x25519};
 
 fn min_time() -> Duration {
     Duration::from_millis(
@@ -240,6 +240,75 @@ fn main() {
         ecdsa::ECDSA_P256_SHA256_ASN1
             .verify(&public, black_box(&message), signature.as_bytes())
             .expect("verify");
+    });
+
+    bench("ecdsa-p256-sign", 0, || {
+        black_box(signer.sign(black_box(&message)));
+    });
+    let private = ecdh::p256::PrivateKey::from_bytes(&[0x33; 32]).expect("key");
+    let peer = ecdh::p256::PrivateKey::from_bytes(&[0x44; 32])
+        .expect("key")
+        .public_key();
+    bench("p256-public-key", 0, || {
+        black_box(black_box(&private).public_key());
+    });
+    bench("p256-agree", 0, || {
+        black_box(black_box(&private).agree(&peer));
+    });
+
+    // ring on the same machine, for the ratios in README.md. Its keys are random and serve one
+    // agreement, so making one is a part of both times; the scalar alone is cheap.
+    {
+        use ring::{agreement, rand::SystemRandom, signature as ring_signature};
+        let rng = SystemRandom::new();
+        let new_key =
+            || agreement::EphemeralPrivateKey::generate(&agreement::ECDH_P256, &rng).expect("key");
+        bench("ring p256-public-key", 0, || {
+            black_box(new_key().compute_public_key().expect("public key"));
+        });
+        let peer = agreement::UnparsedPublicKey::new(&agreement::ECDH_P256, *peer.as_bytes());
+        bench("ring p256-agree", 0, || {
+            agreement::agree_ephemeral(new_key(), &peer, |secret| black_box(secret[0]))
+                .expect("agree");
+        });
+        let algorithm = &ring_signature::ECDSA_P256_SHA256_ASN1_SIGNING;
+        let document =
+            ring_signature::EcdsaKeyPair::generate_pkcs8(algorithm, &rng).expect("key pair");
+        let pair = ring_signature::EcdsaKeyPair::from_pkcs8(algorithm, document.as_ref(), &rng)
+            .expect("key pair");
+        bench("ring ecdsa-p256-sign", 0, || {
+            black_box(pair.sign(&rng, black_box(&message)).expect("sign"));
+        });
+        let public = ring_signature::UnparsedPublicKey::new(
+            &ring_signature::ECDSA_P256_SHA256_ASN1,
+            &public,
+        );
+        bench("ring ecdsa-p256-verify", 0, || {
+            public
+                .verify(black_box(&message), signature.as_bytes())
+                .expect("verify");
+        });
+    }
+
+    let signer =
+        ecdsa::SigningKey::from_private_key(&ecdsa::ECDSA_P384_SHA384_ASN1_SIGNING, &[0x11; 48])
+            .expect("key");
+    let signature = signer.sign(&message);
+    let public = signer.public_key().to_vec();
+    bench("ecdsa-p384-verify", 0, || {
+        ecdsa::ECDSA_P384_SHA384_ASN1
+            .verify(&public, black_box(&message), signature.as_bytes())
+            .expect("verify");
+    });
+    bench("ecdsa-p384-sign", 0, || {
+        black_box(signer.sign(black_box(&message)));
+    });
+    let private = ecdh::p384::PrivateKey::from_bytes(&[0x33; 48]).expect("key");
+    let peer = ecdh::p384::PrivateKey::from_bytes(&[0x44; 48])
+        .expect("key")
+        .public_key();
+    bench("p384-agree", 0, || {
+        black_box(black_box(&private).agree(&peer));
     });
 
     {

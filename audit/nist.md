@@ -1,9 +1,9 @@
 # NIST P-256 / P-384 audit notes
 
 Covers `src/nist/` (field, point, curve constants), `src/ecdh/` and
-`src/ecdsa/`. Portable Rust only; there is no assembly backend, so `asm`,
-`--no-default-features` and `portable` builds compile the same arithmetic.
-No `unsafe` code is added; zeroization goes through `crate::zeroize`.
+`src/ecdsa/`. P-384 is portable Rust only. P-256 has its own arithmetic and
+multiplications (next section), with assembly for its fields on AArch64 and
+x86_64. Zeroization goes through `crate::zeroize`.
 
 Provenance: the arithmetic is textbook (word-serial Montgomery CIOS, Fermat
 inversion), the group law is Renes-Costello-Batina 2016 Algorithms 4 and 6
@@ -14,6 +14,62 @@ s2n-bignum or RustCrypto; ring and BoringSSL were read only for the
 accepted-input rules (SEC 1 point decoding, DER strictness, private key
 range). Curve constants are the FIPS 186-5 values; `scripts/gen_nist_vectors.py`
 checks `G` on the curve, `n G = O` and the modulus shapes and prints the limbs.
+
+## P-256 (`src/nist/p256/`)
+
+`FieldParams` and `Curve` have default methods, the generic code described
+below, which P-384 uses. P-256 replaces them. The tests compare each replacement
+with the generic code, which shares neither formulas nor tables with it.
+
+**Generator table.** `BASE_TABLE[i][j] = (j + 1) 256^i G`, 32 rows of 8 affine
+points, 16 KiB. The scalar becomes 64 signed digits in `[-8, 8]`; the digits at
+odd places are added first, then 4 doublings, then those at even places: 64
+mixed additions. The size is a choice: with 5-bit digits (26 rows of 16 points,
+26 KiB) 12 additions less are needed, but each scan reads twice as many
+points; with 6 bits it is 44 KiB. By the count of operations neither saves more than
+about a tenth of the time (an estimate, not measured), so the smallest one stays.
+Verification has 2 KiB more, `ODD_TABLE[i] = (2 i + 1) G` for 32 values of `i`.
+`scripts/gen_p256_tables.py` makes both from the curve definition with Python
+integers, and a test computes every entry again with the complete formulas.
+
+**Exceptional cases.** Secret scalars use Jacobian coordinates and the textbook
+additions, which fail for equal and for opposite operands and for the identity.
+`src/nist/p256/mul.rs` has the proof that the first two never occur: such a case
+needs the order `n` to divide a number `sum c[i] 16^i` with `|c[i]| <= 8` and
+not all `c[i] = 0`; this number is not 0, by its lowest non-zero digit, and is at
+most `8 (16^64 - 1) / 15 < 0.54 * 2^256 < n`. It holds for every order of the
+additions, so for the generator and for other points alike. The scalar is first
+reduced mod `n`, and `n - k` is used for `k >= 2^255`, or the last digit could
+exceed 8. The identity (only zero digits so far) and a zero digit do occur:
+the sum is always computed and then replaced under a mask. The formulas are the
+usual ones for `y^2 = x^3 - 3x + b` (Cohen, Miyaji and Ono, "Efficient elliptic
+curve exponentiation using mixed coordinates", ASIACRYPT 1998): doubling 4M + 4S,
+addition 12M + 4S, mixed addition 8M + 3S.
+
+**Verification** handles public data: width-7 digits for the generator, width 5
+for the key, and branches for the exceptional cases.
+
+**Field.** The reduction works on the finished 8-word product, a word at a
+time. Since `-p^-1 mod 2^64 = 1`, the multiple of `p` to add is the lowest word
+itself, and adding it takes shifts, one subtraction and one carry chain. For `n`,
+only its two lower words need multiplications. The bounds are in
+`src/nist/p256/arith.rs`. Inversions have fixed chains: 255 squarings and 12
+multiplications mod `p`; mod `n` the upper half of the exponent is a chain
+and the lower half goes through a sliding window. Both exponents are public.
+
+**Assembly** (`arith/aarch64.rs`, `arith/x86_64.rs`): whole operations, that is
+multiplication and squaring with their reduction modulo `p` and `n`, and addition and
+subtraction modulo `p`. They have no jump and no address other than those of the arguments. Corrections
+use `CSEL`, `CMOVcc` or a mask, out of the compiler's sight. This matters for
+speed too: `black_box`, which the Rust code needs around its masks, goes through
+memory. AArch64 needs base instructions only. The x86_64 multiplications need
+`MULX` (BMI2), checked at run time; without it the Rust code runs. They do without
+`ADCX` and `ADOX`: the products of the even and of the odd words of a row need one carry
+chain each, and Valgrind, which does not report ADX, runs these kernels too, so `ct-check`
+covers them. Arm lists `MADD`, `UMULH`, `ADCS`, `SBCS`, `CSEL`, `CSINV` and `UBFM` among
+the instructions with data-independent timing (field `DIT` of `PSTATE`), and Intel
+lists `MULX`, `ADC`, `SBB` and `CMOVNB` in its guidance on
+data operand independent timing.
 
 ## Field and scalar arithmetic (`field.rs`)
 
@@ -38,9 +94,8 @@ checks `G` on the curve, `n G = O` and the modulus shapes and prints the limbs.
   `from_be_bytes` branches only on that public accept/reject bit;
   `from_be_bytes_reduced` does one masked subtraction (valid because
   `2^(64N) < 2m` for all four moduli, used for digests and `x(R) mod n`).
-- Performance note: generic CIOS with `N`-limb loops, no special-form
-  reduction for the Solinas primes and no dedicated squaring. These are the
-  obvious next optimizations (see benchmarks).
+- Generic CIOS with `N`-limb loops, no special-form reduction for the P-384
+  prime and no dedicated squaring.
 
 ## Group law (`point.rs`)
 
@@ -52,16 +107,14 @@ checks `G` on the curve, `n G = O` and the modulus shapes and prints the limbs.
   canonical, `y^2 = x^3 - 3x + b`. The identity (`00`), compressed points
   (`02`/`03`, also in Wycheproof marked "acceptable") and hybrid tags are
   rejected, as in ring. Cofactor 1 means every accepted point has order `n`.
-- `mul_ct` (secret scalars): table `[0..15] P` by complete additions, then
+- `mul_ct_complete` (secret scalars, P-384): table `[0..15] P` by complete additions, then
   for each of the `16N` nibbles from the top: 4 doublings, a masked scan of
   all 16 entries (`Mask::eq_u64(i, nibble)`), one complete addition (the
   identity entry for a zero nibble goes through the same formula). Nibble
   extraction uses shifts by public amounts. Table, selected entry and the
   accumulator copies are wiped. `Mask` is shared with `curve25519::field`
   (`black_box` barrier on mask creation).
-- `double_mul_vartime` (verification only): interleaved 4-bit windows over
-  `u1` (generator table) and `u2` (key table), skipping zero nibbles and
-  leading doublings. Public inputs only.
+- `double_mul_vartime_generic` (verification only): see the last section.
 
 ## ECDH (`src/ecdh/`)
 
@@ -113,8 +166,24 @@ checks `G` on the curve, `n G = O` and the modulus shapes and prints the limbs.
 
 ## Benchmarks
 
-`ROCK_BENCH_MIN_MS=200 cargo run --release --example nist_bench`, Apple
-Silicon (Mac Home), 2026-12-13, machine heavily loaded by other jobs (treat
+P-256, 2026-12-24, `examples/hot_paths_bench.rs` in the `bench.yml` workflow, in µs: the version
+before (complete formulas, no generator table, generic field code), this one, and ring 0.17.14 on
+the same machine. ring's keys are single-use, so its public key and agreement include making a key.
+
+| operation | EPYC 7763 | Neoverse (part 0xd49) |
+| --- | ---: | ---: |
+| public key | 137.4 → 19.2, ring 12.7 | 125.5 → 15.2, ring 12.2 |
+| agree | 137.7 → 68.8, ring 51.4 | 125.8 → 49.6, ring 48.1 |
+| sign | 148.8 → 28.6, ring 19.4 | 136.2 → 21.9, ring 17.6 |
+| verify | 106.5 → 71.1, ring 59.7 | 100.7 → 51.1, ring 55.4 |
+
+The field code in Rust that uses the form of the moduli gave little by itself: on the same
+AArch64 part the public key took 24.5 µs with the generic field code and 23.4 µs with it, in
+different runs. The assembly made the difference. Kernels with `ADCX` and `ADOX` were 3 to 6%
+faster on an EPYC 9V74 than those here, which `ct-check` can run.
+
+P-384, and P-256 as it was then: `ROCK_BENCH_MIN_MS=200 cargo run --release --example nist_bench`, Apple
+Silicon, 2026-12-13, machine heavily loaded by other jobs (treat
 as rough). ring 0.17.14 uses its nistz256 assembly with a precomputed
 generator table for P-256 and generic C/Rust for P-384. ring keys are
 single-use, so ring's ECDH rows include `EphemeralPrivateKey::generate`
@@ -131,9 +200,8 @@ single-use, so ring's ECDH rows include `EphemeralPrivateKey::generate`
 | ECDSA P-384/SHA-384 verify | 340 651 | 429 139 | 1.26x faster |
 | ECDSA P-384/SHA-384 sign | 293 796 | 241 369 | 1.2x slower |
 
-The fixed-base paths (public key, signing) have no precomputed table yet,
-so they cost the same as a variable-base multiplication; that and the
-generic CIOS reduction explain the P-256 gap to ring's assembly.
+The fixed-base paths of P-384 (public key, signing) have no precomputed table,
+so they cost the same as a variable-base multiplication.
 
 ## Constant time
 
@@ -144,19 +212,18 @@ guarantee, so `ct-check` looks at the result: no jump or address depends on a se
 the checked builds, except for the public outcomes of the range checks. README.md lists the builds
 and the timing results.
 
-The barrier has a cost, larger for P-384 than for P-256; it is not measured exactly yet.
+The barrier has a cost for P-384 (README.md). The assembly kernels of P-256 do without it.
 
 ## Open items
 
-- Speed: special-form reduction for `p` (both are Solinas primes),
-  dedicated squaring, a precomputed generator table for `mul_base_ct` and
-  verification, wNAF for verification, and an AArch64 multiply kernel.
+- Speed of P-384: special-form reduction, dedicated squaring, a generator table.
+- Speed of P-256: a variable-time inversion of `s` in the verification.
 - Timing results on an idle machine, and on Apple Silicon.
 - Compressed point decoding is intentionally absent (ring rejects it too).
 
 ## Variable-time verification path (2026-12-16)
 
-`Point::double_mul_vartime` (ECDSA verify only, public inputs) now runs on
+`Point::double_mul_vartime_generic` (ECDSA verify only, public inputs) now runs on
 Jacobian coordinates with dbl-2001-b and add-2007-bl (EFD, `a = -3`) and an
 interleaved width-5 wNAF of both scalars. Exceptional cases (identity, equal
 operands, opposite operands) are handled by branches, which is acceptable

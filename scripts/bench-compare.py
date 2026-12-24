@@ -46,3 +46,6 @@ print(f"\n{platform.machine()}: {cpu()}\n\n| case | bytes | old, ns | new, ns | 
 for (case, size), before in old.items():
     after = new[case, size]
     print(f"| {case} | {size} | {before:.1f} | {after:.1f} | {before / after:.2f} |")
+print("\nSize of the program (text, data and others):\n")
+for binary, _ in binaries:
+    print(subprocess.run(["size", binary], capture_output=True, text=True).stdout)
