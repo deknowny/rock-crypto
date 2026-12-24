@@ -1,6 +1,6 @@
 //! Benchmark of the primitives on the MTProto message path and the TLS hot path (TLS 1.3 record
 //! layer and handshake): AEADs, SHA-2/HMAC/HKDF, X25519, ML-KEM-768,
-//! SHA-3/SHAKE, ECDH and ECDSA on P-256 and P-384, RSA-2048 verification.
+//! SHA-3/SHAKE, ECDH and ECDSA on P-256 and P-384, RSA-2048 verification, modular powers.
 //!
 //! Prints one CSV row per case: `case,size,ns_per_op,mb_per_s,ops_per_s`.
 //! `ROCK_BENCH_MIN_MS` (default 300) sets the time per row, `ROCK_BENCH_ONLY`
@@ -338,6 +338,71 @@ fn main() {
                 .expect("verify");
         });
     }
+
+    modular_powers::<32>();
+    modular_powers::<48>();
+    modular_powers::<64>();
+}
+
+/// Powers modulo a number of `L` words: the exponent 65537 of RSA and a secret one of full length.
+/// OpenSSL, which is only the reference here, keeps what it computed about the modulus for the
+/// first one, as `Modulus` does.
+fn modular_powers<const L: usize>() {
+    use openssl::bn::{BigNum, BigNumContext};
+    use openssl::rsa::{Padding, Rsa};
+    use rock::bignum::{Modulus, Uint};
+
+    let bits = 64 * L;
+    // SplitMix64: any odd modulus does.
+    let mut state = 0x5eed_u64;
+    let mut next = || {
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let z = (state ^ (state >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    };
+    let mut integer = || Uint::<L>::from_limbs(std::array::from_fn(|_| next()));
+    let bytes = |x: &Uint<L>| {
+        let mut out = vec![0u8; 8 * L];
+        x.write_be_bytes(&mut out).expect("length");
+        out
+    };
+    let mut limbs = *integer().limbs();
+    limbs[0] |= 1;
+    limbs[L - 1] |= 1 << 63;
+    let n = Uint::from_limbs(limbs);
+    let modulus = Modulus::new(n).expect("odd");
+    let (base, exponent) = (integer().shr1(), bytes(&integer()));
+
+    let n_openssl = BigNum::from_slice(&bytes(&n)).expect("bn");
+    let base_bytes = bytes(&base);
+    let e = BigNum::from_u32(65537).expect("bn");
+    let key = Rsa::from_public_components(n_openssl.to_owned().expect("bn"), e).expect("key");
+    let mut out = vec![0u8; 8 * L];
+    bench(&format!("power{bits}-e65537"), 0, || {
+        let power = modulus.pow_public_vartime(black_box(&base), &[1, 0, 1]);
+        black_box(power.expect("reduced"));
+    });
+    bench(&format!("openssl power{bits}-e65537"), 0, || {
+        key.public_encrypt(black_box(&base_bytes), &mut out, Padding::NONE)
+            .expect("power");
+        black_box(&out);
+    });
+
+    bench(&format!("power{bits}-secret"), 0, || {
+        black_box(modulus.pow_ct(black_box(&base), black_box(&exponent))).expect("reduced");
+    });
+    let mut context = BigNumContext::new().expect("bn");
+    let base = BigNum::from_slice(&base_bytes).expect("bn");
+    let mut secret = BigNum::from_slice(&exponent).expect("bn");
+    secret.set_const_time();
+    let mut power = BigNum::new().expect("bn");
+    bench(&format!("openssl power{bits}-secret"), 0, || {
+        power
+            .mod_exp(black_box(&base), &secret, &n_openssl, &mut context)
+            .expect("power");
+        black_box(&power);
+    });
 }
 
 /// Splits a DER `RSAPublicKey` into modulus and exponent.

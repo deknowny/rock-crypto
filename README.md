@@ -54,7 +54,7 @@ primitive are in `audit/*.md`.
 | `ed25519` | Ed25519 sign/verify (RFC 8032) | portable | verification accepts exactly what ring 0.17 accepts |
 | `ecdh` | ECDH P-256, P-384 | portable; P-256 field also on AArch64 and x86_64 (BMI2) | constant-time scalar mult |
 | `ecdsa` | ECDSA P-256/P-384 verify (fixed and DER), RFC 6979 signing | as `ecdh` | |
-| `bignum` | fixed-width integers (2048/4096), constant-time Montgomery modexp | portable | |
+| `bignum` | fixed-width integers (2048/4096), constant-time Montgomery modexp | portable; Montgomery multiplication and squaring also on AArch64 and x86_64 (BMI2) | |
 | `sha3` | SHA3-256, SHA3-512, SHAKE128, SHAKE256 (FIPS 202) | portable | incremental absorb/squeeze |
 | `mlkem` | ML-KEM-768 (FIPS 203): key generation, encapsulation, decapsulation with implicit rejection, key checks | portable, on `sha3` | no division on secrets (KyberSlash); NIST ACVP vectors |
 | `mldsa` | ML-DSA-65 signature verification (FIPS 204), pure variant with a context | portable, on `sha3` | public inputs only, no signing; Wycheproof vectors |
@@ -140,8 +140,8 @@ CSVs are in the `bench.yml` run logs.
 | ECDSA P-256 verify | ring | 2.69× → 1.19× | 2.61× → 0.92× | 2.65× → 0.95× |
 | P-384 ECDH agree | ring | 1.17× → 1.43× | 1.18× → 1.18× | 1.26× |
 | ECDSA P-384 verify | ring | 0.74× → 0.64× | 0.76× → 0.50× | 0.82× |
-| modexp 2048, secret exponent (DH/SRP) | OpenSSL | 2.46× → 1.90× | 2.08× → 2.01× | 2.16× |
-| modexp 2048, e=65537 (RSA public) | OpenSSL | 1.72× → 1.32× | 1.32× → 1.31× | 1.47× |
+| modexp 2048, secret exponent (DH/SRP) | OpenSSL | 1.83× → 1.20× | 1.83× → 1.11× | 2.35× → 1.07× |
+| modexp 2048, e=65537 (RSA public) | OpenSSL | 1.60× → 0.96× | 1.79× → 0.94× | 1.99× → 1.02× |
 
 Without a reference in the same run, 16 KiB, 2026-12-23:
 
@@ -154,6 +154,12 @@ Without a reference in the same run, 16 KiB, 2026-12-23:
 
 Takeaways:
 
+- The modexp rows are the code before and after the assembly kernels of `bignum` in one run (2026-12-24;
+  Xeon 6975P-C, Neoverse V3, Apple M1), against OpenSSL with a constant-time exponent for the first
+  row and with a prepared modulus for the second. Both ratios use the time of OpenSSL next to the new
+  code; next to the old code OpenSSL was slower on the M1, which makes that 1.88× and not 2.35×. Earlier figures here used neither and are not
+  comparable. The secret exponent took 1.35× the time of OpenSSL on an EPYC 7763 and 1.05× on an
+  EPYC 9V45. 3072 and 4096 bits are in `audit/bignum.md`.
 - AES and SHA-256 run on CPU instructions on both architectures; SHA-256 is level with ring.
 - The IGE gap says more about OpenSSL than about rock: OpenSSL's IGE does not use the AES
   instructions. The `aes` crate, which does, is 1.2–1.4× slower than rock on the same runners.
@@ -302,7 +308,9 @@ named variable-time path exists only for public exponents. On top of it:
 `rsa_raw` (textbook RSA public operation for the MTProto handshake), `dh`
 (MTProto DH-2048 with the documented parameter and range checks) and `srp`
 (MTProto 2FA proof; hashes come from a pluggable `SrpHash` backend until rock
-has SHA-2). These modules are portable safe Rust in every build mode.
+has SHA-2). For 2048, 3072 and 4096 bits Montgomery multiplication and squaring run on small
+assembly kernels on AArch64 and on x86_64 with BMI2; everything else, and all of it in `portable`
+builds, is safe Rust.
 
 See `audit/bignum.md`.
 
