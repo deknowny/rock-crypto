@@ -18,7 +18,8 @@ arithmetic.
 - First blocks: the one-time key needs block 0, and vector code makes four
   blocks in about the time of one, so blocks 1 to 3 encrypt the start of the
   payload: all of it up to 192 bytes, otherwise the whole blocks that would
-  not have filled a group of the interleaved kernels.
+  not have filled a group of the interleaved kernels. On x86_64 a payload of
+  193 to 448 bytes takes blocks 0 to 7 from one call of the eight-block kernel.
 - `open_in_place_detached` computes the tag over the ciphertext, compares with
   `crate::constant_time_eq`, and on mismatch zeroes the entire buffer and
   returns `Error::AuthenticationFailed`. The interleaved kernels (see

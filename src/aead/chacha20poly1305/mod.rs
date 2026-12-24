@@ -74,21 +74,30 @@ impl Key {
     ) -> Result<Tag, Error> {
         if in_out.len() < SHORT {
             let _clear = zeroize::ClearStack::<SHORT_WORK_STACK>;
-            return self.seal_core(nonce, aad, in_out);
+            return self.seal_core::<FIRST_BLOCKS>(nonce, aad, in_out);
         }
         let _clear = zeroize::ClearStack::<WORK_STACK>;
-        self.seal_core(nonce, aad, in_out)
+        if in_out.len() <= EIGHT_BLOCKS_MOST {
+            return self.seal_core::<{ 2 * FIRST_BLOCKS }>(nonce, aad, in_out);
+        }
+        self.seal_core::<FIRST_BLOCKS>(nonce, aad, in_out)
     }
 
+    /// `FIRST` is the number of keystream bytes to make along with the key of the tag.
     #[inline(never)]
-    fn seal_core(&self, nonce: Nonce, aad: &[u8], in_out: &mut [u8]) -> Result<Tag, Error> {
+    fn seal_core<const FIRST: usize>(
+        &self,
+        nonce: Nonce,
+        aad: &[u8],
+        in_out: &mut [u8],
+    ) -> Result<Tag, Error> {
         check_len(in_out)?;
         let len = in_out.len();
-        let mut first = [0u8; FIRST_BLOCKS];
-        let used = chacha20::BLOCK_LEN + start_len(len);
+        let mut first = [0u8; FIRST];
+        let used = chacha20::BLOCK_LEN + start_len::<FIRST>(len);
         chacha20::first_blocks(&self.0, &nonce, used, &mut first);
         let mut poly = start_tag(poly1305_key(&first), aad);
-        let (start, rest) = in_out.split_at_mut(start_len(len));
+        let (start, rest) = in_out.split_at_mut(start_len::<FIRST>(len));
         xor_bytes(start, &first[chacha20::BLOCK_LEN..]);
         poly.update(whole_blocks(start));
         let counter = counter_after(start.len());
@@ -123,14 +132,17 @@ impl Key {
     ) -> Result<(), Error> {
         if in_out.len() < SHORT {
             let _clear = zeroize::ClearStack::<SHORT_WORK_STACK>;
-            return self.open_core(nonce, aad, in_out, tag);
+            return self.open_core::<FIRST_BLOCKS>(nonce, aad, in_out, tag);
         }
         let _clear = zeroize::ClearStack::<WORK_STACK>;
-        self.open_core(nonce, aad, in_out, tag)
+        if in_out.len() <= EIGHT_BLOCKS_MOST {
+            return self.open_core::<{ 2 * FIRST_BLOCKS }>(nonce, aad, in_out, tag);
+        }
+        self.open_core::<FIRST_BLOCKS>(nonce, aad, in_out, tag)
     }
 
     #[inline(never)]
-    fn open_core(
+    fn open_core<const FIRST: usize>(
         &self,
         nonce: Nonce,
         aad: &[u8],
@@ -139,11 +151,11 @@ impl Key {
     ) -> Result<(), Error> {
         check_len(in_out)?;
         let len = in_out.len();
-        let mut first = [0u8; FIRST_BLOCKS];
-        let used = chacha20::BLOCK_LEN + start_len(len);
+        let mut first = [0u8; FIRST];
+        let used = chacha20::BLOCK_LEN + start_len::<FIRST>(len);
         chacha20::first_blocks(&self.0, &nonce, used, &mut first);
         let mut poly = start_tag(poly1305_key(&first), aad);
-        let start = start_len(len);
+        let start = start_len::<FIRST>(len);
         poly.update(whole_blocks(&in_out[..start]));
         // Each group is hashed before it is decrypted. Until the comparison
         // below the plaintext stays inside this function.
@@ -171,7 +183,7 @@ impl Key {
 }
 
 /// The key of the tag is the start of ChaCha20 block 0.
-fn poly1305_key(first: &[u8; FIRST_BLOCKS]) -> poly1305::Key {
+fn poly1305_key(first: &[u8]) -> poly1305::Key {
     let mut key_bytes = [0u8; poly1305::KEY_LEN];
     key_bytes.copy_from_slice(&first[..poly1305::KEY_LEN]);
     // The array is moved into the key, which wipes it on drop; the caller
@@ -182,15 +194,23 @@ fn poly1305_key(first: &[u8; FIRST_BLOCKS]) -> poly1305::Key {
 /// The key of the tag and three blocks for the start of the payload.
 const FIRST_BLOCKS: usize = 4 * chacha20::BLOCK_LEN;
 
+/// Up to this length a message that needs more than [`FIRST_BLOCKS`] takes eight blocks at once:
+/// on x86_64 a single call of the kernel for eight costs less than two calls for four.
+const EIGHT_BLOCKS_MOST: usize = if cfg!(target_arch = "x86_64") {
+    7 * chacha20::BLOCK_LEN
+} else {
+    0
+};
+
 /// How much of the payload to handle with the first keystream blocks: all of it when it fits,
 /// otherwise whole blocks that would not have filled a group of the vector kernels.
-fn start_len(len: usize) -> usize {
-    const MOST: usize = FIRST_BLOCKS - chacha20::BLOCK_LEN;
-    if len <= MOST {
+fn start_len<const FIRST: usize>(len: usize) -> usize {
+    let most = FIRST - chacha20::BLOCK_LEN;
+    if len <= most {
         return len;
     }
     let left = len % chacha20::FUSED_GROUP_LEN;
-    (left - left % chacha20::BLOCK_LEN).min(MOST)
+    (left - left % chacha20::BLOCK_LEN).min(most)
 }
 
 fn xor_bytes(bytes: &mut [u8], keystream: &[u8]) {
@@ -296,9 +316,13 @@ fn counter_after(offset: usize) -> u32 {
 /// the keystream there.
 const WORK_STACK: usize = 3072;
 
-/// Payloads below this length never reach the vector kernels and need less stack.
-const SHORT: usize = 256;
-const SHORT_WORK_STACK: usize = 2048;
+/// Payloads below this length need only the first four blocks of keystream and less stack.
+const SHORT: usize = FIRST_BLOCKS - chacha20::BLOCK_LEN + 1;
+const SHORT_WORK_STACK: usize = if cfg!(target_arch = "x86_64") {
+    1024
+} else {
+    2048
+};
 
 /// Starts the RFC 8439 §2.8 MAC data: the padded AAD.
 fn start_tag(poly_key: poly1305::Key, aad: &[u8]) -> poly1305::Context {
