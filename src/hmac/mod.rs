@@ -151,7 +151,7 @@ impl<H: Hash> Context<H> {
     }
 
     /// Finishes the computation and returns the tag.
-    // Not inlined: that would put another copy of the hash states in the caller.
+    // Not inlined: that can put more copies of the hash states in the caller.
     #[inline(never)]
     #[must_use]
     pub fn finish(mut self) -> Tag {

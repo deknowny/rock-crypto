@@ -241,7 +241,7 @@ impl Context {
     /// The key must not be reused with any other message. The constructor
     /// immediately clamps `r` in the backend state and copies the additive pad.
     /// The original key object is consumed and best-effort zeroized on drop.
-    // Not inlined, here and in `finish`: that would put another copy of the state in the caller.
+    // Not inlined, here and in `finish`: that can put more copies of the state in the caller.
     #[inline(never)]
     #[must_use]
     pub fn new<K>(key: K) -> Self
@@ -286,7 +286,8 @@ impl Context {
     /// Finishes authentication and returns the Poly1305 tag.
     ///
     /// This consumes the context so the same one-time key state cannot be
-    /// accidentally finalized twice through this API.
+    /// accidentally finalized twice through this API. The compiler may keep a copy of the moved
+    /// context on the caller's stack; [`sign`] leaves none.
     #[inline(never)]
     #[must_use]
     pub fn finish(mut self) -> Tag {

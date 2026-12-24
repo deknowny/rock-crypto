@@ -27,7 +27,8 @@ on drop; `Digest` wipes its buffer. The usual caveats from `src/zeroize`
 apply: register copies, moves in the caller, and caller-owned key bytes are not
 covered. `Key::new`, `sign`, `Context::finish` and the HKDF functions also
 overwrite the stack they used; `Context::update`, `Context::with_key` and
-`Key::clone` do not. `ct-check`
+`Key::clone` do not. Moving a context into `finish` may leave a copy of the
+hash states in the caller's frame; `sign` does not. `ct-check`
 (`residue`) looks there for the key, also combined with the pads, but not for
 the hash states.
 

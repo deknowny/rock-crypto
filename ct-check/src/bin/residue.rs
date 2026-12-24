@@ -374,7 +374,9 @@ fn main() {
     check_part("poly1305 context", &key, &with_limbs(&key), |s, _| {
         let mut context = poly1305::Context::new(HeapKey(s));
         context.update(&[7; 100]);
-        black_box(context.finish());
+        black_box(&context);
+        // Dropped and not finished: `finish` takes the context by value, and the compiler may keep
+        // a copy in this frame, which only the caller could wipe.
     });
     check_part("hmac key sha256", &key, &with_pads(&key), |s, _| {
         black_box(&hmac::Key::<Sha256>::new(s));
