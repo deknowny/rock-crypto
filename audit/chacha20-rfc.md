@@ -25,7 +25,8 @@ computes a fifth block of the message on them.
 Neoverse N2 `XAR` has one unit and the additions take the other: again both limits are the same, 16 cycles.
 
 **x86_64.** Eight blocks per group. AVX2 needs a byte shuffle for the rotations by 16 and 8 and three instructions for the
-others, 64 per round. AVX-512VL has 32 registers and a rotation instruction, 48 per round, on registers of 256 bits.
+others, 64 per round. The 16 words and a temporary do not fit into 16 registers; with two quarter rounds after the other
+two, fewer words go through memory than with all four side by side. AVX-512VL has 32 registers and a rotation instruction, 48 per round, on registers of 256 bits.
 
 Eight blocks are too many for a short message. For up to 320 bytes, which with the one-time key are six blocks, there is
 a kernel with a row of two blocks in a register. A round of one register set is a chain of 12 to 15 cycles, plus one for the
@@ -50,6 +51,22 @@ authenticate yet, because the key does not exist. They compute this block instea
 
 Opening therefore decrypts before the tag is known. The plaintext stays in the caller's buffer, which is zeroed if the
 tag is wrong; the public documentation says so.
+
+## Measurements
+
+`examples/aead_ring_bench.rs` on the shared machines of GitHub, 2026-12-25: time of this crate divided by that of ring
+0.17.14 on the same machine, sealing / opening, with 13 bytes of AAD. Below 1 this crate is faster.
+
+| | 64 B | 256 B | 1350 B | 16 KiB |
+| --- | --- | --- | --- | --- |
+| Neoverse V3, SVE2 | 0.78 / 0.76 | 0.73 / 0.58 | 0.60 / 0.61 | 0.58 / 0.58 |
+| Neoverse N2, SVE2 | 0.92 / 0.92 | 0.77 / 0.63 | 0.74 / 0.76 | 0.74 / 0.74 |
+| Neoverse N2, NEON only | 1.05 / 1.03 | 0.98 / 0.79 | 0.99 / 0.98 | 0.98 / 0.97 |
+| Xeon 8573C, AVX-512VL | 0.92 / 0.93 | 1.01 / 1.00 | 0.95 / 1.03 | 0.93 / 0.93 |
+| EPYC 9V45, AVX-512VL | 0.96 / 0.93 | 1.01 / 0.98 | 0.95 / 0.94 | 0.92 / 0.89 |
+| Xeon 8573C, AVX2 only | 1.09 / 1.06 | 1.26 / 1.20 | 1.12 / 1.23 | 1.09 / 1.09 |
+
+AVX2 without AVX-512 is still slower than ring. The kernel of eight blocks for Apple cores is not measured.
 
 ## Constant time and memory
 
