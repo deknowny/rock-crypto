@@ -1,7 +1,8 @@
 //! Scalar multiplication on P-256: a precomputed table for the generator, and Jacobian
 //! coordinates `x = X / Z^2`, `y = Y / Z^3` for all three operations.
 //!
-//! The additions here are the textbook ones. They are wrong when an operand is the identity or when
+//! The additions here are the usual ones (Cohen, Miyaji and Ono, "Efficient elliptic curve
+//! exponentiation using mixed coordinates", 1998). They are wrong when an operand is the identity or when
 //! the operands have the same `x`, that is, for `A + A` and `A + (-A)`. (Doubling has no such case:
 //! the identity, `Z = 0`, gives `Z = 0` again, and the group order is odd.) This is why
 //! [`base`] and [`point`], whose scalar is secret, never meet the second case:
@@ -137,7 +138,7 @@ impl Jacobian {
         Self { x, y, z: z.mul(h) }
     }
 
-    /// `H` and `R` of `self + rhs`, 4 multiplications and 1 squaring.
+    /// `H` and `R` of `self + rhs`, 3 multiplications and 1 squaring.
     #[inline(always)]
     fn differences_affine(&self, rhs: &Affine) -> (Fe, Fe) {
         let zz = self.z.square();

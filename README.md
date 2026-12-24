@@ -279,8 +279,8 @@ group law. P-256 has its own field arithmetic, with assembly kernels, Jacobian
 formulas with a proof that no exceptional case occurs, and an 18 KiB table of
 multiples of the generator (`scripts/gen_p256_tables.py`). Secret-scalar paths
 (ECDH, public-key derivation, signing) use fixed windows with masked scans of
-the whole table; verification is variable time. Accepted inputs match ring 0.17 on ring's, NIST CAVP's and
-Wycheproof's vectors. Constants are checked by `scripts/gen_nist_vectors.py`.
+all entries that a digit can select; verification is variable time. Accepted
+inputs match ring 0.17 on ring's, NIST CAVP's and Wycheproof's vectors. Constants are checked by `scripts/gen_nist_vectors.py`.
 
 See `audit/nist.md`.
 

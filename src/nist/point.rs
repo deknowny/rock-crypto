@@ -34,12 +34,13 @@ pub(crate) trait Curve<const N: usize>: Copy + 'static {
     /// Affine `y` of the generator.
     const GY: Elem<Self::F, N>;
 
-    /// `k P` for a secret scalar `k < 2^(64 N)`, constant time.
+    /// `k P` for a secret scalar `k < n` and a point `P` other than the identity, constant time.
+    /// P-256 needs both conditions: its additions are not complete.
     fn mul_ct(point: &Point<Self, N>, scalar: &[u64; N]) -> Point<Self, N> {
         point.mul_ct_complete(scalar)
     }
 
-    /// `k G` for a secret scalar `k < 2^(64 N)`, constant time.
+    /// `k G` for a secret scalar `k < n`, constant time.
     fn mul_base_ct(scalar: &[u64; N]) -> Point<Self, N> {
         Point::generator().mul_ct_complete(scalar)
     }
@@ -301,8 +302,8 @@ impl<C: Curve<N>, const N: usize> Point<C, N> {
         table
     }
 
-    /// `k self` for a secret scalar given as canonical little-endian limbs
-    /// (any value `< 2^(64 N)` works; callers pass `k < n`). Constant time.
+    /// `k self` for a secret scalar given as canonical little-endian limbs, `k < n`. `self` must
+    /// not be the identity. Constant time.
     pub(crate) fn mul_ct(&self, scalar: &[u64; N]) -> Self {
         C::mul_ct(self, scalar)
     }

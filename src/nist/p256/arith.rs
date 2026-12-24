@@ -24,7 +24,8 @@ mod aarch64;
 #[cfg(all(
     feature = "asm",
     not(any(feature = "portable", miri)),
-    target_arch = "x86_64"
+    target_arch = "x86_64",
+    target_pointer_width = "64"
 ))]
 #[rustfmt::skip]
 mod x86_64;
@@ -129,7 +130,8 @@ fn reduce_scalar(t: &[u64; 8]) -> [u64; 4] {
 #[cfg(all(
     feature = "asm",
     not(any(feature = "portable", miri)),
-    target_arch = "x86_64"
+    target_arch = "x86_64",
+    target_pointer_width = "64"
 ))]
 use crate::cpu::bmi2;
 
@@ -145,7 +147,8 @@ macro_rules! with_kernel {
         #[cfg(all(
             feature = "asm",
             not(any(feature = "portable", miri)),
-            target_arch = "x86_64"
+            target_arch = "x86_64",
+            target_pointer_width = "64"
         ))]
         let result = if $needs {
             // SAFETY: the processor has the instructions of this kernel.
@@ -157,7 +160,10 @@ macro_rules! with_kernel {
             not(feature = "asm"),
             feature = "portable",
             miri,
-            not(any(target_arch = "aarch64", target_arch = "x86_64"))
+            not(any(
+                target_arch = "aarch64",
+                all(target_arch = "x86_64", target_pointer_width = "64")
+            ))
         ))]
         let result = $portable;
         result
