@@ -1,7 +1,7 @@
 //! The P-256 multiplications against the complete formulas of `nist::point`, which share neither
 //! the coordinates nor the digits nor the tables with them.
 
-use std::vec::Vec;
+use std::{vec, vec::Vec};
 
 use num_bigint::{BigInt, BigUint};
 
@@ -75,6 +75,12 @@ fn tables_hold_the_documented_multiples() {
             row_base = row_base.double();
         }
     }
+    let twice = P::generator().double();
+    let mut expected = P::generator();
+    for entry in &ODD_TABLE {
+        assert_eq!(as_point(entry), encoding(&expected));
+        expected = expected.add(&twice);
+    }
 }
 
 #[test]
@@ -132,4 +138,81 @@ fn point_matches_complete_formulas() {
         let expected = encoding(&p.mul_ct_complete(scalar));
         assert_eq!(encoding(&point(&p, scalar)), expected, "{scalar:x?}");
     }
+}
+
+/// Small multiples of the generator make the two halves of the sum meet in equal and in opposite
+/// points, and scalars that add up to 0 end in the identity.
+#[test]
+fn double_vartime_matches_complete_formulas() {
+    let g = P::generator();
+    let mut rng = TestRng::new(0xd0b1e);
+    let small: Vec<[u64; 4]> = (0..20).map(|k| [k, 0, 0, 0]).collect();
+    let q_values = [g, g.neg(), g.double(), g.double().add(&g).neg()];
+    let check = |u1: &[u64; 4], u2: &[u64; 4], q: &P| {
+        let expected = g.mul_ct_complete(u1).add(&q.mul_ct_complete(u2));
+        let sum = double_vartime(u1, u2, q);
+        assert_eq!(encoding(&sum), encoding(&expected), "{u1:x?} {u2:x?}");
+    };
+    for u1 in &small {
+        for u2 in &small {
+            check(u1, u2, &q_values[(u1[0] + u2[0] / 4) as usize % 4]);
+        }
+    }
+    let edges = edge_scalars();
+    for (i, u1) in edges.iter().enumerate() {
+        let p = g.mul_ct_complete(&random_scalar(&mut rng));
+        check(u1, &edges[(i * 7 + 3) % edges.len()], &p);
+        check(u1, u1, &q_values[i % 4]);
+        check(&random_scalar(&mut rng), &random_scalar(&mut rng), &p);
+    }
+    check(&[3, 0, 0, 0], &[5, 0, 0, 0], &P::IDENTITY);
+}
+
+fn check_wnaf<const W: usize>(scalars: &[[u64; 4]]) {
+    for scalar in scalars {
+        let digits = wnaf_vartime::<W>(scalar);
+        let mut sum = BigInt::ZERO;
+        let mut zeros = W;
+        for digit in &digits {
+            if *digit == 0 {
+                zeros += 1;
+                continue;
+            }
+            assert!(digit & 1 == 1 && i32::from(digit.unsigned_abs()) < 1 << (W - 1));
+            assert!(zeros >= W - 1);
+            zeros = 0;
+        }
+        for digit in digits.iter().rev() {
+            sum = sum * 2 + *digit;
+        }
+        assert_eq!(sum, BigInt::from(to_big(scalar)));
+    }
+}
+
+#[test]
+fn wnaf_adds_up() {
+    let mut scalars = edge_scalars();
+    let limit: BigUint = BigUint::from(1u8) << 256usize;
+    // The last digits, where a carry could fall off the end.
+    scalars.extend((1..600u32).map(|offset| from_big(&(&limit - offset))));
+    scalars.extend((0..10usize).map(|bit| from_big(&(&limit - (BigUint::from(1u8) << (246 + bit))))));
+    let mut rng = TestRng::new(0x3af);
+    scalars.extend((0..500).map(|_| random_scalar(&mut rng)));
+    check_wnaf::<5>(&scalars);
+    check_wnaf::<7>(&scalars);
+}
+
+#[test]
+fn doubling_and_addition_at_the_identity() {
+    let identity = Jacobian::IDENTITY;
+    assert_eq!(identity.double().is_identity().bit(), 1);
+    let g = Affine::from_table(&ODD_TABLE[0]);
+    let lifted = Jacobian::from_affine(&g);
+    let expected = vec![encoding(&P::generator()); 3];
+    let sums = [
+        identity.add_affine_vartime(&g),
+        identity.add_vartime(&lifted),
+        lifted.add_vartime(&identity),
+    ];
+    assert_eq!(sums.map(|sum| encoding(&sum.to_point())).to_vec(), expected);
 }

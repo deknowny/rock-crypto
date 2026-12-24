@@ -1,5 +1,5 @@
 //! Scalar multiplication on P-256: a precomputed table for the generator, and Jacobian
-//! coordinates `x = X / Z^2`, `y = Y / Z^3`.
+//! coordinates `x = X / Z^2`, `y = Y / Z^3` for all three operations.
 //!
 //! The additions here are the textbook ones. They are wrong when an operand is the identity or when
 //! the operands have the same `x`, that is, for `A + A` and `A + (-A)`. (Doubling has no such case:
@@ -18,7 +18,7 @@
 //! The same argument without `d[j]` shows that `A` is the identity only if all its digits are 0.
 //! That case and `d[j] = 0` do occur; the sum is then replaced under a mask, in constant time.
 
-use super::table::BASE_TABLE;
+use super::table::{BASE_TABLE, ODD_TABLE};
 use super::{Base, P256, Scalar};
 use crate::curve25519::field::Mask;
 use crate::nist::field::{Elem, FieldParams, reduce_once, sub_mod};
@@ -169,6 +169,43 @@ impl Jacobian {
         let (u1, s1, h, r) = self.differences(rhs);
         Self::finish_add(&u1, &s1, &h, &r, &self.z.mul(&rhs.z))
     }
+
+    /// `self + rhs` for all points. Branches on them: public inputs only.
+    fn add_affine_vartime(&self, rhs: &Affine) -> Self {
+        if self.is_identity().bit() == 1 {
+            return Self::from_affine(rhs);
+        }
+        let (h, r) = self.differences_affine(rhs);
+        if h.is_zero().bit() == 1 {
+            return self.same_x_vartime(&r);
+        }
+        Self::finish_add(&self.x, &self.y, &h, &r, &self.z)
+    }
+
+    /// `self + rhs` for all points. Branches on them: public inputs only.
+    fn add_vartime(&self, rhs: &Self) -> Self {
+        if rhs.is_identity().bit() == 1 {
+            return *self;
+        }
+        if self.is_identity().bit() == 1 {
+            return *rhs;
+        }
+        let (u1, s1, h, r) = self.differences(rhs);
+        if h.is_zero().bit() == 1 {
+            return self.same_x_vartime(&r);
+        }
+        Self::finish_add(&u1, &s1, &h, &r, &self.z.mul(&rhs.z))
+    }
+
+    /// The sum with a point of the same `x`: the same point if `R = 0`, else the opposite one.
+    #[cold]
+    fn same_x_vartime(&self, r: &Fe) -> Self {
+        if r.is_zero().bit() == 1 {
+            self.double()
+        } else {
+            Self::IDENTITY
+        }
+    }
 }
 
 /// Writes digits of `k mod n` or, where that is `>= 2^255`, of `n - (k mod n)`, and returns a mask
@@ -299,6 +336,69 @@ pub(super) fn point(point: &Point<P256, 4>, scalar: &[u64; 4]) -> Point<P256, 4>
     let result = sum.negate_if(negated).to_point();
     sum.zeroize();
     result
+}
+
+/// `u1 G + u2 q` for all public scalars and points: 256 doublings with about 32 additions from the
+/// 2 KiB table of the generator and 43 of multiples of `q`. Variable time.
+pub(super) fn double_vartime(u1: &[u64; 4], u2: &[u64; 4], q: &Point<P256, 4>) -> Point<P256, 4> {
+    let digits1 = wnaf_vartime::<7>(u1);
+    let digits2 = wnaf_vartime::<5>(u2);
+    // q, 3 q, ..., 15 q.
+    let mut table = [Jacobian::from_point(q); 8];
+    let twice = table[0].double();
+    for i in 1..8 {
+        table[i] = table[i - 1].add_vartime(&twice);
+    }
+    let mut sum = Jacobian::IDENTITY;
+    for (digit1, digit2) in digits1.iter().zip(&digits2).rev() {
+        if sum.is_identity().bit() == 0 {
+            sum = sum.double();
+        }
+        if *digit1 != 0 {
+            let mut addend = Affine::from_table(&ODD_TABLE[usize::from(digit1.unsigned_abs() / 2)]);
+            if *digit1 < 0 {
+                addend.y = addend.y.neg();
+            }
+            sum = sum.add_affine_vartime(&addend);
+        }
+        if *digit2 != 0 {
+            let mut addend = table[usize::from(digit2.unsigned_abs() / 2)];
+            if *digit2 < 0 {
+                addend.y = addend.y.neg();
+            }
+            sum = sum.add_vartime(&addend);
+        }
+    }
+    sum.to_point()
+}
+
+/// Width-`W` non-adjacent form of any 256-bit number: `k = sum of digits[i] 2^i`, every digit is 0
+/// or odd with `|digit| < 2^(W - 1)`, and `W - 1` zeros follow it. Variable time.
+fn wnaf_vartime<const W: usize>(k: &[u64; 4]) -> [i8; 257] {
+    const { assert!(W >= 2 && W <= 8) };
+    let mut digits = [0i8; 257];
+    let mut carry = 0;
+    let mut place = 0;
+    // What is left at `place` is (k >> place) + carry <= 2^(256 - place). A carry comes from
+    // a digit with this rest above 2^(W - 1), so the next place is 256 at most and gets it.
+    while place <= 256 {
+        let limb = |i: usize| k.get(i).copied().unwrap_or(0);
+        let low = limb(place / 64) >> (place % 64);
+        // The second shift is by 1 to 64, as two shifts.
+        let high = (limb(place / 64 + 1) << 1) << (63 - place % 64);
+        let window = ((low | high) & ((1 << W) - 1)) as i16;
+        if window & 1 == carry {
+            // The rest is even.
+            place += 1;
+            continue;
+        }
+        let mut digit = window + carry;
+        carry = i16::from(digit >= 1 << (W - 1));
+        digit -= carry << W;
+        digits[place] = digit as i8;
+        place += W;
+    }
+    digits
 }
 
 #[cfg(test)]

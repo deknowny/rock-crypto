@@ -68,4 +68,8 @@ impl Curve<4> for P256 {
     fn mul_base_ct(scalar: &[u64; 4]) -> Point<Self, 4> {
         mul::base(scalar)
     }
+
+    fn double_mul_vartime(u1: &[u64; 4], u2: &[u64; 4], q: &Point<Self, 4>) -> Point<Self, 4> {
+        mul::double_vartime(u1, u2, q)
+    }
 }

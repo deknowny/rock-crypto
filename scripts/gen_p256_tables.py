@@ -5,7 +5,7 @@ Everything is derived with Python integers from the P-256 parameters of FIPS 186
 group law of `gen_nist_vectors.py`; nothing is copied from another implementation.
 
 BASE_TABLE[i][j] = (j + 1) * 256^i * G for i in 0..32, j in 0..8: every even place of a signed
-radix-16 scalar.
+radix-16 scalar. ODD_TABLE[i] = (2 i + 1) * G for i in 0..32: the digits of a width-7 NAF.
 An entry is the affine x and then y, in Montgomery form (times 2^256 mod p), little-endian limbs.
 
 Usage: python3 -I scripts/gen_p256_tables.py > src/nist/p256/table.rs
@@ -60,6 +60,12 @@ def main():
         out.append("    ],")
         for _ in range(8):
             row = vectors.add(CURVE, row, row)
+    out += ["];", "", "/// `ODD_TABLE[i] = (2 i + 1) * G` (2 KiB)."]
+    out += ["#[rustfmt::skip]", "pub(super) static ODD_TABLE: [[u64; 8]; 32] = ["]
+    point, twice = G, vectors.add(CURVE, G, G)
+    for _ in range(32):
+        out += entry(point, 4)
+        point = vectors.add(CURVE, point, twice)
     out.append("];")
     print("\n".join(out))
 
