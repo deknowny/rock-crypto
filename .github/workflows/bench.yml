@@ -58,20 +58,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+        os: [ubuntu-latest, ubuntu-22.04, ubuntu-24.04]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-          ref: ${{ inputs.old }}
-          path: target/main
-      - run: python3 -I scripts/bench-compare.py target/main
-        env:
-          ROCK_BENCH_ONLY: ${{ inputs.only }}
-          ROCK_BENCH_SIZES: ${{ inputs.sizes }}
+      - run: cargo run --release --example chacha_lab && grep -m1 'model name' /proc/cpuinfo
+      - run: >-
+          objdump -d --no-show-raw-insn -C target/release/examples/chacha_lab |
+          awk '/^[0-9a-f]+ </ {show = /avx2::(six|four)_blocks/} show {print "asm " $0}'
 
   timing:
     if: inputs.what == 'timing'

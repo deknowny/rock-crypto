@@ -296,6 +296,7 @@ pub(crate) mod avx2 {
     some_blocks!("avx2");
     groups!("avx2");
     groups_with_tag!("avx2");
+    rows!("avx2", two_blocks, 2, [0, 1, 2, 3]);
     rows!("avx2", four_blocks, 4, [0, 1, 2, 3], [4, 5, 6, 7]);
     rows!(
         "avx2",
