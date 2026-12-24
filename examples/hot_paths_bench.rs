@@ -3,7 +3,8 @@
 //! SHA-3/SHAKE, ECDSA P-256 and RSA-2048 verification.
 //!
 //! Prints one CSV row per case: `case,size,ns_per_op,mb_per_s,ops_per_s`.
-//! `ROCK_BENCH_MIN_MS` (default 300) sets the time per row. Run in release
+//! `ROCK_BENCH_MIN_MS` (default 300) sets the time per row, `ROCK_BENCH_ONLY`
+//! limits the run to cases whose name contains it. Run in release
 //! mode; compare against `--no-default-features` for the portable paths.
 
 use std::hint::black_box;
@@ -27,6 +28,9 @@ fn min_time() -> Duration {
 
 /// Runs `op` for at least `min_time` (after a short warm-up) and prints a row.
 fn bench(case: &str, size: usize, mut op: impl FnMut()) {
+    if std::env::var("ROCK_BENCH_ONLY").is_ok_and(|only| !case.contains(&only)) {
+        return;
+    }
     let warm = Instant::now();
     while warm.elapsed() < Duration::from_millis(30) {
         op();
@@ -60,7 +64,7 @@ fn bench(case: &str, size: usize, mut op: impl FnMut()) {
 
 fn main() {
     println!("case,size,ns_per_op,mb_per_s,ops_per_s");
-    let sizes = [16usize, 1350, 16384];
+    let sizes = [2usize, 16, 100, 256, 1350, 16384];
     let nonce = [7u8; 12];
     let aad = [0x17u8, 0x03, 0x03, 0x40, 0x11];
 
@@ -88,6 +92,15 @@ fn main() {
             black_box(gcm256.seal_in_place_detached(&nonce, &aad, black_box(&mut buffer)))
                 .expect("seal");
         });
+        let tag = gcm256
+            .seal_in_place_detached(&nonce, &aad, &mut sealed)
+            .expect("seal");
+        bench("aes256gcm-open", size, || {
+            opened.copy_from_slice(&sealed);
+            gcm256
+                .open_in_place_detached(&nonce, &aad, black_box(&mut opened), &tag)
+                .expect("open");
+        });
         bench("chacha20poly1305-seal", size, || {
             black_box(chacha.seal_in_place_detached(
                 chacha20poly1305::Nonce::new(nonce),
@@ -95,6 +108,16 @@ fn main() {
                 black_box(&mut buffer),
             ))
             .expect("seal");
+        });
+        let chacha_nonce = chacha20poly1305::Nonce::new(nonce);
+        let tag = chacha
+            .seal_in_place_detached(chacha_nonce, &aad, &mut sealed)
+            .expect("seal");
+        bench("chacha20poly1305-open", size, || {
+            opened.copy_from_slice(&sealed);
+            chacha
+                .open_in_place_detached(chacha_nonce, &aad, black_box(&mut opened), &tag)
+                .expect("open");
         });
         bench("poly1305", size, || {
             black_box(poly1305::sign([0x24u8; 32], black_box(&buffer)));

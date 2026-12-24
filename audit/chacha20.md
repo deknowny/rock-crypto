@@ -245,28 +245,27 @@ What this implies for `rock`:
     `xor8` and run one scalar block before returning. On the local Apple
     Silicon sample this changes 1088 bytes from roughly `0.420 ns/B` to
     `0.379 ns/B`, essentially matching the raw AWS-LC row in the same run.
+16. Rests of two or three blocks, which no kernel above takes, go through the
+    four-block kernel and a temporary buffer: it takes about as long as two
+    scalar blocks. A single block stays scalar.
 
 ## x86_64 Backend Notes
 
-The first x86_64 pass is intentionally smaller than the AArch64 work. It uses
-Rust `core::arch` intrinsics, not `global_asm!`, so the implementation remains
-easy to audit while we establish a baseline. The public one-block function
-stays portable. Streaming dispatch is:
+The x86_64 code uses Rust `core::arch` intrinsics. Streaming dispatch is:
 
-- `< 256` bytes: portable Rust;
-- `256..512` bytes: four-block SSE2 helper;
-- `>= 512` bytes on AVX2 CPUs: eight-block AVX2 helper plus portable tail;
-- `>= 512` bytes without AVX2: portable Rust.
+- groups of 512 bytes on AVX2 CPUs: eight blocks, a register per state word;
+- groups of 256 bytes and any shorter rest: four blocks. With AVX2 a register
+  holds a row of the state of two blocks (`xor_four` in `wide.rs`), without it a
+  state word of four blocks (SSE2).
 
-SSE2 is baseline on x86_64. AVX2 is checked with
-`is_x86_feature_detected!("avx2")` and only after the public length is at least
-512 bytes, so small buffers do not pay runtime feature detection. The AVX2
-kernel currently stores vector lanes to a stack transposition buffer before
-XORing into the caller buffer. That is correct and already useful, but it is
-not vendor-grade: OpenSSL's generated x86_64 code has a tighter store schedule
-and still wins for large buffers.
+There is no scalar path: with the dependencies between the rounds four blocks in
+rows take about as long as one, so a rest of any length costs one call into a
+temporary 256-byte buffer, wiped afterwards. The counter may wrap in blocks past
+the end of the message, which are not used.
 
-Server benchmark on a Ryzen 9 9950X,
+SSE2 is baseline on x86_64; AVX2 is checked at run time.
+
+Before the four-block kernel in rows, on a Ryzen 9 9950X with
 `RUSTFLAGS="-C target-cpu=native"`, ns/byte:
 
 | bytes | rock x86_64 | RustCrypto | AWS-LC sys | OpenSSL-rs |
@@ -277,11 +276,6 @@ Server benchmark on a Ryzen 9 9950X,
 | 1,024 | 0.273 | 0.473 | 0.307 | 0.579 |
 | 4,096 | 0.271 | 0.463 | 0.303 | 0.258 |
 | 65,536 | 0.263 | 0.449 | 0.305 | 0.155 |
-
-The 512-byte and larger rows justify enabling the current AVX2 path. The
-256-byte row is not solved; the fixed setup and transpose costs dominate.
-Future x86_64 work should replace the stack transposition with a true
-vendor-style AVX2/global-asm store schedule before adding wider AVX-512 paths.
 
 ## Local AArch64 Benchmarks
 

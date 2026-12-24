@@ -213,15 +213,24 @@ fn main() {
         cipher.as_ref().unwrap().encrypt_block(&mut block);
         black_box(block);
     });
-    check("aes256gcm seal", &secret(32), |s, out| {
-        out.resize(1000, 7);
+    // The round keys start with the key. Long enough for the vector kernels, with a tail.
+    check("aes256gcm", &secret(32), |s, out| {
+        out.resize(3001, 7);
         let key = aes_gcm::Aes256Gcm::from_slice(s);
-        black_box(
-            key.as_ref()
-                .unwrap()
-                .seal_in_place_detached(&[1; 12], b"aad", out)
-                .unwrap(),
-        );
+        let key = key.as_ref().unwrap();
+        let tag = key.seal_in_place_detached(&[1; 12], b"aad", out).unwrap();
+        key.open_in_place_detached(&[1; 12], b"aad", out, &tag)
+            .unwrap();
+        out.clear();
+    });
+    check("aes256gcm short", &secret(32), |s, out| {
+        out.resize(100, 7);
+        let key = aes_gcm::Aes256Gcm::from_slice(s);
+        let sealed = key
+            .as_ref()
+            .unwrap()
+            .seal_in_place_detached(&[1; 12], b"aad", out);
+        black_box(sealed.unwrap());
         out.clear();
     });
     // Long enough for the vector kernels, with a tail for the code after them.

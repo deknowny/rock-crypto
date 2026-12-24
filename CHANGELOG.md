@@ -33,6 +33,12 @@ Not audited; not published. Licensed under MIT OR Apache-2.0.
 - ChaCha20-Poly1305 in one pass on AArch64 (NEON) and x86_64 (AVX2); a faster
   AVX2 ChaCha20. Opening a long message now decrypts while it authenticates and
   still zeroes the buffer when the tag does not match.
+- AES-GCM in one pass on AArch64 and x86_64, and in registers of 256 and 512 bits on x86_64
+  CPUs with `VAES` and `VPCLMULQDQ`. Opening now decrypts while it authenticates and still
+  zeroes the buffer when the tag does not match. The MSRV is 1.89 for these intrinsics.
+- ChaCha20 messages and tails shorter than four blocks run on vector code, and
+  ChaCha20-Poly1305 encrypts the start of a message with the blocks it computes for the key of
+  the tag.
 - `aes::modes::ige_decrypt_sha256`: AES-IGE decryption and SHA-256 of the plaintext in one pass.
 - Faster Poly1305 on 64-bit targets, ML-KEM transform, Keccak and ECDSA verification; SHA-256 on
   AArch64 level with ring.
