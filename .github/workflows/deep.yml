@@ -26,6 +26,7 @@ env:
   CARGO_TERM_COLOR: always
   NIGHTLY: nightly-2026-12-15
   WYCHEPROOF: cb2308fa39a7451e03405ef4796d62dc9924d82d
+  ACVP: 3adf0837732eab0f801b387692b2db2166687208
 
 jobs:
   constant-time:
@@ -89,18 +90,38 @@ jobs:
           repository: C2SP/wycheproof
           ref: ${{ env.WYCHEPROOF }}
           path: wycheproof
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          repository: usnistgov/ACVP-Server
+          ref: ${{ env.ACVP }}
+          path: acvp
+          # The whole repository has gigabytes.
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /gen-val/json-files/SHA2-224-1.0/internalProjection.json
+            /gen-val/json-files/SHA2-256-1.0/internalProjection.json
+            /gen-val/json-files/SHA2-512-1.0/internalProjection.json
+            /gen-val/json-files/SHA3-256-2.0/internalProjection.json
+            /gen-val/json-files/SHA3-512-2.0/internalProjection.json
+            /gen-val/json-files/SHAKE-128-1.0/internalProjection.json
+            /gen-val/json-files/SHAKE-256-1.0/internalProjection.json
+            /gen-val/json-files/ML-DSA-sigVer-FIPS204/internalProjection.json
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: conformance
       - run: cargo build --release --manifest-path conformance/Cargo.toml --bins
       - name: Wycheproof
         run: conformance/target/release/wycheproof wycheproof/testvectors_v1
+      - name: ACVP
+        if: ${{ !inputs.groups }}
+        run: conformance/target/release/acvp acvp/gen-val/json-files
       - name: random inputs against OpenSSL and RustCrypto
         env:
           # A new seed every time; the weekly run is longer.
           SECONDS_EACH: ${{ (github.event_name == 'schedule' || inputs.groups) && 1200 || 60 }}
           SEED: ${{ github.run_id }}
-          GROUPS_CHOSEN: ${{ inputs.groups || 'hashes aead blocks curve25519 p256 p384 mlkem modexp' }}
+          GROUPS_CHOSEN: ${{ inputs.groups || 'hashes aead blocks curve25519 p256 p384 mlkem modexp srp dh rsa mldsa' }}
         run: |
           failed=
           for group in $GROUPS_CHOSEN; do
@@ -187,6 +208,10 @@ jobs:
       - run: cargo install --locked cargo-fuzz --version 0.13.1
       - run: cargo "+$NIGHTLY" fuzz run signatures -- $LIMITS
       - run: cargo "+$NIGHTLY" fuzz run keys -- $LIMITS
+        if: always()
+      - run: cargo "+$NIGHTLY" fuzz run aead -- $LIMITS
+        if: always()
+      - run: cargo "+$NIGHTLY" fuzz run streams -- $LIMITS
         if: always()
 
   all:

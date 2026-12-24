@@ -7,10 +7,11 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use rock::aead::{aes_gcm, chacha20poly1305 as chapoly};
+use rock::aead::{aes_gcm, chacha20poly1305 as chapoly, xchacha20poly1305 as xchapoly};
 use rock::hash::Hash;
+use rock::sha1::Sha1;
 use rock::sha2::{Sha256, Sha384, Sha512};
-use rock::{aes, ecdh, ecdsa, ed25519, hkdf, hmac, mldsa, mlkem, rsa, sha1, x25519};
+use rock::{aes, chacha20, ecdh, ecdsa, ed25519, hkdf, hmac, mldsa, mlkem, rsa, sha1, x25519};
 use serde_json::Value;
 
 /// `None`: the parameters are not supported. Otherwise whether rock accepted the input and, when
@@ -89,6 +90,44 @@ fn chacha20_poly1305(group: &Value, case: &Value) -> Outcome {
         .seal_in_place_detached(nonce, &aad, &mut sealed)
         .unwrap();
     Some(data == message && sealed == ciphertext && made.as_bytes() == tag.as_bytes())
+}
+
+fn xchacha20_poly1305(group: &Value, case: &Value) -> Outcome {
+    if number(group, "ivSize") != 192 {
+        // The type does not allow a wrong nonce length.
+        return None;
+    }
+    let key = xchapoly::Key::new(hex(case, "key").try_into().unwrap());
+    let nonce: [u8; 24] = hex(case, "iv").try_into().unwrap();
+    let (aad, message, ciphertext) = (hex(case, "aad"), hex(case, "msg"), hex(case, "ct"));
+    let tag = xchapoly::Tag::new(hex(case, "tag").try_into().unwrap());
+    let mut data = ciphertext.clone();
+    if key
+        .open_in_place_detached(&nonce, &aad, &mut data, &tag)
+        .is_err()
+    {
+        assert!(data.iter().all(|&b| b == 0), "plaintext after a failure");
+        return Some(false);
+    }
+    let mut sealed = message.clone();
+    let made = key
+        .seal_in_place_detached(&nonce, &aad, &mut sealed)
+        .unwrap();
+    Some(data == message && sealed == ciphertext && made.as_bytes() == tag.as_bytes())
+}
+
+/// The last blocks before the 32-bit counter ends, and messages that would go past it.
+fn chacha20_counter(group: &Value, case: &Value) -> Outcome {
+    if text(group, "algorithm") != "ChaCha20-IETF" {
+        // XChaCha20 with a 64-bit counter.
+        return None;
+    }
+    let key: [u8; 32] = hex(case, "key").try_into().unwrap();
+    let nonce: [u8; 12] = hex(case, "iv").try_into().unwrap();
+    let counter = u32::from_le_bytes(hex(case, "initialCounter").try_into().unwrap());
+    let mut data = hex(case, "msg");
+    let done = chacha20::apply_keystream(key, nonce, counter, &mut data);
+    Some(done.is_ok() && data == hex(case, "ct"))
 }
 
 /// rock has no padding of its own: this adds and removes PKCS #7 around its CBC.
@@ -264,6 +303,16 @@ fn mldsa_verify(group: &Value, case: &Value) -> Outcome {
     Some(accepted.is_ok())
 }
 
+/// The files for signers: rock does not sign, but it has to accept every signature in them. They
+/// were chosen for rare paths, such as a hint with the largest number of ones.
+fn mldsa_signed(group: &Value, case: &Value) -> Outcome {
+    if group["publicKey"].is_null() || case.get("msg").is_none() {
+        // A broken private key, or a case that gives only the hash of the message.
+        return None;
+    }
+    mldsa_verify(group, case)
+}
+
 fn mlkem_decaps_seed(_: &Value, case: &Value) -> Outcome {
     let Ok(seed) = hex(case, "seed").try_into() else {
         return Some(false);
@@ -327,10 +376,13 @@ const FILES: &[(&str, &str, Runner)] = &[
     ("aes_gcm_test", "", aes_gcm),
     ("aes_cbc_pkcs5_test", "", aes_cbc),
     ("chacha20_poly1305_test", "", chacha20_poly1305),
+    ("xchacha20_poly1305_test", "", xchacha20_poly1305),
+    ("chacha20_counter_test", "", chacha20_counter),
     ("hmac_sha1_test", "", hmac_sha1),
     ("hmac_sha256_test", "", hmac_generic::<Sha256>),
     ("hmac_sha384_test", "", hmac_generic::<Sha384>),
     ("hmac_sha512_test", "", hmac_generic::<Sha512>),
+    ("hkdf_sha1_test", "", hkdf_generic::<Sha1>),
     ("hkdf_sha256_test", "", hkdf_generic::<Sha256>),
     ("hkdf_sha384_test", "", hkdf_generic::<Sha384>),
     ("hkdf_sha512_test", "", hkdf_generic::<Sha512>),
@@ -346,6 +398,7 @@ const FILES: &[(&str, &str, Runner)] = &[
     ("rsa_pss_", "", rsa_verify),
     ("rsa_signature_", "", rsa_verify),
     ("mldsa_65_verify_test", "", mldsa_verify),
+    ("mldsa_65_sign_", "", mldsa_signed),
     ("mlkem_768_test", "", mlkem_decaps_seed),
     ("mlkem_768_encaps_test", "", mlkem_encaps),
     ("mlkem_768_keygen_seed_test", "", mlkem_keygen),

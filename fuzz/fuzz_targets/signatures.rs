@@ -1,14 +1,16 @@
-//! The encodings inside signatures: the DER of ECDSA and the padding of RSA.
+//! The encodings inside signatures: the DER of ECDSA, the padding of RSA and the hint of ML-DSA.
 //!
 //! Random bytes are never a valid signature, so a parser that accepts too much would stay unseen.
-//! Here the rest is made valid first: a public key is recovered for the integers in the DER, and
-//! the RSA padding is signed with the private key. Then rock has to accept exactly one encoding.
+//! Here the rest is made valid first: a public key is recovered for the integers in the DER, the
+//! RSA padding is signed with the private key, and a correct ML-DSA signature is changed. Then rock
+//! has to accept exactly one encoding.
 #![no_main]
 
 use std::sync::OnceLock;
 
 use ecdsa::RecoveryId;
 use libfuzzer_sys::fuzz_target;
+use ml_dsa::{B32, ExpandedSigningKey, MlDsa65};
 use openssl::ecdsa::EcdsaSig;
 use openssl::pkey::Private;
 use openssl::rsa::{Padding, Rsa};
@@ -84,10 +86,36 @@ fn rsa(block: &[u8]) {
     let _ = public.verify_pss(rock::rsa::Digest::Sha256, MESSAGE, &signature);
 }
 
+fn mldsa(changes: &[u8]) {
+    static SIGNED: OnceLock<(rock::mldsa::PublicKey, Vec<u8>)> = OnceLock::new();
+    let (public, correct) = SIGNED.get_or_init(|| {
+        let key = ExpandedSigningKey::<MlDsa65>::from_seed(&B32::from([7; 32]));
+        let public = key.verifying_key().encode();
+        let signature = key.sign_deterministic(MESSAGE, b"").unwrap().encode();
+        let public = rock::mldsa::PublicKey::from_bytes(&public[..]).unwrap();
+        (public, signature[..].to_vec())
+    });
+    // Each 3 bytes are a position and a value. Half of the positions are in the hint, the last 61
+    // bytes, which has rules about its order and its unused places.
+    let hint = correct.len() - 61;
+    let mut changed = correct.clone();
+    for change in changes.chunks_exact(3) {
+        let position = usize::from(u16::from_le_bytes([change[0], change[1]]));
+        let at = match position % 2 {
+            0 => hint + position / 2 % 61,
+            _ => position / 2 % changed.len(),
+        };
+        changed[at] = change[2];
+    }
+    let accepted = public.verify(MESSAGE, b"", &changed).is_ok();
+    assert_eq!(accepted, changed == *correct);
+}
+
 fuzz_target!(|data: &[u8]| {
     match data.split_first() {
         // Rare, because each one takes a private RSA operation.
         Some((0, rest)) => rsa(rest),
+        Some((2, rest)) => mldsa(rest),
         Some((_, rest)) => ecdsa(rest),
         None => {}
     }

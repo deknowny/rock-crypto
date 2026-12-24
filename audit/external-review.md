@@ -40,13 +40,14 @@ registers, and of the old place after the caller moves a value (`unwrap` and `?`
 | --- | --- | --- | --- |
 | Known answers: NIST CAVP, ACVP, RFC | `cargo test`, `tests/data` | every primitive | |
 | Wycheproof | `conformance/src/bin/wycheproof.rs` | all applicable files | RSA above 4096 bits |
-| Random and boundary inputs against OpenSSL and RustCrypto | `conformance/src/bin/random.rs` | hashes, AEADs, AES modes, curves, ML-KEM, modexp | SRP |
+| More of NIST ACVP | `conformance/src/bin/acvp.rs` | SHA-224, SHA-3 and SHAKE with the Monte Carlo cases, ML-DSA-65 signatures, hashes of messages above 4 GiB | messages that end inside a byte |
+| Random and boundary inputs against OpenSSL and RustCrypto | `conformance/src/bin/random.rs` | hashes, MACs, AEADs, AES modes, ChaCha20, curves, ML-KEM, ML-DSA, RSA signatures, modexp, DH; SRP against its formulas on `num-bigint` | SRP against another complete implementation |
 | Field arithmetic at boundary values against `num-bigint` | unit tests | P-256, P-384, Curve25519 and its scalars; the ML-KEM reductions over their whole domains | a formal proof |
-| Jumps and addresses that depend on secrets | `ct-check/src/bin/memcheck.rs` | compiled code, 13 builds on Linux | SRP, other systems, instructions that Valgrind does not know, variable-time instructions |
+| Jumps and addresses that depend on secrets | `ct-check/src/bin/memcheck.rs` | compiled code, 13 builds on Linux | the caller's own SRP hash backend, other systems, instructions that Valgrind does not know, variable-time instructions |
 | Timing | `ct-check/src/bin/timing.rs`, by hand | Linux x86_64 and AArch64, Apple Silicon | a proof: the machines are shared, Apple Silicon is very noisy |
 | Memory accesses: inaccessible pages, AddressSanitizer, Miri | `ct-check/src/bin/memory.rs` | the bulk code | Miri does not run the AArch64 assembly |
 | Secrets left on the stack | `ct-check/src/bin/residue.rs` | keys and results of the main operations, one optimized build on Linux x86_64 and AArch64 | registers, derived values such as nonces and round keys |
-| Fuzzing | `fuzz/` | parsing of keys, ciphertexts and signatures | |
+| Fuzzing | `fuzz/` | parsing of keys, ciphertexts and signatures; AEADs, hashes, MACs and stream modes, cut at any places, against the portable backend | the AArch64 backends: it runs on x86_64 |
 
 `.github/workflows/deep.yml` and `ci.yml` have the exact commands.
 
@@ -57,7 +58,7 @@ registers, and of the old place after the caller moves a value (`unwrap` and `?`
   version.
 - With `--features portable` or without `asm`, wiping uses ordinary stores, and the compiler may
   remove them.
-- `srp` has no constant-time check.
+- `srp` calls the hash backend of the caller, so its constant time is also up to that backend.
 - `md5` and `sha1` are broken hashes, kept for old protocols; `rsa_raw` has no padding.
 
 ## Where to start
