@@ -395,6 +395,7 @@ impl AsRef<[u8]> for Signature {
 
 /// Validates a private scalar (`1 <= d < n`) in constant time; only the
 /// outcome is branched on.
+#[inline(never)]
 fn private_is_valid<C: Curve<N>, const N: usize>(bytes: &[u8]) -> bool {
     let (mut d, canonical) = Elem::<C::S, N>::from_be_bytes_ct(bytes);
     let valid = canonical.0 & !d.is_zero().0;
@@ -431,6 +432,7 @@ impl SigningKey {
         if private_key.len() != len {
             return Err(Error::InvalidPrivateKey);
         }
+        let _clear = zeroize::ClearStack::<WORK_STACK>;
         let valid = match algorithm.curve {
             CurveId::P256 => private_is_valid::<P256, 4>(private_key),
             CurveId::P384 => private_is_valid::<P384, 6>(private_key),
@@ -438,7 +440,6 @@ impl SigningKey {
         if !valid {
             return Err(Error::InvalidPrivateKey);
         }
-        let _clear = zeroize::ClearStack::<WORK_STACK>;
         let mut private = Wiped([0u8; MAX_SCALAR_LEN]);
         let mut public = [0u8; MAX_PUBLIC_KEY_LEN];
         private.0[..len].copy_from_slice(private_key);

@@ -136,8 +136,15 @@ impl SigningKey {
     ///
     /// Returns [`Error::InvalidLength`] unless `seed` is exactly 32 bytes.
     pub fn from_seed_slice(seed: &[u8]) -> Result<Self, Error> {
+        let _clear = zeroize::ClearStack::<WORK_STACK>;
+        Self::expand_slice(seed)
+    }
+
+    /// Makes the key in the place of the caller's result: `Ok` of a finished key would move it.
+    #[inline(never)]
+    fn expand_slice(seed: &[u8]) -> Result<Self, Error> {
         let seed: &[u8; SEED_LEN] = seed.try_into().map_err(|_| Error::InvalidLength)?;
-        Ok(Self::from_seed(seed))
+        Ok(Self::expand_seed(seed))
     }
 
     /// The public key `A = a B`.

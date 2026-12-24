@@ -13,7 +13,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use rock::aead::{aes_gcm, chacha20poly1305 as chapoly};
-use rock::sha2::Sha256;
+use rock::sha2::{Sha256, Sha512};
 use rock::{aes, chacha20, dh, ecdh, ecdsa, ed25519, hkdf, hmac, mlkem, srp, x25519};
 
 const DEPTH: usize = 256 * 1024;
@@ -226,8 +226,22 @@ fn main() {
         let algorithm = &ecdsa::ECDSA_P256_SHA256_FIXED_SIGNING;
         black_box(&ecdsa::SigningKey::from_private_key(algorithm, s));
     });
-    check("ed25519 signing key", &secret(32), |s, _| {
+    check("p384 signing key", &secret(48), |s, _| {
+        let algorithm = &ecdsa::ECDSA_P384_SHA384_FIXED_SIGNING;
+        black_box(&ecdsa::SigningKey::from_private_key(algorithm, s));
+    });
+    // The key is the hash of the seed: the scalar, of which the ends are changed, and the prefix.
+    let seed = secret(32);
+    let mut hash = Sha512::new();
+    hash.update(&seed);
+    let hash = hash.finish();
+    let part = [&seed[..], &hash[8..24], &hash[32..]].concat();
+    check_part("ed25519 signing key", &seed, &part, |s, _| {
         black_box(&ed25519::SigningKey::from_seed_slice(s));
+    });
+    check_part("ed25519 signing key and signature", &seed, &part, |s, _| {
+        let key = ed25519::SigningKey::from_seed(s.try_into().unwrap());
+        black_box(key.sign(b"message"));
     });
     check("p256 sign", &secret(32), |s, _| {
         let algorithm = &ecdsa::ECDSA_P256_SHA256_FIXED_SIGNING;
@@ -261,6 +275,7 @@ fn main() {
     GROUP.get_or_init(|| dh::Group::telegram(3).unwrap());
     EXPONENT.get_or_init(|| dh::PrivateExponent::from_bytes(exponent.try_into().unwrap()));
     PASSWORD_HASH.get_or_init(|| password_hash.to_vec());
+    // Only the exponent: the intermediate powers are not known here.
     check("dh public value", exponent, |_, _| {
         let value = GROUP.get().unwrap().public_value(EXPONENT.get().unwrap());
         assert!(black_box(&value).is_ok());
@@ -307,6 +322,14 @@ fn main() {
         let mut block = [7u8; 16];
         cipher.as_ref().unwrap().encrypt_block(&mut block);
         black_box(block);
+    });
+    // Eight blocks and one more take the wide and the narrow loop.
+    check("aes256 blocks", &secret(32), |s, _| {
+        let cipher = aes::Aes256::from_slice(s);
+        let mut data = [7u8; 9 * 16];
+        cipher.as_ref().unwrap().encrypt_blocks(&mut data).unwrap();
+        cipher.as_ref().unwrap().decrypt_blocks(&mut data).unwrap();
+        black_box(data);
     });
     // The round keys start with the key. The lengths reach every kernel and every kind of rest.
     for len in LENGTHS {

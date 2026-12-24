@@ -17,8 +17,8 @@
 
 use core::arch::aarch64::{
     uint8x16_t, uint32x4_t, vaesdq_u8, vaeseq_u8, vaesimcq_u8, vaesmcq_u8, vdupq_laneq_u32,
-    vdupq_n_u8, vdupq_n_u32, veorq_u8, veorq_u32, vextq_u32, vorrq_u32, vreinterpretq_p128_u8,
-    vreinterpretq_u8_p128, vreinterpretq_u8_u32, vreinterpretq_u32_u8, vshlq_n_u32, vshrq_n_u32,
+    vdupq_n_u8, vdupq_n_u32, veorq_u8, veorq_u32, vextq_u32, vld1q_u8, vorrq_u32,
+    vreinterpretq_u8_u32, vreinterpretq_u32_u8, vshlq_n_u32, vshrq_n_u32, vst1q_u8,
 };
 
 use crate::aes::portable::{MAX_ROUNDS, RoundKeys};
@@ -184,13 +184,18 @@ impl Drop for Keys {
 #[inline]
 #[target_feature(enable = "aes")]
 fn load(block: &[u8; 16]) -> uint8x16_t {
-    vreinterpretq_u8_p128(u128::from_ne_bytes(*block))
+    // Not through `u128`: that takes a pair of general registers, of which there are too few for
+    // all round keys, and the compiler then keeps some on the stack.
+    // SAFETY: `block` is a valid 16-byte reference; `vld1q_u8` has no alignment requirement.
+    unsafe { vld1q_u8(block.as_ptr()) }
 }
 
 #[inline]
 #[target_feature(enable = "aes")]
 fn store(block: &mut [u8; 16], value: uint8x16_t) {
-    *block = vreinterpretq_p128_u8(value).to_ne_bytes();
+    // SAFETY: `block` is a valid 16-byte exclusive reference; `vst1q_u8` has no alignment
+    // requirement.
+    unsafe { vst1q_u8(block.as_mut_ptr(), value) }
 }
 
 #[inline]
