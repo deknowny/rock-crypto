@@ -10,7 +10,8 @@ its MTProto users `src/rsa_raw`, `src/dh`, `src/srp`.
   limbs; there is no normalisation or length tracking, so numerically small
   values cost the same as full-width ones.
 - `Modulus<L>`: odd modulus (zero, one, even rejected with typed errors),
-  `m0inv = -m^-1 mod 2^64` by Newton iteration, `R^2 mod m`, then
+  `-m^-1 mod 2^64` by Newton iteration and three more words of `-m^-1 mod 2^256`
+  by long division (for the blocks below), `R^2 mod m`, then
   `R mod m` (variable time; the modulus is public by contract). `R^2` takes
   modular doublings from the top bit of `m` to `R·2^k`, `k = 64·(odd part of
   L)`, and `log2(L / odd part)` Montgomery squarings, each of which doubles
@@ -21,11 +22,12 @@ its MTProto users `src/rsa_raw`, `src/dh`, `src/srp`.
   i.e. `L` limbs plus one carry bit; a masked final subtraction (selected by
   `high | !borrow`) gives `[0, m)`. The same bound makes `Modulus::reduce(x)`
   (any `x < R`, computed as `REDC(REDC(x·R^2))`) correct.
-- Squaring delegates to the multiplier. A dedicated squaring (off-diagonal
+- In portable Rust squaring delegates to the multiplier. A dedicated squaring (off-diagonal
   products once, doubling, diagonal squares, separate word-by-word reduction)
   was implemented and measured at 1.2 µs vs 1.0 µs for the fused multiplier
-  on 2048-bit operands (Apple Silicon, portable Rust), so it was removed; the
-  extra pass over a `2L`-limb buffer costs more than the saved products.
+  on 2048-bit operands (Apple Silicon, portable Rust), so it was removed there; the
+  extra pass over a `2L`-limb buffer costs more than the saved products. With the
+  assembly kernels below it pays.
 - `pow_ct`: fixed 5-bit window, 32-entry Montgomery table, left to right.
   For an exponent of `n` bytes the schedule is always
   `ceil(8n/5)` windows × (5 squarings, except the first window) + one
@@ -33,8 +35,10 @@ its MTProto users `src/rsa_raw`, `src/dh`, `src/srp`.
   for zero windows. Table entries are selected by `ct_lookup`, which reads all
   32 entries and ORs them under `ct_eq_u64` masks. The exponent byte length is
   public (SRP passes a 264-byte `a + u·x`; DH and SRP pass 256 bytes).
-- `pow_public_vartime`: plain left-to-right square-and-multiply, skipping
-  leading zero bits. Used only for RSA `e` (≤ 2^33−1) and Miller–Rabin on
+- `pow_public_vartime`: plain left-to-right square-and-multiply. It starts from the base at
+  the top bit instead of multiplying one by it, and for an odd exponent the last
+  multiplication takes the plain base, which leaves Montgomery form at once: for 65537,
+  16 squarings and 1 multiplication instead of 16 + 2 and one more reduction. Used only for RSA `e` (≤ 2^33−1) and Miller–Rabin on
   public DH primes.
 - Table, accumulator and selected entry are wiped after `pow_ct`. The
   per-call Montgomery scratch (`t`, `L` limbs on the stack) is not wiped per
@@ -42,8 +46,59 @@ its MTProto users `src/rsa_raw`, `src/dh`, `src/srp`.
   multiplication was measurable and gives no stronger guarantee than the
   documented stack-spill caveat.
 
-No assembly and no `unsafe` in these modules; they compile identically in
-`portable` mode under `forbid(unsafe_code)`. s2n-bignum/graviola were read as
+## Blocks of four words on assembly kernels (`src/bignum/blocks.rs`)
+
+With `asm` and not `portable`, on AArch64 and on x86_64 with BMI2, and for widths that are a
+multiple of four words (2048, 3072 and 4096 bits), multiplication, squaring and the reduction out
+of Montgomery form go through `blocks`; otherwise, and as the reference in the tests, the fused
+CIOS above runs. Everything rests on three loops in assembly per architecture:
+
+- `row`: `t <- t + r + x·b` for `x`, `r` of four words and `t`, `b` of `n` words (a multiple of
+  four); four words come out above `t`. Bound: `(2^64n − 1) + (2^256 − 1) + (2^256 − 1)(2^64n − 1)
+  = 2^(64(n+4)) − 1`, so nothing is lost. Inside, each word `j` adds `t_j + r + x·b_j` with `r < 2^256`:
+  at most `2^320 − 1`, five words, so the last addition of each step has no carry out. On x86_64
+  `MULX` and `MOV` leave the flags alone, so the products with the words 0 and 2 of `x` take one
+  carry chain and those with 1 and 3 another (their halves lie side by side). The high half of a
+  64×64 product is at most `2^64 − 2`, so adding a carry or `t_j`'s carry to it cannot overflow.
+- `double_and_add_squares`: `t <- 2t + Σ a_i² 2^(128 i)`, used when `t` holds the products
+  `a_j a_k`, `j < k`: the result is `a²`, which fits `2L` words. AArch64 doubles with `EXTR`
+  (63 bits of a word and the top bit of the one below), so the carry flag belongs to the addition
+  alone. x86_64 keeps the two carries (doubling, addition) as 0 or −1 between the chains (`SBB r, r`)
+  and puts them back into the flag with `ADD r, r`.
+- `sub`: `out <- a − b` with the borrow, for the final subtraction; the selection is the masked
+  `ct_select` with `Choice::from_bit`, whose `black_box` stays.
+
+Multiplication makes the whole product `a·b` (`L/4` rows), squaring the products `a_j a_k`
+(after the block at `i` the sum is below `2^(64(i+4+L))`, so the words above are still zero and the
+row of each block starts at its own diagonal), and then `double_and_add_squares`. Reduction is the
+separated operand scanning of Koç, Acar and Kaliski ("Analyzing and Comparing Montgomery
+Multiplication Algorithms", IEEE Micro 16(3), 1996) with 256-bit digits: per block,
+`u = t_block · (−m^−1) mod 2^256` (10 products in Rust, 4 of them low halves only), then one `row`
+adds `u·m` and clears the block. Each round adds less than `m·2^(64(i+4))`, all of them less
+than `R·m`, so for `T < R·m` the sum stays below `2R·m`: above the `2L` words there is at most one
+bit, carried in `high`, and the upper half with it is below `2m`. One masked subtraction
+(selected by `high | !borrow`) then gives `[0, m)`. Products of `a < R` and `b < m` and the
+reduction out of Montgomery form (`T = a < R`) satisfy `T < R·m`.
+
+Squaring takes about `3L²/2` single products against `2L²` for multiplication. Building the
+table of `pow_ct`, even entries are squares of the entry at half the index.
+
+Constant time: the only jumps close the loops over the public length, all addresses depend on it
+alone, and there is no `CMOV`/`CSEL` on secrets: the one selection is the masked one in Rust.
+`ADCX`/`ADOX` are not used on purpose: Valgrind does not report them, and `ct-check` must run these
+kernels. All instructions used are in Intel's list of data operand independent timing
+instructions (`MOV`, `MULX`, `ADD`, `ADC`, `SUB`, `SBB`, `XOR`, `LEA`, `DEC`) and in Arm's list for
+`PSTATE.DIT` (`LDP`/`STP`, `MUL`/`MADD`, `UMULH`, `ADDS`, `ADCS`, `ADC`, `SBCS`, `SUB`, `EXTR`,
+`CSET` (an alias of `CSINC`), `CMN`, `CMP`); `DEC` leaves the carry flag alone, and so do `MULX`,
+`MOV` and `LEA` (Intel SDM). Before the Rust code was written, the kernels' instruction text was
+run on a Python model of registers, flags and memory against plain integers (all-ones words,
+moduli just below `2^(64L)`, on both sides of `2^(64L−1)`, at `L` = 4, 8, 32, 48, 64).
+
+Zeroization: the scratch `t` (`2L` words) lives on the stack and is not wiped per operation, as
+before; DH and SRP clear their stack afterwards with `ClearStack`, and `residue` checks it.
+
+Outside `blocks` there is no assembly and no `unsafe` in these modules; with `portable` they
+compile under `forbid(unsafe_code)`. s2n-bignum/graviola were read as
 a design reference only; no code was copied or ported (rock
 does not use graviola).
 
@@ -58,8 +113,10 @@ does not use graviola).
   `t == 0` in SRP (degenerate server value, rejection is visible anyway) and
   for our own `g_b` range check (the retry is visible in the protocol).
 - Bounds checks in the hot loops index with public loop counters only.
-- Not yet done: produced-assembly inspection of `mont_mul`/`mont_sqr`/
-  `ct_lookup` on aarch64 and x86_64 for branches introduced by LLVM.
+- `ct_lookup` reads all 32 entries for every selection, eight words of all of them at a time.
+- `ct-check` `memcheck` runs DH, SRP and `rsa_raw` under Valgrind with secrets undefined at all
+  compiler settings in `deep.yml`, on x86_64 and AArch64, with the kernels; it is the check for
+  branches LLVM might introduce in the Rust around them.
 
 ## MTProto specifics
 
@@ -89,6 +146,13 @@ does not use graviola).
   4096 bits. Random values are edge-shaped (all-ones limbs, zero limbs, single
   bits) with random bit lengths, so short moduli in wide types are covered.
 - Edge values: base 0, 1, m−1; exponent empty, 0, 1, all-ones; `0^0 = 1`.
+- Montgomery multiplication, squaring and reduction at boundary values against `num-bigint` and,
+  with the kernels in use, against the word-by-word Rust code (which nothing else runs then):
+  moduli `2^(64L) − 1`, `2^(64L) − 189`, all-ones top word with zeros in the middle,
+  `2^(64L−1) ± 1`, 3, and random ones of any length and with the top bit set; operands 0, 1,
+  `m − 1`, all-ones words below `m`, random, and all-ones words of full width as the left factor;
+  at `L` = 3, 4, 8, 12, 32, 48, 64. Squaring against multiplication. The words of `−m^−1 mod 2^256`.
+  `pow_ct` and `pow_public_vartime` at 3072 bits as well.
 - RFC 3526 group 14: `2^(p−1) = 1`, `2^q = 1`, exact `2^k` for `k < 2048`,
   `2^2048 mod p` checked against Python.
 - RSA: Telegram server key, fixed block and 64 random blocks vs `num-bigint`

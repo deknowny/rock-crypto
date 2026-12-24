@@ -55,11 +55,11 @@ static FEATURES: AtomicU16 = AtomicU16::new(0);
 #[non_exhaustive]
 pub enum Backend {
     /// Use portable Rust implementations and skip runtime CPU detection. The exceptions
-    /// are P-256 kernels of base instructions on general registers.
+    /// are P-256 and modular arithmetic kernels of base instructions on general registers.
     Portable,
     /// Permit baseline kernels (NEON when enabled for the AArch64 target,
     /// or SSE2 and scalar kernels on x86_64, plus the AES-NI/`PCLMULQDQ`
-    /// AES and AES-GCM, the SHA extension and the BMI2 P-256 kernels when CPUID reports them).
+    /// AES and AES-GCM, the SHA extension and the BMI2 P-256 and modular arithmetic kernels when CPUID reports them).
     Baseline,
     /// Permit AVX2 and baseline kernels, and `VAES` with `VPCLMULQDQ` on YMM
     /// registers when present.
