@@ -25,6 +25,12 @@ impl Key {
         Self(bytes)
     }
 
+    /// Copies a key from a slice that must be exactly [`KEY_LEN`] bytes long.
+    pub fn copy_from_slice(bytes: &[u8]) -> Result<Self, chacha20::InvalidKeyLength> {
+        let key: &[u8; KEY_LEN] = bytes.try_into().map_err(|_| chacha20::InvalidKeyLength)?;
+        Ok(Self(*key))
+    }
+
     /// Encrypts `in_out` in place and returns the detached tag.
     pub fn seal_in_place_detached(
         &self,

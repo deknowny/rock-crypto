@@ -8,7 +8,7 @@
 //! Anything on the stack is a failure. Registers are only printed: the crate does not clear them.
 
 use std::hint::black_box;
-use std::mem::MaybeUninit;
+use std::mem::{ManuallyDrop, MaybeUninit};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -217,6 +217,7 @@ fn with_limbs(key: &[u8]) -> Vec<u8> {
 
 /// The key of AES-GCM with what follows from it: `H`, as it is and in the form that GHASH stores
 /// (multiplied by `x` in the field of RFC 8452), and the mask of the tag for the nonce `[1; 12]`.
+/// The higher powers of `H` and the later round keys are not searched for.
 fn with_hash_key(key: &[u8]) -> Vec<u8> {
     let cipher = aes::Aes256::from_slice(key).unwrap();
     let mut h = [0; 16];
@@ -371,13 +372,36 @@ fn main() {
     check_part("poly1305 sign", &key, &with_limbs(&key), |s, _| {
         black_box(poly1305::sign(HeapKey(s), &[7; 100]));
     });
-    check_part("poly1305 context", &key, &with_limbs(&key), |s, _| {
-        let mut context = poly1305::Context::new(HeapKey(s));
-        context.update(&[7; 100]);
-        black_box(&context);
-        // Dropped and not finished: `finish` takes the context by value, and the compiler may keep
-        // a copy in this frame, which only the caller could wipe.
-    });
+    check_part(
+        "poly1305 context dropped",
+        &key,
+        &with_limbs(&key),
+        |s, _| {
+            let mut context = poly1305::Context::new(HeapKey(s));
+            context.update(&[7; 100]);
+            black_box(&context);
+        },
+    );
+    // `finish` takes the context by value, so its old place keeps a copy, which only the caller can
+    // wipe. This does so: what is found now was left by the crate.
+    check_part(
+        "poly1305 context finished",
+        &key,
+        &with_limbs(&key),
+        |s, _| {
+            let mut context = ManuallyDrop::new(poly1305::Context::new(HeapKey(s)));
+            context.update(&[7; 100]);
+            // SAFETY: the context is not used again.
+            let tag = unsafe { ManuallyDrop::take(&mut context) }.finish();
+            black_box(tag);
+            let place = (&raw mut context).cast::<u8>();
+            for i in 0..size_of_val(&context) {
+                // SAFETY: a byte of `context`, whose value was taken out.
+                unsafe { place.add(i).write_volatile(0) };
+            }
+            black_box(place);
+        },
+    );
     check_part("hmac key sha256", &key, &with_pads(&key), |s, _| {
         black_box(&hmac::Key::<Sha256>::new(s));
     });
@@ -498,7 +522,8 @@ fn main() {
             &with_message_key,
             |s, out| {
                 out.resize(LEN.load(Ordering::Relaxed), 7);
-                let key = xchapoly::Key::new(s.try_into().unwrap());
+                let key = xchapoly::Key::copy_from_slice(s);
+                let key = key.as_ref().unwrap();
                 black_box(key.seal_in_place_detached(&[1; 24], b"aad", out).unwrap());
                 out.clear();
             },
@@ -509,7 +534,8 @@ fn main() {
             &with_message_key,
             |s, out| {
                 out.resize(LEN.load(Ordering::Relaxed), 7);
-                let key = xchapoly::Key::new(s.try_into().unwrap());
+                let key = xchapoly::Key::copy_from_slice(s);
+                let key = key.as_ref().unwrap();
                 let tag = xchapoly::Tag::new([0; 16]);
                 assert!(
                     key.open_in_place_detached(&[1; 24], b"aad", out, &tag)
