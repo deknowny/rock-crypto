@@ -110,7 +110,8 @@ public offsets.
 - `modes::Ctr` wipes its buffered keystream on drop and on `seek`.
 - The stack is overwritten after every operation on more than one block; `ct-check`
   (`residue`) looks for the key there after each mode.
-- Not wiped: vector registers, and caller-owned keys/IVs/data.
+- Not wiped: vector registers, the stack after a single block, values moved by the compiler or the
+  caller, and caller-owned keys/IVs/data. `residue` finds no key after a single block either.
 
 ## Tests
 

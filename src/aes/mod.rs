@@ -78,6 +78,7 @@ pub(crate) use portable::RoundKeys;
 
 /// Stack that the operations on more than one block use, overwritten afterwards: x86_64 without
 /// AVX-512 has too few registers for all round keys and the blocks.
+/// The `_core` functions leave the clearing to their caller.
 const WORK_STACK: usize = 2048;
 
 impl Schedule {
@@ -134,7 +135,8 @@ impl Schedule {
 
     pub(crate) fn encrypt_blocks(&self, blocks: &mut [[u8; 16]]) {
         if let [_] = blocks {
-            // All round keys and one block fit in the registers.
+            // Not cleared, to keep a single block fast: the hardware kernels have registers
+            // enough for it, and `ct-check` (`residue`) looks for the key.
             return self.encrypt_blocks_core(blocks);
         }
         let _clear = crate::zeroize::ClearStack::<WORK_STACK>;
@@ -154,7 +156,8 @@ impl Schedule {
 
     pub(crate) fn decrypt_blocks(&self, blocks: &mut [[u8; 16]]) {
         if let [_] = blocks {
-            // All round keys and one block fit in the registers.
+            // Not cleared, to keep a single block fast: the hardware kernels have registers
+            // enough for it, and `ct-check` (`residue`) looks for the key.
             return self.decrypt_blocks_core(blocks);
         }
         let _clear = crate::zeroize::ClearStack::<WORK_STACK>;
@@ -228,17 +231,6 @@ impl Schedule {
 
     /// IGE decryption of 64-byte groups fused with SHA-256 of the plaintext.
     /// Returns `false`, with nothing done, when there is no such kernel.
-    pub(crate) fn ige_decrypt_sha256(
-        &self,
-        iv: &[u8; 32],
-        groups: &mut [[u8; 64]],
-        state: &mut [u32; 8],
-    ) -> bool {
-        let _clear = crate::zeroize::ClearStack::<WORK_STACK>;
-        self.ige_decrypt_sha256_core(iv, groups, state)
-    }
-
-    #[inline(never)]
     fn ige_decrypt_sha256_core(
         &self,
         iv: &[u8; 32],
@@ -309,12 +301,6 @@ impl Schedule {
     }
 
     /// XORs keystream for counters `*counter..` into whole blocks.
-    pub(crate) fn ctr_xor(&self, counter: &mut u128, blocks: &mut [[u8; 16]]) {
-        let _clear = crate::zeroize::ClearStack::<WORK_STACK>;
-        self.ctr_xor_core(counter, blocks);
-    }
-
-    #[inline(never)]
     fn ctr_xor_core(&self, counter: &mut u128, blocks: &mut [[u8; 16]]) {
         match &self.backend {
             Backend::Portable(sliced) => {

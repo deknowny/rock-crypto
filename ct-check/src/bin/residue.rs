@@ -325,10 +325,22 @@ fn main() {
         black_box(block);
     });
     // Eight blocks and one more take the wide and the narrow loop.
-    check("aes256 blocks", &secret(32), |s, _| {
+    // Each operation has a case of its own: the next one would clear what is left.
+    check("aes256 decrypt block", &secret(32), |s, _| {
+        let cipher = aes::Aes256::from_slice(s);
+        let mut data = [7u8; 16];
+        cipher.as_ref().unwrap().decrypt_block(&mut data);
+        black_box(data);
+    });
+    check("aes256 encrypt blocks", &secret(32), |s, _| {
         let cipher = aes::Aes256::from_slice(s);
         let mut data = [7u8; 9 * 16];
         cipher.as_ref().unwrap().encrypt_blocks(&mut data).unwrap();
+        black_box(data);
+    });
+    check("aes256 decrypt blocks", &secret(32), |s, _| {
+        let cipher = aes::Aes256::from_slice(s);
+        let mut data = [7u8; 9 * 16];
         cipher.as_ref().unwrap().decrypt_blocks(&mut data).unwrap();
         black_box(data);
     });
@@ -354,10 +366,15 @@ fn main() {
             .unwrap();
         black_box((data, hash.finish()));
     });
-    check("aes256 cbc", &secret(32), |s, _| {
+    check("aes256 cbc encrypt", &secret(32), |s, _| {
         let cipher = aes::Aes256::from_slice(s);
         let mut data = [7u8; 21 * 16];
         modes::cbc_encrypt(cipher.as_ref().unwrap(), &mut [1; 16], &mut data).unwrap();
+        black_box(data);
+    });
+    check("aes256 cbc decrypt", &secret(32), |s, _| {
+        let cipher = aes::Aes256::from_slice(s);
+        let mut data = [7u8; 21 * 16];
         modes::cbc_decrypt(cipher.as_ref().unwrap(), &mut [1; 16], &mut data).unwrap();
         black_box(data);
     });

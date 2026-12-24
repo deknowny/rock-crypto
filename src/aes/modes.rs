@@ -10,7 +10,7 @@
 //! untouched; they never panic on caller-controlled lengths.
 
 use super::sealed::Schedule;
-use super::{BLOCK_LEN, BlockCipher, InvalidLength, whole_blocks};
+use super::{BLOCK_LEN, BlockCipher, InvalidLength, WORK_STACK, whole_blocks};
 use crate::sha2::Sha256;
 use crate::zeroize;
 
@@ -65,7 +65,22 @@ pub fn ige_decrypt_sha256<C: BlockCipher>(
     hash: &mut Sha256,
 ) -> Result<(), InvalidLength> {
     whole_blocks(data)?;
-    let schedule = cipher.schedule();
+    let _clear = zeroize::ClearStack::<WORK_STACK_WITH_HASH>;
+    ige_decrypt_sha256_core(cipher.schedule(), iv, data, hash);
+    Ok(())
+}
+
+/// The kernel, or in turn the cipher and the hash, below the frame of the function that calls them.
+const WORK_STACK_WITH_HASH: usize = 2 * WORK_STACK;
+
+/// [`ige_decrypt_sha256`] for whole blocks.
+#[inline(never)]
+fn ige_decrypt_sha256_core(
+    schedule: &Schedule,
+    iv: &[u8; IGE_IV_LEN],
+    data: &mut [u8],
+    hash: &mut Sha256,
+) {
     // The kernel takes whole hash blocks: first complete the buffered one,
     // if that is a whole number of AES blocks.
     let head = hash.bytes_to_block_boundary();
@@ -79,7 +94,7 @@ pub fn ige_decrypt_sha256<C: BlockCipher>(
         let last = groups.len() - 1;
         next_iv[..16].copy_from_slice(&groups[last][48..]);
         let fused = hash.absorb_blocks_with(groups.len(), |state| {
-            schedule.ige_decrypt_sha256(&iv, groups, state)
+            schedule.ige_decrypt_sha256_core(&iv, groups, state)
         });
         if fused {
             next_iv[16..].copy_from_slice(&groups[last][48..]);
@@ -94,7 +109,6 @@ pub fn ige_decrypt_sha256<C: BlockCipher>(
         decrypt_and_hash(schedule, &mut iv, data, hash);
         zeroize::bytes(&mut iv);
     }
-    Ok(())
 }
 
 /// Decrypts whole blocks, hashes the plaintext and moves `iv` past them.
@@ -108,7 +122,7 @@ fn decrypt_and_hash(
     let Some(&last_cipher) = blocks.last() else {
         return;
     };
-    schedule.ige_decrypt(iv, blocks);
+    schedule.ige_decrypt_core(iv, blocks);
     iv[..16].copy_from_slice(&last_cipher);
     iv[16..].copy_from_slice(&blocks[blocks.len() - 1]);
     hash.update(data);
@@ -206,6 +220,7 @@ impl<C: BlockCipher> Ctr<C> {
         self.used = BLOCK_LEN;
         let skip = (offset % BLOCK_LEN as u64) as usize;
         if skip != 0 {
+            let _clear = zeroize::ClearStack::<WORK_STACK>;
             self.refill();
             self.used = skip;
         }
@@ -230,11 +245,17 @@ impl<C: BlockCipher> Ctr<C> {
         if data.is_empty() {
             return;
         }
+        let _clear = zeroize::ClearStack::<WORK_STACK>;
+        self.xor_blocks(data);
+    }
 
+    /// The part of [`Self::apply_keystream`] after the buffered keystream.
+    #[inline(never)]
+    fn xor_blocks(&mut self, data: &mut [u8]) {
         let (blocks, tail) = data.as_chunks_mut::<BLOCK_LEN>();
-        if !blocks.is_empty() {
-            self.cipher.schedule().ctr_xor(&mut self.counter, blocks);
-        }
+        self.cipher
+            .schedule()
+            .ctr_xor_core(&mut self.counter, blocks);
         if !tail.is_empty() {
             self.refill();
             for (byte, &key_byte) in tail.iter_mut().zip(&self.stream) {
@@ -244,12 +265,13 @@ impl<C: BlockCipher> Ctr<C> {
         }
     }
 
-    /// Generates keystream block `counter` into `stream` and advances.
+    /// Generates keystream block `counter` into `stream` and advances. The caller clears the stack.
+    #[inline(never)]
     fn refill(&mut self) {
         self.stream = [0; BLOCK_LEN];
         self.cipher
             .schedule()
-            .ctr_xor(&mut self.counter, core::slice::from_mut(&mut self.stream));
+            .ctr_xor_core(&mut self.counter, core::slice::from_mut(&mut self.stream));
         self.used = 0;
     }
 }
