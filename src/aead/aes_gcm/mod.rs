@@ -85,13 +85,11 @@ fn counter_block(nonce: &[u8; NONCE_LEN], counter: u32) -> [u8; BLOCK_LEN] {
 /// powers and the keystream there. The frames of the wide kernels add up to about 2 KiB.
 const WORK_STACK: usize = 3072;
 
-/// Payloads below this length never reach the wide kernels, which only x86_64 has, and need less
-/// stack.
-const SHORT: usize = if cfg!(target_arch = "aarch64") {
-    usize::MAX
-} else {
-    256
-};
+/// Whether a payload of `len` bytes stays below the wide kernels, which only x86_64 has, and
+/// needs less stack.
+const fn is_short(len: usize) -> bool {
+    cfg!(target_arch = "aarch64") || len < 256
+}
 const SHORT_WORK_STACK: usize = 1536;
 
 /// Encrypts or decrypts `in_out` and returns the tag over `aad` and the ciphertext. The caller
@@ -132,7 +130,7 @@ fn seal(
     in_out: &mut [u8],
 ) -> Result<Tag, Error> {
     check_len(in_out)?;
-    if in_out.len() < SHORT {
+    if is_short(in_out.len()) {
         let _clear = zeroize::ClearStack::<SHORT_WORK_STACK>;
         return Ok(Tag(crypt::<false>(cipher, ghash, nonce, aad, in_out)));
     }
@@ -149,7 +147,7 @@ fn open(
     tag: &Tag,
 ) -> Result<(), Error> {
     check_len(in_out)?;
-    if in_out.len() < SHORT {
+    if is_short(in_out.len()) {
         let _clear = zeroize::ClearStack::<SHORT_WORK_STACK>;
         return open_checked(cipher, ghash, nonce, aad, in_out, tag);
     }

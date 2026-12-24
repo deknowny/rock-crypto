@@ -77,7 +77,7 @@ impl Key {
             return self.seal_core::<FIRST_BLOCKS>(nonce, aad, in_out);
         }
         let _clear = zeroize::ClearStack::<WORK_STACK>;
-        if in_out.len() <= EIGHT_BLOCKS_MOST {
+        if takes_eight_blocks(in_out.len()) {
             return self.seal_core::<{ 2 * FIRST_BLOCKS }>(nonce, aad, in_out);
         }
         self.seal_core::<FIRST_BLOCKS>(nonce, aad, in_out)
@@ -135,7 +135,7 @@ impl Key {
             return self.open_core::<FIRST_BLOCKS>(nonce, aad, in_out, tag);
         }
         let _clear = zeroize::ClearStack::<WORK_STACK>;
-        if in_out.len() <= EIGHT_BLOCKS_MOST {
+        if takes_eight_blocks(in_out.len()) {
             return self.open_core::<{ 2 * FIRST_BLOCKS }>(nonce, aad, in_out, tag);
         }
         self.open_core::<FIRST_BLOCKS>(nonce, aad, in_out, tag)
@@ -194,13 +194,11 @@ fn poly1305_key(first: &[u8]) -> poly1305::Key {
 /// The key of the tag and three blocks for the start of the payload.
 const FIRST_BLOCKS: usize = 4 * chacha20::BLOCK_LEN;
 
-/// Up to this length a message that needs more than [`FIRST_BLOCKS`] takes eight blocks at once:
+/// Whether a message of `len` bytes that needs more than [`FIRST_BLOCKS`] takes eight at once:
 /// on x86_64 a single call of the kernel for eight costs less than two calls for four.
-const EIGHT_BLOCKS_MOST: usize = if cfg!(target_arch = "x86_64") {
-    7 * chacha20::BLOCK_LEN
-} else {
-    0
-};
+const fn takes_eight_blocks(len: usize) -> bool {
+    cfg!(target_arch = "x86_64") && len <= 7 * chacha20::BLOCK_LEN
+}
 
 /// How much of the payload to handle with the first keystream blocks: all of it when it fits,
 /// otherwise whole blocks that would not have filled a group of the vector kernels.
