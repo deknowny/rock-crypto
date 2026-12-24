@@ -97,6 +97,9 @@ fn sha512(parts: &[&[u8]]) -> [u8; 64] {
     context.finish()
 }
 
+/// Stack that the operations with the secret scalar or a nonce use, overwritten afterwards.
+const WORK_STACK: usize = 4096;
+
 impl SigningKey {
     /// Derives the signing key from a 32-byte seed (RFC 8032 §5.1.5).
     ///
@@ -104,6 +107,12 @@ impl SigningKey {
     /// equivalent to the private key. Constant time in the seed.
     #[must_use]
     pub fn from_seed(seed: &[u8; SEED_LEN]) -> Self {
+        let _clear = zeroize::ClearStack::<WORK_STACK>;
+        Self::expand_seed(seed)
+    }
+
+    #[inline(never)]
+    fn expand_seed(seed: &[u8; SEED_LEN]) -> Self {
         let mut h = sha512(&[&seed[..]]);
         let mut scalar = [0u8; 32];
         let mut prefix = [0u8; 32];
@@ -143,6 +152,12 @@ impl SigningKey {
     /// length are treated as public.
     #[must_use]
     pub fn sign(&self, message: &[u8]) -> Signature {
+        let _clear = zeroize::ClearStack::<WORK_STACK>;
+        self.sign_message(message)
+    }
+
+    #[inline(never)]
+    fn sign_message(&self, message: &[u8]) -> Signature {
         let mut nonce_hash = sha512(&[&self.prefix[..], message]);
         let r = Scalar::from_bytes_wide(&nonce_hash);
         zeroize::bytes(&mut nonce_hash);

@@ -33,7 +33,7 @@
 
 use core::fmt;
 
-use crate::bignum::{Modulus, U2048};
+use crate::bignum::{self, Modulus, U2048};
 use crate::zeroize::{self, Wiped};
 
 #[cfg(test)]
@@ -280,6 +280,12 @@ impl Group {
     /// Returns [`Error::GeneratedValueOutOfRange`] when the value fails the
     /// MTProto range check; the caller must then draw a new exponent.
     pub fn public_value(&self, secret: &PrivateExponent) -> Result<[u8; PRIME_LEN], Error> {
+        let _clear = zeroize::ClearStack::<{ bignum::WORK_STACK_2048 }>;
+        self.public_value_core(secret)
+    }
+
+    #[inline(never)]
+    fn public_value_core(&self, secret: &PrivateExponent) -> Result<[u8; PRIME_LEN], Error> {
         let g = U2048::from_u64(u64::from(self.g));
         let mut value = self
             .modulus
@@ -297,6 +303,12 @@ impl Group {
 
     /// Computes the shared secret `peer^b mod p` after validating `peer`.
     pub fn agree(&self, secret: &PrivateExponent, peer: &[u8]) -> Result<SharedSecret, Error> {
+        let _clear = zeroize::ClearStack::<{ bignum::WORK_STACK_2048 }>;
+        self.agree_core(secret, peer)
+    }
+
+    #[inline(never)]
+    fn agree_core(&self, secret: &PrivateExponent, peer: &[u8]) -> Result<SharedSecret, Error> {
         let peer = self.check_public_value(peer)?;
         let mut shared = self
             .modulus

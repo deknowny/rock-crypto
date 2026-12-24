@@ -402,6 +402,7 @@ fn private_is_valid<C: Curve<N>, const N: usize>(bytes: &[u8]) -> bool {
     valid & 1 == 1
 }
 
+#[inline(never)]
 fn public_key_core<C: Curve<N>, const N: usize>(private: &[u8], out: &mut [u8]) {
     let (mut d, _) = Elem::<C::S, N>::from_be_bytes_ct(private);
     let mut limbs = d.to_canonical_limbs();
@@ -411,6 +412,9 @@ fn public_key_core<C: Curve<N>, const N: usize>(private: &[u8], out: &mut [u8]) 
     d.zeroize();
     zeroize::u64s(&mut limbs);
 }
+
+/// Stack that the operations with the private key or a nonce use, overwritten afterwards.
+const WORK_STACK: usize = 8192;
 
 impl SigningKey {
     /// Builds a signing key from a big-endian private scalar of the curve's
@@ -434,6 +438,7 @@ impl SigningKey {
         if !valid {
             return Err(Error::InvalidPrivateKey);
         }
+        let _clear = zeroize::ClearStack::<WORK_STACK>;
         let mut private = Wiped([0u8; MAX_SCALAR_LEN]);
         let mut public = [0u8; MAX_PUBLIC_KEY_LEN];
         private.0[..len].copy_from_slice(private_key);
@@ -463,6 +468,12 @@ impl SigningKey {
     /// private key and nonce; the message is treated as public.
     #[must_use]
     pub fn sign(&self, message: &[u8]) -> Signature {
+        let _clear = zeroize::ClearStack::<WORK_STACK>;
+        self.sign_message(message)
+    }
+
+    #[inline(never)]
+    fn sign_message(&self, message: &[u8]) -> Signature {
         let algorithm = self.algorithm;
         let len = algorithm.curve.scalar_len();
         let digest = MessageDigest::compute(algorithm.digest, message);
