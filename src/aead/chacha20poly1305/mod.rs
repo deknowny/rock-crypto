@@ -79,6 +79,10 @@ impl Key {
         in_out: &mut [u8],
     ) -> Result<Tag, Error> {
         check_len(in_out)?;
+        if in_out.len() <= SHORT_LEN {
+            let _clear = zeroize::ClearStack::<SHORT_STACK>;
+            return Ok(Tag(crypt::<false>(self, &nonce, aad, in_out)));
+        }
         let _clear = zeroize::ClearStack::<WORK_STACK>;
         Ok(Tag(crypt::<false>(self, &nonce, aad, in_out)))
     }
@@ -102,6 +106,10 @@ impl Key {
         tag: &Tag,
     ) -> Result<(), Error> {
         check_len(in_out)?;
+        if in_out.len() <= SHORT_LEN {
+            let _clear = zeroize::ClearStack::<SHORT_STACK>;
+            return self.open_checked(&nonce, aad, in_out, tag);
+        }
         let _clear = zeroize::ClearStack::<WORK_STACK>;
         self.open_checked(&nonce, aad, in_out, tag)
     }
@@ -128,6 +136,15 @@ impl Key {
 
 /// Stack that sealing and opening use, overwritten afterwards.
 const WORK_STACK: usize = 4096;
+
+/// Messages up to this length take a way that needs only [`SHORT_STACK`].
+#[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+const SHORT_LEN: usize = fused::SHORT_LEN;
+#[cfg(not(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64")))]
+const SHORT_LEN: usize = 0;
+
+/// The same as [`WORK_STACK`] for short messages, where the time for it matters.
+const SHORT_STACK: usize = if SHORT_LEN == 0 { WORK_STACK } else { 1536 };
 
 fn check_len(in_out: &[u8]) -> Result<(), Error> {
     if in_out.len() as u64 > MAX_IN_OUT_LEN {

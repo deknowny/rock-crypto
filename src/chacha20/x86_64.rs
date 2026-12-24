@@ -6,6 +6,9 @@
 //! registers and a rotation instruction; registers of 512 bits would make more keystream than the
 //! integer units can authenticate in the same time.
 //!
+//! A short message does not need eight blocks. For it there is a second layout, [`Rows`], with a row
+//! of two blocks in a register.
+//!
 //! Between rounds the kernels run other work on the integer units. `audit/chacha20-rfc.md` has the
 //! counts behind this.
 //!
@@ -15,9 +18,9 @@
 use core::arch::x86_64::{
     __m256i, _mm256_add_epi32, _mm256_loadu_si256, _mm256_or_si256, _mm256_permute2x128_si256,
     _mm256_rol_epi32, _mm256_set1_epi32, _mm256_setr_epi8, _mm256_setr_epi32, _mm256_setzero_si256,
-    _mm256_shuffle_epi8, _mm256_slli_epi32, _mm256_srli_epi32, _mm256_storeu_si256,
-    _mm256_unpackhi_epi32, _mm256_unpackhi_epi64, _mm256_unpacklo_epi32, _mm256_unpacklo_epi64,
-    _mm256_xor_si256,
+    _mm256_shuffle_epi8, _mm256_shuffle_epi32, _mm256_slli_epi32, _mm256_srli_epi32,
+    _mm256_storeu_si256, _mm256_unpackhi_epi32, _mm256_unpackhi_epi64, _mm256_unpacklo_epi32,
+    _mm256_unpacklo_epi64, _mm256_xor_si256,
 };
 
 use super::kernel::{Idle, Kernel, ROUNDS, ScalarBlock, Side};
@@ -155,6 +158,88 @@ fn round_avx512<const DIAGONAL: bool>(x: &mut Words) {
     }
 }
 
+/// Most blocks that [`Rows`] makes.
+pub(crate) const MAX_ROWS_BLOCKS: usize = 6;
+
+/// A few blocks with little around them.
+pub(crate) trait Rows: Copy {
+    /// Writes the first `blocks` blocks of keystream from the counter in `input` on, at most
+    /// [`MAX_ROWS_BLOCKS`]. The blocks after them may change.
+    fn rows(self, input: &State, blocks: usize, out: &mut [[u8; BLOCK_LEN]; MAX_ROWS_BLOCKS]);
+}
+
+/// Row `i` of two blocks in register `i`, one block in each lane.
+type TwoBlocks = [__m256i; 4];
+
+/// The four quarter rounds of both blocks.
+#[inline]
+#[target_feature(enable = "avx2")]
+fn rows_round_avx2(x: &mut TwoBlocks) {
+    round!(x, by_16, by_shifts::<12, 20>, by_8, by_shifts::<7, 25>, 0 1 2 3);
+}
+
+/// The four quarter rounds of both blocks.
+#[inline]
+#[target_feature(enable = "avx2,avx512f,avx512vl")]
+fn rows_round_avx512(x: &mut TwoBlocks) {
+    use _mm256_rol_epi32 as rol;
+    round!(x, rol::<16>, rol::<12>, rol::<8>, rol::<7>, 0 1 2 3);
+}
+
+/// Moves the diagonals of the state into the columns.
+#[inline]
+#[target_feature(enable = "avx2")]
+fn diagonals_to_columns(x: &mut TwoBlocks) {
+    // Each pair of bits, from the lowest, is the place that a word comes from.
+    x[1] = _mm256_shuffle_epi32::<0b00_11_10_01>(x[1]);
+    x[2] = _mm256_shuffle_epi32::<0b01_00_11_10>(x[2]);
+    x[3] = _mm256_shuffle_epi32::<0b10_01_00_11>(x[3]);
+}
+
+/// The inverse of [`diagonals_to_columns`].
+#[inline]
+#[target_feature(enable = "avx2")]
+fn columns_to_diagonals(x: &mut TwoBlocks) {
+    x[1] = _mm256_shuffle_epi32::<0b10_01_00_11>(x[1]);
+    x[2] = _mm256_shuffle_epi32::<0b01_00_11_10>(x[2]);
+    x[3] = _mm256_shuffle_epi32::<0b00_11_10_01>(x[3]);
+}
+
+/// The rows of the blocks `first` and `first + 1` after `input`, before the rounds.
+#[inline]
+#[target_feature(enable = "avx2")]
+fn rows_input(input: &State, first: u32) -> TwoBlocks {
+    let mut x = [_mm256_setzero_si256(); 4];
+    for (x, row) in x.iter_mut().zip(input.as_chunks::<4>().0) {
+        let [a, b, c, d] = row.map(u32::cast_signed);
+        *x = _mm256_setr_epi32(a, b, c, d, a, b, c, d);
+    }
+    let [first, second] = [first, first + 1].map(u32::cast_signed);
+    x[3] = _mm256_add_epi32(x[3], _mm256_setr_epi32(first, 0, 0, 0, second, 0, 0, 0));
+    x
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn rows_output(x: &TwoBlocks, out: &mut [[u8; BLOCK_LEN]; 2]) {
+    let halves = [
+        [
+            _mm256_permute2x128_si256::<0x20>(x[0], x[1]),
+            _mm256_permute2x128_si256::<0x20>(x[2], x[3]),
+        ],
+        [
+            _mm256_permute2x128_si256::<0x31>(x[0], x[1]),
+            _mm256_permute2x128_si256::<0x31>(x[2], x[3]),
+        ],
+    ];
+    for (halves, block) in halves.iter().zip(out) {
+        for (half, bytes) in halves.iter().zip(block.as_chunks_mut::<32>().0) {
+            // SAFETY: `bytes` is 32 bytes to write; no alignment is required.
+            unsafe { _mm256_storeu_si256(bytes.as_mut_ptr().cast(), *half) };
+        }
+    }
+}
+
 /// Four words of each block: lane 0 of result `i` has them for block `i`, lane 1 for block `i + 4`.
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -195,7 +280,7 @@ fn output<const XOR: bool>(x: &Words, group: &mut Group) {
 }
 
 macro_rules! kernel {
-    ($name:ident, $permission:ident, $features:literal, $round:ident) => {
+    ($name:ident, $permission:ident, $features:literal, $round:ident, $rows_round:ident) => {
         mod $name {
             use super::*;
 
@@ -243,6 +328,55 @@ macro_rules! kernel {
                 fn open(self, state: &mut State, mac: &mut poly1305::State, groups: &mut [Group]) {
                     // SAFETY: as in `start`.
                     unsafe { open(state, mac, groups) }
+                }
+            }
+
+            impl Rows for $permission {
+                #[inline]
+                fn rows(
+                    self,
+                    input: &State,
+                    blocks: usize,
+                    out: &mut [[u8; BLOCK_LEN]; MAX_ROWS_BLOCKS],
+                ) {
+                    // SAFETY: the value of `self` exists only where these features do.
+                    unsafe {
+                        match blocks {
+                            0..=2 => rows::<1>(input, out),
+                            3..=4 => rows::<2>(input, out),
+                            _ => rows::<3>(input, out),
+                        }
+                    }
+                }
+            }
+
+            /// `PAIRS * 2` blocks.
+            #[inline(never)]
+            #[target_feature(enable = $features)]
+            fn rows<const PAIRS: usize>(
+                input: &State,
+                out: &mut [[u8; BLOCK_LEN]; MAX_ROWS_BLOCKS],
+            ) {
+                let mut start = [[_mm256_setzero_si256(); 4]; PAIRS];
+                for (pair, start) in start.iter_mut().enumerate() {
+                    *start = rows_input(input, 2 * pair as u32);
+                }
+                let mut x = start;
+                for _ in 0..ROUNDS / 2 {
+                    for x in &mut x {
+                        $rows_round(x);
+                        diagonals_to_columns(x);
+                    }
+                    for x in &mut x {
+                        $rows_round(x);
+                        columns_to_diagonals(x);
+                    }
+                }
+                for ((x, start), out) in x.iter_mut().zip(&start).zip(out.as_chunks_mut().0) {
+                    for (x, start) in x.iter_mut().zip(start) {
+                        *x = _mm256_add_epi32(*x, *start);
+                    }
+                    rows_output(x, out);
                 }
             }
 
@@ -329,5 +463,11 @@ macro_rules! kernel {
     };
 }
 
-kernel!(avx2, Avx2, "avx2,bmi2", round_avx2);
-kernel!(avx512, Avx512Vl, "avx2,bmi2,avx512f,avx512vl", round_avx512);
+kernel!(avx2, Avx2, "avx2,bmi2", round_avx2, rows_round_avx2);
+kernel!(
+    avx512,
+    Avx512Vl,
+    "avx2,bmi2,avx512f,avx512vl",
+    round_avx512,
+    rows_round_avx512
+);

@@ -13,21 +13,6 @@ pub(crate) fn neon() -> bool {
     }
 }
 
-/// Whether kernels on the SSE2 registers every x86_64 CPU has may be used: only a
-/// [`crate::backend`] policy can forbid them.
-#[cfg(target_arch = "x86_64")]
-#[inline]
-pub(crate) fn vector_baseline() -> bool {
-    #[cfg(feature = "std")]
-    {
-        true
-    }
-    #[cfg(not(feature = "std"))]
-    {
-        crate::backend::has(crate::backend::BASELINE)
-    }
-}
-
 #[cfg(target_arch = "x86_64")]
 #[inline]
 pub(crate) fn avx2() -> bool {

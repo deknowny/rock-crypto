@@ -25,8 +25,10 @@ impl Side for Idle {
 }
 
 /// One side and then the other.
+#[cfg(target_arch = "aarch64")]
 pub(crate) struct Both<'a, A, B>(pub(crate) &'a mut A, pub(crate) &'a mut B);
 
+#[cfg(target_arch = "aarch64")]
 impl<A: Side, B: Side> Side for Both<'_, A, B> {
     #[inline(always)]
     fn round(&mut self, round: usize) {
@@ -51,6 +53,7 @@ impl ScalarBlock {
     }
 
     /// Writes the block to `out`, or XORs it into `out`.
+    #[cfg(target_arch = "aarch64")]
     #[inline(always)]
     pub(crate) fn output<const XOR: bool>(&self, out: &mut [u8; BLOCK_LEN]) {
         let words = self.state.as_chunks::<2>().0;

@@ -154,14 +154,26 @@ fn kernels() -> Vec<(&'static str, Crypt)> {
     }
     #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
     {
-        use super::fused::message;
+        use super::fused::{SHORT_LEN, message, short};
         use crate::chacha20::x86_64::{Avx2, Avx512Vl};
         if Avx2::detect().is_some() {
+            kernels.push(("AVX2, rows", |open, key, nonce, aad, data| {
+                if data.len() > SHORT_LEN {
+                    return either!(open, two_passes[], key, nonce, aad, data);
+                }
+                either!(open, short[, _], Avx2::detect().unwrap(), key, nonce, aad, data)
+            }));
             kernels.push(("AVX2", |open, key, nonce, aad, data| {
                 either!(open, message[, 8, _], Avx2::detect().unwrap(), key, nonce, aad, data)
             }));
         }
         if Avx512Vl::detect().is_some() {
+            kernels.push(("AVX-512VL, rows", |open, key, nonce, aad, data| {
+                if data.len() > SHORT_LEN {
+                    return either!(open, two_passes[], key, nonce, aad, data);
+                }
+                either!(open, short[, _], Avx512Vl::detect().unwrap(), key, nonce, aad, data)
+            }));
             kernels.push(("AVX-512VL", |open, key, nonce, aad, data| {
                 either!(open, message[, 8, _], Avx512Vl::detect().unwrap(), key, nonce, aad, data)
             }));

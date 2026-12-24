@@ -27,6 +27,11 @@ Neoverse N2 `XAR` has one unit and the additions take the other: again both limi
 **x86_64.** Eight blocks per group. AVX2 needs a byte shuffle for the rotations by 16 and 8 and three instructions for the
 others, 64 per round. AVX-512VL has 32 registers and a rotation instruction, 48 per round, on registers of 256 bits.
 
+Eight blocks are too many for a short message. For up to 320 bytes, which with the one-time key are six blocks, there is
+a kernel with a row of two blocks in a register. A round of one register set is a chain of 12 to 15 cycles, plus one for the
+three moves that turn columns into diagonals; up to three sets run side by side in about the time of one. It has no
+transposition and a smaller stack, and it is not run beside the authenticator, which has no key until it is done.
+
 **The authenticator** has a chain of some 10 to 13 cycles per block of 16 bytes on the integer units and only 6
 multiplications (see `poly1305-rfc.md`). Four blocks of ChaCha20 are 16 of its blocks, eight are 32. That is less than
 the 20 rounds take in all kernels, so it runs between the rounds, one or two blocks after each, until all are done.

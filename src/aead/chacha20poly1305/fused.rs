@@ -38,12 +38,52 @@ pub(super) fn crypt<const OPEN: bool>(
     #[cfg(target_arch = "x86_64")]
     {
         use crate::chacha20::x86_64::{Avx2, Avx512Vl};
+        if in_out.len() <= SHORT_LEN {
+            if let Some(avx512) = Avx512Vl::detect() {
+                return Some(short::<OPEN, _>(avx512, key, nonce, aad, in_out));
+            }
+            return Some(short::<OPEN, _>(Avx2::detect()?, key, nonce, aad, in_out));
+        }
         if let Some(avx512) = Avx512Vl::detect() {
             return Some(message::<OPEN, 8, _>(avx512, key, nonce, aad, in_out));
         }
         let avx2 = Avx2::detect()?;
         Some(message::<OPEN, 8, _>(avx2, key, nonce, aad, in_out))
     }
+}
+
+/// Longest message for [`short`]. One of the blocks has the one-time key.
+#[cfg(target_arch = "x86_64")]
+pub(super) const SHORT_LEN: usize = (chacha20::x86_64::MAX_ROWS_BLOCKS - 1) * BLOCK_LEN;
+
+/// The same as [`message`] for at most [`SHORT_LEN`] bytes: the keystream first, then the tag.
+#[cfg(target_arch = "x86_64")]
+#[inline(never)]
+pub(super) fn short<const OPEN: bool, K: chacha20::x86_64::Rows>(
+    kernel: K,
+    key: &Key,
+    nonce: &Nonce,
+    aad: &[u8],
+    in_out: &mut [u8],
+) -> [u8; TAG_LEN] {
+    debug_assert!(in_out.len() <= SHORT_LEN);
+    let block_0 = chacha20::initial_state(&key.0, 0, nonce.as_bytes());
+    let mut stream = [[0; BLOCK_LEN]; chacha20::x86_64::MAX_ROWS_BLOCKS];
+    kernel.rows(&block_0, 1 + in_out.len().div_ceil(BLOCK_LEN), &mut stream);
+    let [first, stream @ ..] = &stream;
+    let mut one_time_key = [0; poly1305::KEY_LEN];
+    one_time_key.copy_from_slice(&first[..poly1305::KEY_LEN]);
+    let mut mac = poly1305::State::new(&one_time_key);
+    mac.padded(aad);
+    if OPEN {
+        mac.padded(in_out);
+    }
+    xor_bytes(in_out, stream.as_flattened());
+    if !OPEN {
+        mac.padded(in_out);
+    }
+    mac.blocks(&[length_block(aad, in_out)]);
+    mac.tag()
 }
 
 #[inline(never)]
@@ -79,7 +119,11 @@ pub(super) fn message<const OPEN: bool, const N: usize, K: Kernel<N>>(
             waiting = groups.last().map_or(waiting, |last| last.as_flattened());
         }
         if !rest.is_empty() {
-            if OPEN {
+            if OPEN && rest.len() <= BLOCK_LEN {
+                // One block takes less time than a group, and there is little to do beside it.
+                mac.padded(rest);
+                chacha20::portable::block(&state, &mut stream[0]);
+            } else if OPEN {
                 let (blocks, end) = rest.as_chunks();
                 kernel.stream(&mut state, &mut mac, blocks, &mut stream);
                 mac.padded(end);
