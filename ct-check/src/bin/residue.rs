@@ -112,6 +112,16 @@ fn offsets(what: &str, stack: &[u8], secret: &[u8]) {
     }
 }
 
+/// Runs the operation below 512 unused bytes. [`copy_stack`] saves registers where the frame of the
+/// operation would start otherwise, and a copy of a secret there would not be found.
+#[inline(never)]
+fn run(operation: fn(&[u8], &mut Vec<u8>), input: &[u8], result: &mut Vec<u8>) {
+    let mut gap = [0u8; 512];
+    black_box(&mut gap);
+    operation(input, result);
+    black_box(&mut gap);
+}
+
 /// `operation` gets the secret and the place for its result, both on the heap.
 fn check(name: &str, secret: &[u8], operation: fn(&[u8], &mut Vec<u8>)) {
     check_part(name, secret, secret, operation);
@@ -124,7 +134,7 @@ fn check_part(name: &str, input: &[u8], part: &[u8], operation: fn(&[u8], &mut V
     let mut registers = Box::new([0u8; REGISTERS]);
     let mut result = Vec::with_capacity(4096);
     paint();
-    operation(input, &mut result);
+    run(operation, input, &mut result);
     copy_registers(&mut registers);
     copy_stack(&mut stack);
     let total = part.len() / 8;
@@ -158,7 +168,7 @@ fn check_depth(name: &str, input: &[u8], cleared: usize, operation: fn(&[u8], &m
     let mut stack = vec![0u8; DEPTH];
     let mut result = Vec::with_capacity(4096);
     paint();
-    operation(input, &mut result);
+    run(operation, input, &mut result);
     copy_stack(&mut stack);
     // The deepest byte comes first. On x86_64 functions with large frames, as here for the copy,
     // write eight zeros to every page, which do not count.
@@ -307,7 +317,7 @@ fn main() {
     let probe = secret(32);
     let mut stack = vec![0u8; DEPTH];
     paint();
-    black_box(leaves_a_copy as fn(&[u8], &mut Vec<u8>))(&probe, &mut Vec::new());
+    run(black_box(leaves_a_copy), &probe, &mut Vec::new());
     copy_stack(&mut stack);
     assert_eq!(pieces(&stack, &probe), 4, "the search finds nothing");
 
@@ -348,6 +358,39 @@ fn main() {
         let algorithm = &ecdsa::ECDSA_P384_SHA384_FIXED_SIGNING;
         black_box(&ecdsa::SigningKey::from_private_key(algorithm, s));
     });
+    // A key made from bytes, alone: the scalar multiplication could overwrite what that leaves.
+    macro_rules! nist {
+        ($curve:ident, $len:literal, $algorithm:ident) => {
+            let load: fn(&[u8], &mut Vec<u8>) = |s, _| {
+                black_box(&ecdh::$curve::PrivateKey::from_slice(s));
+            };
+            check(concat!(stringify!($curve), " load"), &secret($len), load);
+            let operations: [(&str, fn(&[u8], &mut Vec<u8>)); 3] = [
+                (concat!(stringify!($curve), " public key"), |s, _| {
+                    let key = ecdh::$curve::PrivateKey::from_slice(s);
+                    black_box(key.as_ref().unwrap().public_key());
+                }),
+                (concat!(stringify!($curve), " agree"), |s, _| {
+                    static PEER: OnceLock<ecdh::$curve::PublicKey> = OnceLock::new();
+                    let peer = PEER.get().unwrap_or_else(|| {
+                        let key = ecdh::$curve::PrivateKey::from_bytes(&[0x77; $len]);
+                        PEER.get_or_init(|| key.unwrap().public_key())
+                    });
+                    let key = ecdh::$curve::PrivateKey::from_slice(s);
+                    black_box(&key.as_ref().unwrap().agree(peer));
+                }),
+                (concat!(stringify!($curve), " signing key"), |s, _| {
+                    let algorithm = &ecdsa::$algorithm;
+                    black_box(&ecdsa::SigningKey::from_private_key(algorithm, s));
+                }),
+            ];
+            for (name, operation) in operations {
+                check_depth(name, &secret($len), 7 * 1024, operation);
+            }
+        };
+    }
+    nist!(p256, 32, ECDSA_P256_SHA256_FIXED_SIGNING);
+    nist!(p384, 48, ECDSA_P384_SHA384_FIXED_SIGNING);
     // The key is the hash of the seed: the scalar, of which the ends are changed, and the prefix.
     let seed = secret(32);
     let mut hash = Sha512::new();
@@ -381,6 +424,30 @@ fn main() {
     // The encapsulation key and its hash in the middle are public.
     let part = [&expanded[..1152], &expanded[expanded.len() - 32..]].concat();
     check_part("mlkem decapsulate", &expanded, &part, |s, out| {
+        let key = mlkem::DecapsulationKey::from_bytes(s);
+        let shared = key.as_ref().unwrap().decapsulate(CIPHERTEXT.get().unwrap());
+        out.extend_from_slice(shared.as_ref().unwrap().as_bytes());
+    });
+    // The message is as secret as what follows from it.
+    static ENCAPSULATION_KEY: OnceLock<mlkem::EncapsulationKey> = OnceLock::new();
+    ENCAPSULATION_KEY.get_or_init(|| ek);
+    fn encapsulate(m: &[u8], out: &mut Vec<u8>) {
+        let key = ENCAPSULATION_KEY.get().unwrap();
+        let result = key.encapsulate(m.try_into().unwrap());
+        out.extend_from_slice(result.1.as_bytes());
+    }
+    check("mlkem encapsulate", &secret(32), encapsulate);
+    // Alone: decapsulation could overwrite what loading leaves.
+    fn load(s: &[u8], _: &mut Vec<u8>) {
+        black_box(&mlkem::DecapsulationKey::from_bytes(s));
+    }
+    check_part("mlkem load", &expanded, &part, load);
+    check_depth("mlkem load", &expanded, 15 * 1024, load);
+    check_depth("mlkem encapsulate", &secret(32), 15 * 1024, encapsulate);
+    check_depth("mlkem generate", &secret(64), 15 * 1024, |s, _| {
+        black_box(&mlkem::generate(s.try_into().unwrap()));
+    });
+    check_depth("mlkem decapsulate", &expanded, 15 * 1024, |s, out| {
         let key = mlkem::DecapsulationKey::from_bytes(s);
         let shared = key.as_ref().unwrap().decapsulate(CIPHERTEXT.get().unwrap());
         out.extend_from_slice(shared.as_ref().unwrap().as_bytes());

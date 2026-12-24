@@ -7,9 +7,9 @@
 //! point.
 //!
 //! Without `asm`, the crate forbids unsafe code, so these helpers fall back to
-//! ordinary safe stores. That mode is useful for enforcing a pure safe-Rust
-//! build, but it is a weaker wipe because optimized builds may remove stores to
-//! dying objects.
+//! ordinary safe stores, followed by [`core::hint::black_box`] so that they are
+//! not removed as stores to dying objects. That is what current compilers do, not
+//! a promise of the language, so it is a weaker wipe than the volatile one.
 //!
 //! This is useful hygiene for short-lived key material and intermediate state,
 //! but it is not a complete memory-erasure contract. Volatile stores cannot
@@ -190,33 +190,47 @@ mod imp {
 
 #[cfg(any(not(feature = "asm"), feature = "portable"))]
 mod imp {
+    /// Without this the compiler sees that a wipe only writes to its argument, and removes the call
+    /// when nothing reads the value afterwards, which is the usual case.
+    #[inline]
+    fn keep<T: ?Sized>(value: &mut T) {
+        core::hint::black_box(value);
+    }
+
     pub(super) fn bytes(bytes: &mut [u8]) {
         bytes.fill(0);
+        keep(bytes);
     }
 
     pub(super) fn u64(value: &mut u64) {
         *value = 0;
+        keep(value);
     }
 
     #[allow(dead_code)]
     pub(super) fn u64s(values: &mut [u64]) {
         values.fill(0);
+        keep(values);
     }
 
     pub(super) fn u32s(values: &mut [u32]) {
         values.fill(0);
+        keep(values);
     }
 
     pub(super) fn u16s(values: &mut [u16]) {
         values.fill(0);
+        keep(values);
     }
 
     pub(super) fn i16s(values: &mut [i16]) {
         values.fill(0);
+        keep(values);
     }
 
     pub(super) fn usize(value: &mut usize) {
         *value = 0;
+        keep(value);
     }
 }
 

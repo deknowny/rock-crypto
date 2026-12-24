@@ -306,11 +306,10 @@ fn poly_add(a: &mut Poly, b: &Poly) {
 
 /// Algorithm 7, SampleNTT: rejection sampling from SHAKE128(rho || j || i). The rate (168
 /// bytes) holds 56 whole triples, so blocks are read one at a time.
-fn sample_ntt(rho: &[u8; 32], j: u8, i: u8) -> Poly {
+fn sample_ntt(rho: &[u8; 32], j: u8, i: u8, out: &mut Poly) {
     let mut xof = Shake128::new();
     xof.absorb(rho);
     xof.absorb(&[j, i]);
-    let mut out = Poly::ZERO;
     let mut count = 0;
     let mut block = [0u8; 168];
     while count < N {
@@ -319,10 +318,9 @@ fn sample_ntt(rho: &[u8; 32], j: u8, i: u8) -> Poly {
             if count == N {
                 break;
             }
-            take_two(triple, &mut out, &mut count);
+            take_two(triple, out, &mut count);
         }
     }
-    out
 }
 
 #[inline(always)]
@@ -340,14 +338,13 @@ fn take_two(bytes: &[u8; 3], out: &mut Poly, count: &mut usize) {
 }
 
 /// Algorithm 8, SamplePolyCBD for eta = 2 from PRF(s, b) = SHAKE256(s || b, 128).
-fn sample_cbd2(seed: &[u8; 32], nonce: u8) -> Poly {
+fn sample_cbd2(seed: &[u8; 32], nonce: u8, out: &mut Poly) {
     const { assert!(ETA1 == 2 && ETA2 == 2) };
     let mut prf = Shake256::new();
     prf.absorb(seed);
     prf.absorb(&[nonce]);
     let mut bytes = [0u8; 64 * 2];
     prf.squeeze(&mut bytes);
-    let mut out = Poly::ZERO;
     for (index, &byte) in bytes.iter().enumerate() {
         // Each byte holds two coefficients: bits (x0 x1 y0 y1) per nibble.
         for half in 0..2 {
@@ -358,7 +355,6 @@ fn sample_cbd2(seed: &[u8; 32], nonce: u8) -> Poly {
         }
     }
     zeroize::bytes(&mut bytes);
-    out
 }
 
 /// Algorithm 5, ByteEncode_d for d < 12 or d = 12, into `out` (32 d bytes).
@@ -380,9 +376,8 @@ fn byte_encode(f: &Poly, d: usize, out: &mut [u8]) {
 }
 
 /// Algorithm 6, ByteDecode_d without the final reduction (values are `< 2^d`).
-fn byte_decode_raw(bytes: &[u8], d: usize) -> Poly {
+fn byte_decode_raw(bytes: &[u8], d: usize, out: &mut Poly) {
     debug_assert_eq!(bytes.len(), 32 * d);
-    let mut out = Poly::ZERO;
     let mut accumulator: u32 = 0;
     let mut bits = 0;
     let mut index = 0;
@@ -397,16 +392,14 @@ fn byte_decode_raw(bytes: &[u8], d: usize) -> Poly {
             bits -= d;
         }
     }
-    out
 }
 
 /// ByteDecode_12 with reduction modulo q (FIPS 203: integers mod q).
-fn byte_decode12(bytes: &[u8]) -> Poly {
-    let mut out = byte_decode_raw(bytes, 12);
+fn byte_decode12(bytes: &[u8], out: &mut Poly) {
+    byte_decode_raw(bytes, 12, out);
     for coefficient in &mut out.0 {
         *coefficient = csub(u32::from(*coefficient)) as u16;
     }
-    out
 }
 
 /// Compress_d (§4.2.1): round(2^d / q * x) mod 2^d, without division.
@@ -426,20 +419,16 @@ fn decompress(y: u16, d: usize) -> u16 {
     ((u32::from(y) * Q + (1 << (d - 1))) >> d) as u16
 }
 
-fn compress_poly(f: &Poly, d: usize) -> Poly {
-    let mut out = Poly::ZERO;
-    for (y, &x) in out.0.iter_mut().zip(&f.0) {
-        *y = compress(x, d);
+fn compress_poly(f: &mut Poly, d: usize) {
+    for x in &mut f.0 {
+        *x = compress(*x, d);
     }
-    out
 }
 
-fn decompress_poly(f: &Poly, d: usize) -> Poly {
-    let mut out = Poly::ZERO;
-    for (x, &y) in out.0.iter_mut().zip(&f.0) {
-        *x = decompress(y, d);
+fn decompress_poly(f: &mut Poly, d: usize) {
+    for y in &mut f.0 {
+        *y = decompress(*y, d);
     }
-    out
 }
 
 /// G(c) = SHA3-512(c) split into two 32-byte halves.
@@ -461,43 +450,38 @@ fn h(data: &[u8]) -> [u8; 32] {
     context.finish()
 }
 
+/// The public matrix Â.
+type Matrix = [[Poly; K]; K];
+
 /// The matrix Â from rho (public). Encryption uses its transpose by swapping indices.
-fn matrix(rho: &[u8; 32]) -> [[Poly; K]; K] {
-    let mut a = [[Poly::ZERO; K]; K];
+fn matrix(rho: &[u8; 32], a: &mut Matrix) {
     for (i, row) in a.iter_mut().enumerate() {
         for (j, entry) in row.iter_mut().enumerate() {
             // Â[i][j] = SampleNTT(rho || j || i).
-            *entry = sample_ntt(rho, j as u8, i as u8);
+            sample_ntt(rho, j as u8, i as u8, entry);
         }
     }
-    a
 }
 
-/// Algorithm 13, K-PKE.KeyGen: writes ek_pke and dk_pke and returns the public matrix Â,
+/// Algorithm 13, K-PKE.KeyGen: writes ek_pke and dk_pke and the public matrix Â,
 /// which the decapsulation key keeps for its re-encryption.
-fn pke_keygen(
-    d: &[u8; 32],
-    ek: &mut [u8; ENCAPSULATION_KEY_LEN],
-    dk_pke: &mut [u8],
-) -> [[Poly; K]; K] {
+///
+/// Here and below at most one of the noise polynomials exists at a time: they are sampled where
+/// they are added, with the nonce of the algorithm.
+fn pke_keygen(d: &[u8], ek: &mut [u8; ENCAPSULATION_KEY_LEN], dk_pke: &mut [u8], a: &mut Matrix) {
     let (mut rho, mut sigma) = ([0u8; 32], [0u8; 32]);
     g(&[d, &[K as u8]], &mut rho, &mut sigma);
-    let a = matrix(&rho);
-    let mut nonce = 0u8;
+    matrix(&rho, a);
     let mut s = [Poly::ZERO; K];
-    for poly in &mut s {
-        *poly = sample_cbd2(&sigma, nonce);
-        nonce += 1;
+    for (nonce, poly) in s.iter_mut().enumerate() {
+        sample_cbd2(&sigma, nonce as u8, poly);
         ntt(poly);
     }
-    let mut e = [Poly::ZERO; K];
-    for poly in &mut e {
-        *poly = sample_cbd2(&sigma, nonce);
-        nonce += 1;
-        ntt(poly);
-    }
+    let mut t = Poly::ZERO;
     for i in 0..K {
-        let mut t = e[i];
+        // t = e[i] + the sum of Â[i][j] s[j].
+        sample_cbd2(&sigma, (K + i) as u8, &mut t);
+        ntt(&mut t);
         for j in 0..K {
             multiply_ntts_accumulate(&mut t, &a[i][j], &s[j]);
         }
@@ -505,40 +489,28 @@ fn pke_keygen(
         byte_encode(&s[i], 12, &mut dk_pke[i * POLY_BYTES..(i + 1) * POLY_BYTES]);
     }
     ek[K * POLY_BYTES..].copy_from_slice(&rho);
-    for poly in s.iter_mut().chain(e.iter_mut()) {
+    for poly in &mut s {
         poly.wipe();
     }
+    t.wipe();
     zeroize::bytes(&mut sigma);
-    a
 }
 
 /// Algorithm 14, K-PKE.Encrypt, with Â already sampled from the key's rho.
 fn pke_encrypt(
     ek: &[u8; ENCAPSULATION_KEY_LEN],
-    a: &[[Poly; K]; K],
+    a: &Matrix,
     m: &[u8; 32],
     r: &[u8; 32],
-) -> [u8; CIPHERTEXT_LEN] {
-    let mut t = [Poly::ZERO; K];
-    for (i, poly) in t.iter_mut().enumerate() {
-        *poly = byte_decode12(&ek[i * POLY_BYTES..(i + 1) * POLY_BYTES]);
-    }
-
-    let mut nonce = 0u8;
+    ciphertext: &mut [u8; CIPHERTEXT_LEN],
+) {
     let mut y = [Poly::ZERO; K];
-    for poly in &mut y {
-        *poly = sample_cbd2(r, nonce);
-        nonce += 1;
+    for (nonce, poly) in y.iter_mut().enumerate() {
+        sample_cbd2(r, nonce as u8, poly);
         ntt(poly);
     }
-    let mut e1 = [Poly::ZERO; K];
-    for poly in &mut e1 {
-        *poly = sample_cbd2(r, nonce);
-        nonce += 1;
-    }
-    let mut e2 = sample_cbd2(r, nonce);
 
-    let mut ciphertext = [0u8; CIPHERTEXT_LEN];
+    let mut term = Poly::ZERO;
     for i in 0..K {
         let mut u = Poly::ZERO;
         for j in 0..K {
@@ -546,58 +518,60 @@ fn pke_encrypt(
             multiply_ntts_accumulate(&mut u, &a[j][i], &y[j]);
         }
         ntt_inverse(&mut u);
-        poly_add(&mut u, &e1[i]);
-        let compressed = compress_poly(&u, DU);
-        byte_encode(
-            &compressed,
-            DU,
-            &mut ciphertext[i * 32 * DU..(i + 1) * 32 * DU],
-        );
-        u.wipe();
+        // e1[i]
+        sample_cbd2(r, (K + i) as u8, &mut term);
+        poly_add(&mut u, &term);
+        compress_poly(&mut u, DU);
+        byte_encode(&u, DU, &mut ciphertext[i * 32 * DU..(i + 1) * 32 * DU]);
     }
     let mut v = Poly::ZERO;
     for j in 0..K {
-        multiply_ntts_accumulate(&mut v, &t[j], &y[j]);
+        // t[j]
+        byte_decode12(&ek[j * POLY_BYTES..(j + 1) * POLY_BYTES], &mut term);
+        multiply_ntts_accumulate(&mut v, &term, &y[j]);
     }
     ntt_inverse(&mut v);
-    poly_add(&mut v, &e2);
-    let mut mu = decompress_poly(&byte_decode_raw(m, 1), 1);
-    poly_add(&mut v, &mu);
-    let compressed = compress_poly(&v, DV);
-    byte_encode(&compressed, DV, &mut ciphertext[K * 32 * DU..]);
+    // e2
+    sample_cbd2(r, 2 * K as u8, &mut term);
+    poly_add(&mut v, &term);
+    // mu
+    byte_decode_raw(m, 1, &mut term);
+    decompress_poly(&mut term, 1);
+    poly_add(&mut v, &term);
+    compress_poly(&mut v, DV);
+    byte_encode(&v, DV, &mut ciphertext[K * 32 * DU..]);
 
-    for poly in y.iter_mut().chain(e1.iter_mut()) {
+    // What is left in u and v is the ciphertext.
+    for poly in &mut y {
         poly.wipe();
     }
-    e2.wipe();
-    v.wipe();
-    mu.wipe();
-    ciphertext
+    term.wipe();
 }
 
 /// Algorithm 15, K-PKE.Decrypt.
 fn pke_decrypt(dk_pke: &[u8], ciphertext: &[u8; CIPHERTEXT_LEN], m: &mut [u8; 32]) {
-    let mut w = decompress_poly(&byte_decode_raw(&ciphertext[K * 32 * DU..], DV), DV);
     let mut product = Poly::ZERO;
+    let mut s = Poly::ZERO;
+    // u[i], and later w
+    let mut u = Poly::ZERO;
     for i in 0..K {
-        let mut u = decompress_poly(
-            &byte_decode_raw(&ciphertext[i * 32 * DU..(i + 1) * 32 * DU], DU),
-            DU,
-        );
+        byte_decode_raw(&ciphertext[i * 32 * DU..(i + 1) * 32 * DU], DU, &mut u);
+        decompress_poly(&mut u, DU);
         ntt(&mut u);
-        let mut s = byte_decode12(&dk_pke[i * POLY_BYTES..(i + 1) * POLY_BYTES]);
+        byte_decode12(&dk_pke[i * POLY_BYTES..(i + 1) * POLY_BYTES], &mut s);
         multiply_ntts_accumulate(&mut product, &s, &u);
-        s.wipe();
     }
     ntt_inverse(&mut product);
-    for (x, &y) in w.0.iter_mut().zip(&product.0) {
+    byte_decode_raw(&ciphertext[K * 32 * DU..], DV, &mut u);
+    decompress_poly(&mut u, DV);
+    for (x, &y) in u.0.iter_mut().zip(&product.0) {
         *x = sub(*x, y);
     }
-    let mut bits = compress_poly(&w, 1);
-    byte_encode(&bits, 1, m);
-    w.wipe();
+    compress_poly(&mut u, 1);
+    byte_encode(&u, 1, m);
     product.wipe();
-    bits.wipe();
+    s.wipe();
+    u.wipe();
 }
 
 /// Stack that the operations with secrets use, overwritten afterwards.
@@ -621,7 +595,8 @@ impl EncapsulationKey {
             .try_into()
             .map_err(|_| Error::InvalidEncapsulationKey)?;
         for i in 0..K {
-            let poly = byte_decode_raw(&bytes[i * POLY_BYTES..(i + 1) * POLY_BYTES], 12);
+            let mut poly = Poly::ZERO;
+            byte_decode_raw(&bytes[i * POLY_BYTES..(i + 1) * POLY_BYTES], 12, &mut poly);
             // Public data: a short-circuiting check is fine.
             if poly
                 .0
@@ -650,12 +625,15 @@ impl EncapsulationKey {
 
     #[inline(never)]
     fn encapsulate_core(&self, m: &[u8; MESSAGE_LEN]) -> ([u8; CIPHERTEXT_LEN], SharedSecret) {
-        let mut shared = Wiped([0; SHARED_SECRET_LEN]);
+        // Written in place: a value that is moved leaves a copy.
+        let mut out = ([0u8; CIPHERTEXT_LEN], SharedSecret([0; SHARED_SECRET_LEN]));
         let mut r = [0u8; 32];
-        g(&[m, &h(&self.0)], &mut shared.0, &mut r);
-        let ciphertext = pke_encrypt(&self.0, &matrix(&rho_of(&self.0)), m, &r);
+        g(&[m, &h(&self.0)], &mut out.1.0, &mut r);
+        let mut a = [[Poly::ZERO; K]; K];
+        matrix(&rho_of(&self.0), &mut a);
+        pke_encrypt(&self.0, &a, m, &r, &mut out.0);
         zeroize::bytes(&mut r);
-        (ciphertext, SharedSecret(shared.0))
+        out
     }
 }
 
@@ -672,7 +650,7 @@ fn rho_of(ek: &[u8; ENCAPSULATION_KEY_LEN]) -> [u8; 32] {
 /// generation or loading), so decapsulation's re-encryption does not sample it again.
 pub struct DecapsulationKey {
     bytes: [u8; DECAPSULATION_KEY_LEN],
-    matrix: [[Poly; K]; K],
+    matrix: Matrix,
 }
 
 impl fmt::Debug for DecapsulationKey {
@@ -693,9 +671,24 @@ const HASH_OFFSET: usize = EK_OFFSET + ENCAPSULATION_KEY_LEN;
 const Z_OFFSET: usize = HASH_OFFSET + 32;
 
 impl DecapsulationKey {
+    /// Without a key: until the bytes are written in place, copies hold no secret.
+    const fn empty() -> Self {
+        Self {
+            bytes: [0; DECAPSULATION_KEY_LEN],
+            matrix: [[Poly::ZERO; K]; K],
+        }
+    }
+
     /// Loads a key, running the FIPS 203 §7.3 hash check: `H(ek)` stored in the key matches
     /// its encapsulation key.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
+        let _clear = zeroize::ClearStack::<WORK_STACK>;
+        Self::load(bytes)
+    }
+
+    // Not inlined: the copy of the key that is moved to the caller is in this frame.
+    #[inline(never)]
+    fn load(bytes: &[u8]) -> Result<Self, Error> {
         let bytes: &[u8; DECAPSULATION_KEY_LEN] = bytes
             .try_into()
             .map_err(|_| Error::InvalidDecapsulationKey)?;
@@ -705,10 +698,10 @@ impl DecapsulationKey {
         }
         let mut rho = [0u8; 32];
         rho.copy_from_slice(&bytes[HASH_OFFSET - 32..HASH_OFFSET]);
-        Ok(Self {
-            bytes: *bytes,
-            matrix: matrix(&rho),
-        })
+        let mut key = Self::empty();
+        matrix(&rho, &mut key.matrix);
+        key.bytes.copy_from_slice(bytes);
+        Ok(key)
     }
 
     /// The key bytes (secret).
@@ -738,8 +731,9 @@ impl DecapsulationKey {
             .try_into()
             .map_err(|_| Error::InvalidCiphertext)?;
         let dk_pke = &self.bytes[..EK_OFFSET];
-        let mut ek = [0u8; ENCAPSULATION_KEY_LEN];
-        ek.copy_from_slice(&self.bytes[EK_OFFSET..HASH_OFFSET]);
+        let ek: &[u8; ENCAPSULATION_KEY_LEN] = self.bytes[EK_OFFSET..HASH_OFFSET]
+            .try_into()
+            .expect("the length of the key");
         let hash = &self.bytes[HASH_OFFSET..Z_OFFSET];
         let z = &self.bytes[Z_OFFSET..];
 
@@ -753,7 +747,8 @@ impl DecapsulationKey {
         j.absorb(z);
         j.absorb(ciphertext);
         j.squeeze(&mut rejection);
-        let reencrypted = pke_encrypt(&ek, &self.matrix, &m, &r);
+        let mut reencrypted = [0u8; CIPHERTEXT_LEN];
+        pke_encrypt(ek, &self.matrix, &m, &r, &mut reencrypted);
         let equal = ciphertext
             .iter()
             .zip(&reencrypted)
@@ -781,24 +776,17 @@ pub fn generate(seed: &[u8; KEY_SEED_LEN]) -> (DecapsulationKey, EncapsulationKe
 
 #[inline(never)]
 fn generate_core(seed: &[u8; KEY_SEED_LEN]) -> (DecapsulationKey, EncapsulationKey) {
-    let mut d = [0u8; 32];
-    d.copy_from_slice(&seed[..32]);
-    let mut ek = [0u8; ENCAPSULATION_KEY_LEN];
-    let mut bytes = Wiped([0u8; DECAPSULATION_KEY_LEN]);
-    let dk = &mut bytes.0;
-    let matrix = pke_keygen(&d, &mut ek, &mut dk[..EK_OFFSET]);
-    dk[EK_OFFSET..HASH_OFFSET].copy_from_slice(&ek);
-    dk[HASH_OFFSET..Z_OFFSET].copy_from_slice(&h(&ek));
-    dk[Z_OFFSET..].copy_from_slice(&seed[32..]);
-    zeroize::bytes(&mut d);
-    let key = &bytes.0;
-    (
-        DecapsulationKey {
-            bytes: *key,
-            matrix,
-        },
-        EncapsulationKey(ek),
-    )
+    let mut keys = (
+        DecapsulationKey::empty(),
+        EncapsulationKey([0; ENCAPSULATION_KEY_LEN]),
+    );
+    let (d, z) = seed.split_at(32);
+    let (dk, ek) = (&mut keys.0.bytes, &mut keys.1.0);
+    pke_keygen(d, ek, &mut dk[..EK_OFFSET], &mut keys.0.matrix);
+    dk[EK_OFFSET..HASH_OFFSET].copy_from_slice(ek);
+    dk[HASH_OFFSET..Z_OFFSET].copy_from_slice(&h(ek));
+    dk[Z_OFFSET..].copy_from_slice(z);
+    keys
 }
 
 /// A 32-byte ML-KEM shared secret, wiped on drop.
