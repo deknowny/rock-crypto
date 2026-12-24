@@ -85,8 +85,13 @@ fn counter_block(nonce: &[u8; NONCE_LEN], counter: u32) -> [u8; BLOCK_LEN] {
 /// powers and the keystream there. The frames of the wide kernels add up to about 2 KiB.
 const WORK_STACK: usize = 3072;
 
-/// Payloads below this length never reach the wide kernels and need less stack.
-const SHORT: usize = 256;
+/// Payloads below this length never reach the wide kernels, which only x86_64 has, and need less
+/// stack.
+const SHORT: usize = if cfg!(target_arch = "aarch64") {
+    usize::MAX
+} else {
+    256
+};
 const SHORT_WORK_STACK: usize = 1536;
 
 /// Encrypts or decrypts `in_out` and returns the tag over `aad` and the ciphertext. The caller
