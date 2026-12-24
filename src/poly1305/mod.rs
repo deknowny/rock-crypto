@@ -35,6 +35,20 @@ use crate::zeroize;
 mod portable;
 #[cfg(target_pointer_width = "64")]
 mod wide;
+#[cfg(target_pointer_width = "64")]
+mod words;
+#[cfg(target_pointer_width = "64")]
+pub(crate) use {wide::Limbs, words::Words};
+
+/// Poly1305 over whole blocks for the AEAD, which keeps the state on its own stack.
+pub(crate) trait Mac: Copy {
+    fn new(key: &[u8; 32]) -> Self;
+    /// Absorbs two blocks.
+    fn pair(&mut self, pair: &[u8; 32]);
+    /// Absorbs a block given as a little-endian number.
+    fn number(&mut self, block: u128);
+    fn finish(self) -> [u8; 16];
+}
 
 #[cfg(not(target_pointer_width = "64"))]
 use portable as scalar;

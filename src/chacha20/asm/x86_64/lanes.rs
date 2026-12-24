@@ -1,0 +1,356 @@
+//! ChaCha20 with a register per state word: eight blocks in YMM registers with AVX2 or, with its
+//! rotation and 32 registers, AVX-512VL, and 16 blocks in ZMM registers. Four blocks in rows.
+
+use core::arch::x86_64::{
+    __m128i, __m256i, __m512i, _mm_loadu_si128, _mm256_add_epi32, _mm256_broadcastsi128_si256,
+    _mm256_loadu_si256, _mm256_or_si256, _mm256_permute2x128_si256, _mm256_rol_epi32,
+    _mm256_set1_epi32, _mm256_setr_epi8, _mm256_setr_epi32, _mm256_shuffle_epi8,
+    _mm256_shuffle_epi32, _mm256_slli_epi32, _mm256_srli_epi32, _mm256_storeu_si256,
+    _mm256_unpackhi_epi32, _mm256_unpackhi_epi64, _mm256_unpacklo_epi32, _mm256_unpacklo_epi64,
+    _mm256_xor_si256, _mm512_add_epi32, _mm512_loadu_si512, _mm512_rol_epi32, _mm512_set1_epi32,
+    _mm512_shuffle_i32x4, _mm512_storeu_si512, _mm512_unpackhi_epi32, _mm512_unpackhi_epi64,
+    _mm512_unpacklo_epi32, _mm512_unpacklo_epi64, _mm512_xor_si512,
+};
+
+/// YMM registers, without the rotations.
+mod y {
+    use super::*;
+
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    pub(super) fn splat(word: u32) -> __m256i {
+        _mm256_set1_epi32(word as i32)
+    }
+
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    pub(super) fn load(words: &[u32; 8]) -> __m256i {
+        // SAFETY: 32 readable bytes; the unaligned form has no other requirement.
+        unsafe { _mm256_loadu_si256(words.as_ptr().cast()) }
+    }
+
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    pub(super) fn add(a: __m256i, b: __m256i) -> __m256i {
+        _mm256_add_epi32(a, b)
+    }
+
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    pub(super) fn xor(a: __m256i, b: __m256i) -> __m256i {
+        _mm256_xor_si256(a, b)
+    }
+
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    pub(super) fn xor_group(group: &mut [u8; 512], x: &[__m256i; 16], initial: &[__m256i; 16]) {
+        for half in 0..2 {
+            let w: [__m256i; 8] =
+                core::array::from_fn(|i| add(x[8 * half + i], initial[8 * half + i]));
+            // Transpose 8 words of 8 blocks: 32-bit, 64-bit, then 128-bit pieces.
+            let ab = [
+                _mm256_unpacklo_epi32(w[0], w[1]),
+                _mm256_unpackhi_epi32(w[0], w[1]),
+            ];
+            let cd = [
+                _mm256_unpacklo_epi32(w[2], w[3]),
+                _mm256_unpackhi_epi32(w[2], w[3]),
+            ];
+            let ef = [
+                _mm256_unpacklo_epi32(w[4], w[5]),
+                _mm256_unpackhi_epi32(w[4], w[5]),
+            ];
+            let gh = [
+                _mm256_unpacklo_epi32(w[6], w[7]),
+                _mm256_unpackhi_epi32(w[6], w[7]),
+            ];
+            // `low[i]` holds words 0..4 of blocks i and i + 4, `high[i]` words 4..8.
+            let low = [
+                _mm256_unpacklo_epi64(ab[0], cd[0]),
+                _mm256_unpackhi_epi64(ab[0], cd[0]),
+                _mm256_unpacklo_epi64(ab[1], cd[1]),
+                _mm256_unpackhi_epi64(ab[1], cd[1]),
+            ];
+            let high = [
+                _mm256_unpacklo_epi64(ef[0], gh[0]),
+                _mm256_unpackhi_epi64(ef[0], gh[0]),
+                _mm256_unpacklo_epi64(ef[1], gh[1]),
+                _mm256_unpackhi_epi64(ef[1], gh[1]),
+            ];
+            let halves = group.as_chunks_mut::<32>().0;
+            for i in 0..4 {
+                let first = _mm256_permute2x128_si256::<0x20>(low[i], high[i]);
+                let second = _mm256_permute2x128_si256::<0x31>(low[i], high[i]);
+                xor_into(&mut halves[2 * i + half], first);
+                xor_into(&mut halves[2 * (i + 4) + half], second);
+            }
+        }
+    }
+
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    pub(super) fn xor_into(bytes: &mut [u8; 32], keystream: __m256i) {
+        let pointer = bytes.as_mut_ptr().cast::<__m256i>();
+        // SAFETY: `bytes` is 32 readable and writable bytes; the unaligned forms
+        // have no alignment requirement.
+        unsafe { _mm256_storeu_si256(pointer, xor(_mm256_loadu_si256(pointer), keystream)) };
+    }
+
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    pub(super) fn both_halves(bytes: &[u8; 16]) -> __m256i {
+        // SAFETY: `bytes` is 16 readable bytes; the unaligned form has no other requirement.
+        _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(bytes.as_ptr().cast::<__m128i>()) })
+    }
+}
+
+/// Four blocks in about the time of a single one: each register holds a row of the state of two
+/// blocks, and the two pairs of blocks run side by side.
+macro_rules! rows {
+    ($features:tt) => {
+        /// XORs the keystream blocks with the given counters into `blocks`.
+        #[target_feature(enable = $features)]
+        pub(crate) fn four_blocks(
+            key: &[u8; KEY_LEN],
+            nonce: &[u8; NONCE_LEN],
+            counters: &[u32; 4],
+            blocks: &mut [u8; 256],
+        ) {
+            let [key_low, key_high] = key.as_chunks::<16>().0 else {
+                unreachable!("the key has 32 bytes")
+            };
+            let mut last = [0u8; 16];
+            last[4..].copy_from_slice(nonce);
+            let last = both_halves(&last);
+            let start = [
+                both_halves(b"expand 32-byte k"),
+                both_halves(key_low),
+                both_halves(key_high),
+            ];
+            let [first, second, third, fourth] = counters.map(|counter| counter as i32);
+            let counters = [
+                add(last, _mm256_setr_epi32(first, 0, 0, 0, second, 0, 0, 0)),
+                add(last, _mm256_setr_epi32(third, 0, 0, 0, fourth, 0, 0, 0)),
+            ];
+            // Each row in a variable of its own so that it stays in a register.
+            let (mut a, mut b, mut c, mut d) = (start[0], start[1], start[2], counters[0]);
+            let (mut e, mut f, mut g, mut h) = (start[0], start[1], start[2], counters[1]);
+            macro_rules! quarter_rounds {
+                () => {
+                    (a, e) = (add(a, b), add(e, f));
+                    (d, h) = (rotl16(xor(d, a)), rotl16(xor(h, e)));
+                    (c, g) = (add(c, d), add(g, h));
+                    (b, f) = (rotl12(xor(b, c)), rotl12(xor(f, g)));
+                    (a, e) = (add(a, b), add(e, f));
+                    (d, h) = (rotl8(xor(d, a)), rotl8(xor(h, e)));
+                    (c, g) = (add(c, d), add(g, h));
+                    (b, f) = (rotl7(xor(b, c)), rotl7(xor(f, g)));
+                };
+            }
+            for _ in 0..10 {
+                quarter_rounds!();
+                // The diagonals become columns, and back.
+                (b, f) = (
+                    _mm256_shuffle_epi32::<0b00_11_10_01>(b),
+                    _mm256_shuffle_epi32::<0b00_11_10_01>(f),
+                );
+                (c, g) = (
+                    _mm256_shuffle_epi32::<0b01_00_11_10>(c),
+                    _mm256_shuffle_epi32::<0b01_00_11_10>(g),
+                );
+                (d, h) = (
+                    _mm256_shuffle_epi32::<0b10_01_00_11>(d),
+                    _mm256_shuffle_epi32::<0b10_01_00_11>(h),
+                );
+                quarter_rounds!();
+                (b, f) = (
+                    _mm256_shuffle_epi32::<0b10_01_00_11>(b),
+                    _mm256_shuffle_epi32::<0b10_01_00_11>(f),
+                );
+                (c, g) = (
+                    _mm256_shuffle_epi32::<0b01_00_11_10>(c),
+                    _mm256_shuffle_epi32::<0b01_00_11_10>(g),
+                );
+                (d, h) = (
+                    _mm256_shuffle_epi32::<0b00_11_10_01>(d),
+                    _mm256_shuffle_epi32::<0b00_11_10_01>(h),
+                );
+            }
+            let rows = [[a, b, c, d], [e, f, g, h]];
+            let pairs = blocks.as_chunks_mut::<128>().0;
+            for ((pair, [a, b, c, d]), counters) in pairs.iter_mut().zip(rows).zip(counters) {
+                let a = add(a, start[0]);
+                let b = add(b, start[1]);
+                let c = add(c, start[2]);
+                let d = add(d, counters);
+                let halves = pair.as_chunks_mut::<32>().0;
+                xor_into(&mut halves[0], _mm256_permute2x128_si256::<0x20>(a, b));
+                xor_into(&mut halves[1], _mm256_permute2x128_si256::<0x20>(c, d));
+                xor_into(&mut halves[2], _mm256_permute2x128_si256::<0x31>(a, b));
+                xor_into(&mut halves[3], _mm256_permute2x128_si256::<0x31>(c, d));
+            }
+        }
+    };
+}
+
+/// Eight blocks with AVX2, which rotates by whole bytes with a shuffle and by other distances
+/// with two shifts.
+pub(crate) mod avx2 {
+    use super::y::{add, both_halves, load, splat, xor, xor_group, xor_into};
+    use super::*;
+    use crate::chacha20::{KEY_LEN, NONCE_LEN};
+    use crate::poly1305::Mac;
+
+    type Word = __m256i;
+    pub(crate) const LANES: usize = 8;
+    pub(crate) const GROUP_LEN: usize = 64 * LANES;
+
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    fn rotl16(a: __m256i) -> __m256i {
+        let indices = _mm256_setr_epi8(
+            2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13, 2, 3, 0, 1, 6, 7, 4, 5, 10, 11,
+            8, 9, 14, 15, 12, 13,
+        );
+        _mm256_shuffle_epi8(a, indices)
+    }
+
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    fn rotl8(a: __m256i) -> __m256i {
+        let indices = _mm256_setr_epi8(
+            3, 0, 1, 2, 7, 4, 5, 6, 11, 8, 9, 10, 15, 12, 13, 14, 3, 0, 1, 2, 7, 4, 5, 6, 11, 8, 9,
+            10, 15, 12, 13, 14,
+        );
+        _mm256_shuffle_epi8(a, indices)
+    }
+
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    fn rotl12(a: __m256i) -> __m256i {
+        _mm256_or_si256(_mm256_slli_epi32::<12>(a), _mm256_srli_epi32::<20>(a))
+    }
+
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    fn rotl7(a: __m256i) -> __m256i {
+        _mm256_or_si256(_mm256_slli_epi32::<7>(a), _mm256_srli_epi32::<25>(a))
+    }
+
+    double_round_in_turn!("avx2");
+    kernels!("avx2");
+    rows!("avx2");
+}
+
+macro_rules! rotations {
+    ($features:tt, $rotate:ident, $($name:ident $by:literal),*) => {
+        $(
+            #[inline]
+            #[target_feature(enable = $features)]
+            fn $name(a: Word) -> Word {
+                $rotate::<$by>(a)
+            }
+        )*
+    };
+}
+
+/// The same with the rotation instruction and the 32 registers of AVX-512VL.
+pub(crate) mod avx512vl {
+    use super::y::{add, both_halves, load, splat, xor, xor_group, xor_into};
+    use super::*;
+    use crate::chacha20::{KEY_LEN, NONCE_LEN};
+    use crate::poly1305::Mac;
+
+    type Word = __m256i;
+    pub(crate) const LANES: usize = 8;
+    pub(crate) const GROUP_LEN: usize = 64 * LANES;
+
+    rotations!("avx2,avx512f,avx512vl", _mm256_rol_epi32, rotl16 16, rotl12 12, rotl8 8, rotl7 7);
+    double_round!("avx2,avx512f,avx512vl");
+    kernels!("avx2,avx512f,avx512vl");
+    rows!("avx2,avx512f,avx512vl");
+}
+
+/// Sixteen blocks in ZMM registers.
+pub(crate) mod avx512 {
+    use super::*;
+    use crate::chacha20::{KEY_LEN, NONCE_LEN};
+    use crate::poly1305::Mac;
+
+    type Word = __m512i;
+    pub(crate) const LANES: usize = 16;
+    pub(crate) const GROUP_LEN: usize = 64 * LANES;
+
+    #[inline]
+    #[target_feature(enable = "avx512f")]
+    fn splat(word: u32) -> __m512i {
+        _mm512_set1_epi32(word as i32)
+    }
+
+    #[inline]
+    #[target_feature(enable = "avx512f")]
+    fn load(words: &[u32; 16]) -> __m512i {
+        // SAFETY: 64 readable bytes; the unaligned form has no other requirement.
+        unsafe { _mm512_loadu_si512(words.as_ptr().cast()) }
+    }
+
+    #[inline]
+    #[target_feature(enable = "avx512f")]
+    fn add(a: __m512i, b: __m512i) -> __m512i {
+        _mm512_add_epi32(a, b)
+    }
+
+    #[inline]
+    #[target_feature(enable = "avx512f")]
+    fn xor(a: __m512i, b: __m512i) -> __m512i {
+        _mm512_xor_si512(a, b)
+    }
+
+    rotations!("avx512f", _mm512_rol_epi32, rotl16 16, rotl12 12, rotl8 8, rotl7 7);
+
+    #[inline]
+    #[target_feature(enable = "avx512f")]
+    fn xor_group(group: &mut [u8; GROUP_LEN], x: &[__m512i; 16], initial: &[__m512i; 16]) {
+        // `rows[q][j]` holds the words 4q to 4q + 3 of the blocks j, j + 4, j + 8 and j + 12.
+        let rows: [[__m512i; 4]; 4] = core::array::from_fn(|q| {
+            let w: [__m512i; 4] = core::array::from_fn(|i| add(x[4 * q + i], initial[4 * q + i]));
+            let ab_low = _mm512_unpacklo_epi32(w[0], w[1]);
+            let ab_high = _mm512_unpackhi_epi32(w[0], w[1]);
+            let cd_low = _mm512_unpacklo_epi32(w[2], w[3]);
+            let cd_high = _mm512_unpackhi_epi32(w[2], w[3]);
+            [
+                _mm512_unpacklo_epi64(ab_low, cd_low),
+                _mm512_unpackhi_epi64(ab_low, cd_low),
+                _mm512_unpacklo_epi64(ab_high, cd_high),
+                _mm512_unpackhi_epi64(ab_high, cd_high),
+            ]
+        });
+        let blocks = group.as_chunks_mut::<64>().0;
+        for j in 0..4 {
+            // The quarters 0 and 2, then 1 and 3, of the first two rows and of the last two.
+            let low_even = _mm512_shuffle_i32x4::<0b10_00_10_00>(rows[0][j], rows[1][j]);
+            let low_odd = _mm512_shuffle_i32x4::<0b11_01_11_01>(rows[0][j], rows[1][j]);
+            let high_even = _mm512_shuffle_i32x4::<0b10_00_10_00>(rows[2][j], rows[3][j]);
+            let high_odd = _mm512_shuffle_i32x4::<0b11_01_11_01>(rows[2][j], rows[3][j]);
+            let first = _mm512_shuffle_i32x4::<0b10_00_10_00>(low_even, high_even);
+            let second = _mm512_shuffle_i32x4::<0b10_00_10_00>(low_odd, high_odd);
+            let third = _mm512_shuffle_i32x4::<0b11_01_11_01>(low_even, high_even);
+            let fourth = _mm512_shuffle_i32x4::<0b11_01_11_01>(low_odd, high_odd);
+            for (index, keystream) in [first, second, third, fourth].into_iter().enumerate() {
+                xor_into(&mut blocks[4 * index + j], keystream);
+            }
+        }
+    }
+
+    #[inline]
+    #[target_feature(enable = "avx512f")]
+    fn xor_into(block: &mut [u8; 64], keystream: __m512i) {
+        let pointer = block.as_mut_ptr().cast::<__m512i>();
+        // SAFETY: `block` is 64 readable and writable bytes; the unaligned forms have no other
+        // requirement.
+        unsafe { _mm512_storeu_si512(pointer, xor(_mm512_loadu_si512(pointer), keystream)) };
+    }
+
+    double_round!("avx512f");
+    kernels!("avx512f");
+}

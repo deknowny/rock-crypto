@@ -7,6 +7,7 @@
 //! public counter-range check, tail handling, and key ownership; the unsafe
 //! boundary is limited to fixed-width SIMD operations over complete blocks.
 
+pub(crate) mod lanes;
 pub(crate) mod wide;
 
 #[cfg(test)]

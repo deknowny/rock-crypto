@@ -28,6 +28,9 @@ use crate::{chacha20, poly1305, zeroize};
 #[cfg(test)]
 mod tests;
 
+#[doc(hidden)]
+pub mod lab;
+
 /// Key length in bytes.
 pub const KEY_LEN: usize = chacha20::KEY_LEN;
 /// Nonce length in bytes.

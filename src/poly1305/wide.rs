@@ -326,3 +326,55 @@ pub(super) fn sign(key: &[u8; 32], message: &[u8]) -> [u8; 16] {
     context.update(message);
     context.finish()
 }
+
+/// Lab: the same arithmetic without the wiping context.
+#[derive(Clone, Copy)]
+pub(crate) struct Limbs {
+    r: Multiplier,
+    r2: Multiplier,
+    h: (u64, u64, u64),
+    pad: [u8; 16],
+}
+
+impl super::Mac for Limbs {
+    #[inline(always)]
+    fn new(key: &[u8; 32]) -> Self {
+        let context = Context::new(key);
+        Self {
+            r: context.r,
+            r2: context.r2,
+            h: (0, 0, 0),
+            pad: context.pad,
+        }
+    }
+
+    #[inline(always)]
+    fn pair(&mut self, pair: &[u8; 32]) {
+        let [first, second] = pair.as_chunks::<16>().0 else {
+            unreachable!("32 bytes are two blocks")
+        };
+        self.h = two_blocks(self.h, first, second, HIBIT, &self.r, &self.r2);
+    }
+
+    #[inline(always)]
+    fn number(&mut self, block: u128) {
+        let (m0, m1, m2) = block_limbs(&block.to_le_bytes(), HIBIT);
+        let (h0, h1, h2) = self.h;
+        self.h = carry(product(h0 + m0, h1 + m1, h2 + m2, &self.r));
+    }
+
+    fn finish(self) -> [u8; 16] {
+        let (h0, h1, h2) = self.h;
+        Context {
+            r: self.r,
+            r2: self.r2,
+            h0,
+            h1,
+            h2,
+            pad: self.pad,
+            buffer: [0; 16],
+            buffer_len: 0,
+        }
+        .finish()
+    }
+}

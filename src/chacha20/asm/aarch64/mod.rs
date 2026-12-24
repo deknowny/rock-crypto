@@ -8,6 +8,7 @@
 
 #[cfg(target_pointer_width = "64")]
 pub(crate) mod fused;
+pub(crate) mod lanes;
 
 use core::arch::naked_asm;
 

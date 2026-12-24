@@ -11,14 +11,14 @@ use core::fmt;
 
 use crate::zeroize;
 
-mod portable;
+pub(crate) mod portable;
 
 #[cfg(all(
     feature = "asm",
     not(feature = "portable"),
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
-mod asm;
+pub(crate) mod asm;
 
 #[cfg(test)]
 mod tests;
@@ -254,6 +254,15 @@ pub(crate) fn first_blocks(key: &[u8; KEY_LEN], nonce: &Nonce, used: usize, bloc
         return asm::apply_keystream(key, &nonce.0, 0, blocks);
     }
     apply_keystream_portable(key, &nonce.0, 0, &mut blocks[..used]);
+}
+
+/// One block of scalar code.
+pub(crate) fn one_block(
+    key: &[u8; KEY_LEN],
+    counter: u32,
+    nonce: &[u8; NONCE_LEN],
+) -> [u8; BLOCK_LEN] {
+    portable::block(key, counter, nonce)
 }
 
 fn apply_keystream_portable(

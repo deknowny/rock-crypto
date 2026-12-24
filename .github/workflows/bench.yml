@@ -68,7 +68,10 @@ jobs:
           persist-credentials: false
           ref: ${{ inputs.old }}
           path: target/main
-      - run: python3 -I scripts/bench-compare.py target/main
+      - run: cargo run --release --example chacha_lab
+        if: inputs.old == github.ref_name
+      - if: inputs.old != github.ref_name
+        run: python3 -I scripts/bench-compare.py target/main
         env:
           ROCK_BENCH_ONLY: ${{ inputs.only }}
           ROCK_BENCH_SIZES: ${{ inputs.sizes }}
