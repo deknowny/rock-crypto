@@ -69,6 +69,13 @@ enum Backend {
 
 use sealed::Schedule;
 
+#[cfg(all(
+    feature = "asm",
+    not(feature = "portable"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+pub(crate) use portable::RoundKeys;
+
 impl Schedule {
     /// Expands a 16- or 32-byte key with the best available backend.
     #[inline(never)]
@@ -102,6 +109,23 @@ impl Schedule {
     /// Whether this schedule runs on hardware AES instructions.
     fn is_hardware(&self) -> bool {
         !matches!(self.backend, Backend::Portable(_))
+    }
+
+    /// The encryption round keys (`rounds + 1` of them) and the number of rounds, when this
+    /// schedule runs on hardware AES instructions.
+    #[cfg(all(
+        feature = "asm",
+        not(feature = "portable"),
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    pub(crate) fn hardware_encryption(&self) -> Option<(&portable::RoundKeys, usize)> {
+        match &self.backend {
+            Backend::Portable(_) => None,
+            #[cfg(target_arch = "aarch64")]
+            Backend::Aarch64(keys) => Some(keys.encryption()),
+            #[cfg(target_arch = "x86_64")]
+            Backend::X86(keys) => Some(keys.encryption()),
+        }
     }
 
     pub(crate) fn encrypt_blocks(&self, blocks: &mut [[u8; 16]]) {

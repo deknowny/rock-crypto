@@ -1,0 +1,258 @@
+//! The one-pass kernel on the ARMv8 AES instructions and `PMULL`, eight blocks at a time.
+//!
+//! Written from SP 800-38D, FIPS 197 and the instruction descriptions. Constant time: only
+//! AES and carry-less multiplication instructions, XORs, additions of the public counter and
+//! fixed shuffles; branches and addresses depend on lengths alone.
+
+use core::arch::aarch64::{
+    uint8x16_t, uint32x4_t, uint64x2_t, vaddq_u32, vaeseq_u8, vaesmcq_u8, vcombine_u64,
+    vcreate_u64, vdupq_n_u64, veorq_u8, veorq_u64, vld1q_u32, vreinterpretq_u8_u32,
+    vreinterpretq_u8_u64, vreinterpretq_u32_u8, vreinterpretq_u64_u8, vrev32q_u8,
+};
+
+use super::super::ghash::aarch64::{Acc, Key, absorb, load, reverse_halves, store, swap};
+use super::super::{NONCE_LEN, TAG_LEN};
+use super::middle_rounds;
+use crate::aes::RoundKeys;
+
+/// Blocks that go through the AES rounds together.
+const LANES: usize = 8;
+
+/// `round_keys` must come from the hardware schedule of a key with `rounds` rounds.
+pub(super) fn crypt<const OPEN: bool>(
+    round_keys: &RoundKeys,
+    rounds: usize,
+    hash: &Key,
+    nonce: &[u8; NONCE_LEN],
+    aad: &[u8],
+    in_out: &mut [u8],
+) -> [u8; TAG_LEN] {
+    // SAFETY: a GHASH `Key` exists only on a CPU with the `aes` feature.
+    unsafe {
+        match rounds {
+            10 => message::<10, OPEN>(round_keys, hash, nonce, aad, in_out),
+            _ => message::<14, OPEN>(round_keys, hash, nonce, aad, in_out),
+        }
+    }
+}
+
+#[target_feature(enable = "aes")]
+fn message<const R: usize, const OPEN: bool>(
+    round_keys: &RoundKeys,
+    hash: &Key,
+    nonce: &[u8; NONCE_LEN],
+    aad: &[u8],
+    in_out: &mut [u8],
+) -> [u8; TAG_LEN] {
+    // The length block in the form of `reverse_halves`.
+    let lengths = vcombine_u64(
+        vcreate_u64(aad.len() as u64 * 8),
+        vcreate_u64(in_out.len() as u64 * 8),
+    );
+    let mut y = vdupq_n_u64(0);
+    if !aad.is_empty() {
+        let (blocks, rest) = aad.as_chunks::<16>();
+        y = absorb(hash, y, blocks);
+        if !rest.is_empty() {
+            y = absorb(hash, y, &[padded(rest)]);
+        }
+    }
+
+    // Counter blocks are kept as native 32-bit words, the counter in the last lane.
+    let mut first = [0u8; 16];
+    first[..NONCE_LEN].copy_from_slice(nonce);
+    let first = vreinterpretq_u32_u8(vrev32q_u8(bytes(&first)));
+    let mut counter = advance(first, 2);
+
+    let (blocks, partial) = in_out.as_chunks_mut::<16>();
+    let (groups, blocks) = blocks.as_chunks_mut::<LANES>();
+    for index in 0..groups.len() {
+        let (before, rest) = groups.split_at_mut(index);
+        let group = &mut rest[0];
+        let mut x = counters(counter);
+        counter = advance(counter, LANES as u32);
+        match if OPEN { Some(&*group) } else { before.last() } {
+            Some(source) => y = encrypt_and_absorb::<R>(round_keys, &mut x, hash, y, source),
+            None => encrypt::<R>(round_keys, &mut x),
+        }
+        for (block, stream) in group.iter_mut().zip(x) {
+            xor_into(block, stream);
+        }
+    }
+
+    // The mask of the tag takes the first lane, the rest of the message the others.
+    let mut last = padded(partial);
+    if OPEN {
+        y = finish(hash, y, blocks, &last, !partial.is_empty(), lengths);
+    }
+    let mut x = counters(advance(counter, u32::MAX));
+    x[0] = vrev32q_u8(vreinterpretq_u8_u32(advance(first, 1)));
+    match groups.last() {
+        Some(source) if !OPEN => y = encrypt_and_absorb::<R>(round_keys, &mut x, hash, y, source),
+        _ => encrypt::<R>(round_keys, &mut x),
+    }
+    for (block, &stream) in blocks.iter_mut().zip(&x[1..]) {
+        xor_into(block, stream);
+    }
+    if !partial.is_empty() {
+        let stream = match x.get(1 + blocks.len()) {
+            Some(&stream) => stream,
+            // Seven whole blocks and a partial one: one lane too few.
+            None => {
+                let mut x = counters(advance(counter, 7));
+                encrypt::<R>(round_keys, &mut x);
+                x[0]
+            }
+        };
+        xor_into(&mut last, stream);
+        let (used, padding) = last.split_at_mut(partial.len());
+        partial.copy_from_slice(used);
+        padding.fill(0);
+    }
+    if !OPEN {
+        y = finish(hash, y, blocks, &last, !partial.is_empty(), lengths);
+    }
+    let mut tag = [0u8; TAG_LEN];
+    store(
+        &mut tag,
+        veorq_u64(reverse_halves(y), vreinterpretq_u64_u8(x[0])),
+    );
+    tag
+}
+
+/// Absorbs the last ciphertext blocks, of which `partial` is used if `has_partial`, and the
+/// lengths.
+#[inline]
+#[target_feature(enable = "aes")]
+fn finish(
+    hash: &Key,
+    mut y: uint64x2_t,
+    mut blocks: &[[u8; 16]],
+    partial: &[u8; 16],
+    has_partial: bool,
+    lengths: uint64x2_t,
+) -> uint64x2_t {
+    let extra = 1 + usize::from(has_partial);
+    if blocks.len() + extra > LANES {
+        y = absorb(hash, y, blocks);
+        blocks = &[];
+    }
+    let mut sum = hash.sum(blocks.len() + extra);
+    for block in blocks {
+        sum.add(veorq_u64(reverse_halves(load(block)), y));
+        y = vdupq_n_u64(0);
+    }
+    if has_partial {
+        sum.add(veorq_u64(reverse_halves(load(partial)), y));
+        y = vdupq_n_u64(0);
+    }
+    sum.add(veorq_u64(lengths, y));
+    sum.reduce()
+}
+
+fn padded(bytes: &[u8]) -> [u8; 16] {
+    let mut block = [0u8; 16];
+    block[..bytes.len()].copy_from_slice(bytes);
+    block
+}
+
+#[inline]
+#[target_feature(enable = "aes")]
+fn bytes(block: &[u8; 16]) -> uint8x16_t {
+    vreinterpretq_u8_u64(load(block))
+}
+
+#[inline]
+#[target_feature(enable = "aes")]
+fn xor_into(block: &mut [u8; 16], stream: uint8x16_t) {
+    let output = veorq_u8(bytes(block), stream);
+    store(block, vreinterpretq_u64_u8(output));
+}
+
+#[inline]
+#[target_feature(enable = "aes")]
+fn advance(counter: uint32x4_t, step: u32) -> uint32x4_t {
+    let step = [0, 0, 0, step];
+    // SAFETY: `step` is four readable words.
+    vaddq_u32(counter, unsafe { vld1q_u32(step.as_ptr()) })
+}
+
+/// The counter blocks from `counter` on, ready to be encrypted.
+#[inline]
+#[target_feature(enable = "aes")]
+fn counters(counter: uint32x4_t) -> [uint8x16_t; LANES] {
+    let mut x = [vreinterpretq_u8_u32(counter); LANES];
+    for (step, lane) in x.iter_mut().enumerate() {
+        *lane = vrev32q_u8(vreinterpretq_u8_u32(advance(counter, step as u32)));
+    }
+    x
+}
+
+#[inline]
+#[target_feature(enable = "aes")]
+fn encrypt<const R: usize>(round_keys: &RoundKeys, x: &mut [uint8x16_t; LANES]) {
+    // `AESE` adds its key before the round, unlike the description in FIPS 197.
+    let key = bytes(&round_keys[0]);
+    for lane in x.iter_mut() {
+        *lane = vaesmcq_u8(vaeseq_u8(*lane, key));
+    }
+    middle_rounds!(R, ROUND, {
+        let key = bytes(&round_keys[ROUND]);
+        for lane in x.iter_mut() {
+            *lane = if ROUND == R - 1 {
+                vaeseq_u8(*lane, key)
+            } else {
+                vaesmcq_u8(vaeseq_u8(*lane, key))
+            };
+        }
+    });
+    let key = bytes(&round_keys[R]);
+    for lane in x.iter_mut() {
+        *lane = veorq_u8(*lane, key);
+    }
+}
+
+/// [`encrypt`], and the GHASH of `source`: one block in each of the rounds 1 to 8, the
+/// reduction in round 9.
+#[inline]
+#[target_feature(enable = "aes")]
+fn encrypt_and_absorb<const R: usize>(
+    round_keys: &RoundKeys,
+    x: &mut [uint8x16_t; LANES],
+    hash: &Key,
+    mut y: uint64x2_t,
+    source: &[[u8; 16]; LANES],
+) -> uint64x2_t {
+    let (powers, folds) = hash.operands();
+    let mut acc = Acc::new();
+    let key = bytes(&round_keys[0]);
+    for lane in x.iter_mut() {
+        *lane = vaesmcq_u8(vaeseq_u8(*lane, key));
+    }
+    middle_rounds!(R, ROUND, {
+        let key = bytes(&round_keys[ROUND]);
+        for lane in x.iter_mut() {
+            *lane = if ROUND == R - 1 {
+                vaeseq_u8(*lane, key)
+            } else {
+                vaesmcq_u8(vaeseq_u8(*lane, key))
+            };
+        }
+        if ROUND <= LANES {
+            let index = (ROUND - 1) % LANES;
+            let mut block = reverse_halves(load(&source[index]));
+            if index == 0 {
+                block = veorq_u64(block, y);
+            }
+            acc.mul_add(block, load(&powers[index]), load(&folds[index]));
+        }
+        if ROUND == LANES + 1 {
+            y = swap(acc.reduce());
+        }
+    });
+    let key = bytes(&round_keys[R]);
+    for lane in x.iter_mut() {
+        *lane = veorq_u8(*lane, key);
+    }
+    y
+}

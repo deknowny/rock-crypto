@@ -6,8 +6,10 @@
 //! The block cipher is rock's AES (ARMv8 AES on aarch64, AES-NI on x86_64, bitsliced
 //! elsewhere). GHASH runs on `PMULL` (aarch64) or `PCLMULQDQ` (x86_64), eight blocks per
 //! reduction, and otherwise on BearSSL's "ctmul64" construction (see `ghash.rs`): no table
-//! lookups and no branches on the hash key or data. Tags are compared in constant time and a
-//! failed open zeroes the buffer. Backends are chosen per key from public CPU features.
+//! lookups and no branches on the hash key or data. With the hardware instructions both run in
+//! one pass over the message (see `fused.rs`), on x86_64 in registers of 256 or 512 bits where
+//! the CPU has `VAES` and `VPCLMULQDQ`. Tags are compared in constant time and a failed open
+//! zeroes the buffer. Backends are chosen per key from public CPU features.
 
 use core::fmt;
 
@@ -15,6 +17,12 @@ use crate::aes::modes::Ctr;
 use crate::aes::{self, Aes128, Aes256, BLOCK_LEN, BlockCipher};
 use crate::zeroize;
 
+#[cfg(all(
+    feature = "asm",
+    not(feature = "portable"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+mod fused;
 mod ghash;
 #[cfg(test)]
 mod tests;
@@ -73,50 +81,70 @@ fn counter_block(nonce: &[u8; NONCE_LEN], counter: u32) -> [u8; BLOCK_LEN] {
     block
 }
 
-fn seal<C: BlockCipher>(
-    cipher: &C,
+/// Stack that sealing and opening use, overwritten afterwards: the kernels keep round keys, key
+/// powers and the keystream there.
+const WORK_STACK: usize = 1024;
+
+/// Encrypts or decrypts `in_out` and returns the tag over `aad` and the ciphertext. The caller
+/// has checked the length.
+#[inline(never)]
+fn crypt<const OPEN: bool>(
+    cipher: &impl BlockCipher,
     ghash: &ghash::Key,
-    encrypt_block: impl Fn(&mut [u8; 16]),
+    nonce: &[u8; NONCE_LEN],
+    aad: &[u8],
+    in_out: &mut [u8],
+) -> [u8; TAG_LEN] {
+    #[cfg(all(
+        feature = "asm",
+        not(feature = "portable"),
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    if let Some(tag) = fused::crypt::<OPEN>(cipher, ghash, nonce, aad, in_out) {
+        return tag;
+    }
+    let mut tag = [0u8; TAG_LEN];
+    if OPEN {
+        tag = ghash.hash(aad, in_out);
+    }
+    Ctr::new(cipher, &counter_block(nonce, 2)).apply_keystream(in_out);
+    if !OPEN {
+        tag = ghash.hash(aad, in_out);
+    }
+    Ctr::new(cipher, &counter_block(nonce, 1)).apply_keystream(&mut tag);
+    tag
+}
+
+fn seal(
+    cipher: &impl BlockCipher,
+    ghash: &ghash::Key,
     nonce: &[u8; NONCE_LEN],
     aad: &[u8],
     in_out: &mut [u8],
 ) -> Result<Tag, Error> {
     check_len(in_out)?;
-    Ctr::new(cipher, &counter_block(nonce, 2)).apply_keystream(in_out);
-    let mut tag = ghash.hash(aad, in_out);
-    let mut mask = counter_block(nonce, 1);
-    encrypt_block(&mut mask);
-    for (byte, mask) in tag.iter_mut().zip(&mask) {
-        *byte ^= mask;
-    }
-    zeroize::bytes(&mut mask);
-    Ok(Tag(tag))
+    let _clear = zeroize::ClearStack::<WORK_STACK>;
+    Ok(Tag(crypt::<false>(cipher, ghash, nonce, aad, in_out)))
 }
 
-fn open<C: BlockCipher>(
-    cipher: &C,
+fn open(
+    cipher: &impl BlockCipher,
     ghash: &ghash::Key,
-    encrypt_block: impl Fn(&mut [u8; 16]),
     nonce: &[u8; NONCE_LEN],
     aad: &[u8],
     in_out: &mut [u8],
     tag: &Tag,
 ) -> Result<(), Error> {
     check_len(in_out)?;
-    let mut expected = ghash.hash(aad, in_out);
-    let mut mask = counter_block(nonce, 1);
-    encrypt_block(&mut mask);
-    for (byte, mask) in expected.iter_mut().zip(&mask) {
-        *byte ^= mask;
-    }
-    zeroize::bytes(&mut mask);
+    let _clear = zeroize::ClearStack::<WORK_STACK>;
+    // Until the comparison the plaintext stays inside this function.
+    let mut expected = crypt::<true>(cipher, ghash, nonce, aad, in_out);
     let ok = crate::constant_time_eq(&expected, &tag.0);
     zeroize::bytes(&mut expected);
     if !ok {
         in_out.fill(0);
         return Err(Error::AuthenticationFailed);
     }
-    Ctr::new(cipher, &counter_block(nonce, 2)).apply_keystream(in_out);
     Ok(())
 }
 
@@ -187,18 +215,15 @@ macro_rules! gcm_type {
                 aad: &[u8],
                 in_out: &mut [u8],
             ) -> Result<Tag, Error> {
-                seal(
-                    &self.cipher,
-                    &self.ghash,
-                    |block| self.cipher.encrypt_block(block),
-                    nonce,
-                    aad,
-                    in_out,
-                )
+                seal(&self.cipher, &self.ghash, nonce, aad, in_out)
             }
 
-            /// Verifies `tag`, then decrypts `in_out` in place. On failure the buffer is
-            /// zeroed.
+            /// Verifies `tag` and decrypts `in_out` in place. On failure the buffer is zeroed:
+            /// neither plaintext nor ciphertext is left in it.
+            ///
+            /// The message may be decrypted in `in_out` before `tag` is checked. If other code
+            /// can read that memory while this function runs (shared memory, a file mapping), it
+            /// can see plaintext that has not been authenticated; open a private copy instead.
             pub fn open_in_place_detached(
                 &self,
                 nonce: &[u8; NONCE_LEN],
@@ -206,15 +231,7 @@ macro_rules! gcm_type {
                 in_out: &mut [u8],
                 tag: &Tag,
             ) -> Result<(), Error> {
-                open(
-                    &self.cipher,
-                    &self.ghash,
-                    |block| self.cipher.encrypt_block(block),
-                    nonce,
-                    aad,
-                    in_out,
-                    tag,
-                )
+                open(&self.cipher, &self.ghash, nonce, aad, in_out, tag)
             }
         }
 

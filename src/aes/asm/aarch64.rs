@@ -75,6 +75,11 @@ impl Keys {
         &self.enc
     }
 
+    /// The encryption round keys and the number of rounds.
+    pub(crate) fn encryption(&self) -> (&RoundKeys, usize) {
+        (&self.enc, self.rounds)
+    }
+
     pub(crate) fn encrypt_blocks(&self, blocks: &mut [[u8; 16]]) {
         // SAFETY: a `Keys` value proves the `aes` feature (see module docs).
         unsafe {

@@ -5,38 +5,44 @@
 //! The choice applies to the whole crate instance. See `audit/backend.md`
 //! for the detection and assembly review.
 
-use core::sync::atomic::{AtomicU8, Ordering::Relaxed};
+use core::sync::atomic::{AtomicU16, Ordering::Relaxed};
 
 #[cfg(test)]
 mod tests;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 mod x86;
 
-const INITIALIZED: u8 = 1 << 7;
-pub(crate) const BASELINE: u8 = 1;
+const INITIALIZED: u16 = 1 << 15;
+pub(crate) const BASELINE: u16 = 1;
 #[cfg(target_arch = "aarch64")]
-pub(crate) const AES: u8 = 1 << 1;
+pub(crate) const AES: u16 = 1 << 1;
 #[cfg(target_arch = "aarch64")]
-pub(crate) const SHA2: u8 = 1 << 2;
+pub(crate) const SHA2: u16 = 1 << 2;
 #[cfg(target_arch = "aarch64")]
-pub(crate) const SHA3: u8 = 1 << 3;
+pub(crate) const SHA3: u16 = 1 << 3;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-pub(crate) const AVX2: u8 = 1 << 1;
+pub(crate) const AVX2: u16 = 1 << 1;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-pub(crate) const AVX512: u8 = 1 << 2;
+pub(crate) const AVX512: u16 = 1 << 2;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-pub(crate) const IFMA: u8 = 1 << 3;
+pub(crate) const IFMA: u16 = 1 << 3;
 /// AES-NI with `PCLMULQDQ` and `SSSE3` (XMM state only, so no XCR0 check
 /// beyond the baseline SSE state every x86_64 OS saves).
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-pub(crate) const AES_CLMUL: u8 = 1 << 4;
+pub(crate) const AES_CLMUL: u16 = 1 << 4;
 /// The SHA extensions with `SSSE3`; XMM state only, like [`AES_CLMUL`].
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-pub(crate) const SHA_NI: u8 = 1 << 5;
+pub(crate) const SHA_NI: u16 = 1 << 5;
+/// `VAES` and `VPCLMULQDQ` on YMM registers, with AVX2 and [`AES_CLMUL`].
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+pub(crate) const VAES: u16 = 1 << 6;
+/// The same on ZMM registers: [`VAES`] with AVX-512 F and BW.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+pub(crate) const VAES512: u16 = 1 << 7;
 
 // The cache holds the complete decision, including an initialized portable
 // result. Relaxed ordering suffices because the bits publish no other data.
-static FEATURES: AtomicU8 = AtomicU8::new(0);
+static FEATURES: AtomicU16 = AtomicU16::new(0);
 
 /// Instruction sets to permit when dispatching cryptographic operations.
 ///
@@ -51,10 +57,12 @@ pub enum Backend {
     /// or SSE2 and scalar kernels on x86_64, plus the AES-NI/`PCLMULQDQ`
     /// AES and AES-GCM and the SHA extension kernels when CPUID reports them).
     Baseline,
-    /// Permit AVX2 and baseline kernels.
+    /// Permit AVX2 and baseline kernels, and `VAES` with `VPCLMULQDQ` on YMM
+    /// registers when present.
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     Avx2,
-    /// Permit AVX-512 (F, DQ and VL), AVX2 when present, and baseline kernels.
+    /// Permit AVX-512 (F, DQ and VL), `VAES` with `VPCLMULQDQ` on ZMM registers
+    /// and AVX2 when present, and baseline kernels.
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     Avx512,
     /// Also permit kernels that require AVX-512 IFMA (none in this version).
@@ -94,7 +102,7 @@ pub fn configure(backend: Backend) -> Result<(), ConfigureError> {
     configure_inner(&FEATURES, backend)
 }
 
-fn configure_inner(cache: &AtomicU8, backend: Backend) -> Result<(), ConfigureError> {
+fn configure_inner(cache: &AtomicU16, backend: Backend) -> Result<(), ConfigureError> {
     if cache.load(Relaxed) != 0 {
         return Err(ConfigureError::AlreadyConfigured);
     }
@@ -103,15 +111,17 @@ fn configure_inner(cache: &AtomicU8, backend: Backend) -> Result<(), ConfigureEr
         Backend::Portable => 0,
         Backend::Baseline => baseline() | (detect() & always_allowed()),
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        Backend::Avx2 => checked_features(AVX2, AVX2)?,
+        Backend::Avx2 => checked_features(AVX2, AVX2 | VAES)?,
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        Backend::Avx512 => checked_features(AVX512, AVX512 | AVX2)?,
+        Backend::Avx512 => checked_features(AVX512, AVX512 | AVX2 | VAES | VAES512)?,
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        Backend::Avx512Ifma => checked_features(AVX512 | IFMA, AVX512 | IFMA | AVX2)?,
+        Backend::Avx512Ifma => {
+            checked_features(AVX512 | IFMA, AVX512 | IFMA | AVX2 | VAES | VAES512)?
+        }
         #[cfg(target_arch = "aarch64")]
         Backend::Aarch64 { aes, sha2, sha3 } => {
             let requested =
-                (u8::from(aes) * AES) | (u8::from(sha2) * SHA2) | (u8::from(sha3) * SHA3);
+                (u16::from(aes) * AES) | (u16::from(sha2) * SHA2) | (u16::from(sha3) * SHA3);
             checked_features(requested, requested)?
         }
     };
@@ -122,7 +132,7 @@ fn configure_inner(cache: &AtomicU8, backend: Backend) -> Result<(), ConfigureEr
         .map_err(|_| ConfigureError::AlreadyConfigured)
 }
 
-fn checked_features(required: u8, allowed: u8) -> Result<u8, ConfigureError> {
+fn checked_features(required: u16, allowed: u16) -> Result<u16, ConfigureError> {
     let available = detect();
     if available & required != required {
         return Err(ConfigureError::Unsupported);
@@ -132,24 +142,24 @@ fn checked_features(required: u8, allowed: u8) -> Result<u8, ConfigureError> {
 
 /// Extensions every non-portable policy permits when the CPU has them.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-const fn always_allowed() -> u8 {
+const fn always_allowed() -> u16 {
     AES_CLMUL | SHA_NI
 }
 
 #[cfg(target_arch = "aarch64")]
-const fn always_allowed() -> u8 {
+const fn always_allowed() -> u16 {
     0
 }
 
 #[inline]
 #[cfg(any(test, target_arch = "aarch64", target_arch = "x86_64"))]
-pub(crate) fn has(feature: u8) -> bool {
+pub(crate) fn has(feature: u16) -> bool {
     features(&FEATURES) & feature != 0
 }
 
 #[inline]
 #[cfg(any(test, target_arch = "aarch64", target_arch = "x86_64"))]
-fn features(cache: &AtomicU8) -> u8 {
+fn features(cache: &AtomicU16) -> u16 {
     let cached = cache.load(Relaxed);
     if cached != 0 {
         cached
@@ -160,7 +170,7 @@ fn features(cache: &AtomicU8) -> u8 {
 
 #[cold]
 #[cfg(any(test, target_arch = "aarch64", target_arch = "x86_64"))]
-fn initialize(cache: &AtomicU8) -> u8 {
+fn initialize(cache: &AtomicU16) -> u16 {
     let detected = INITIALIZED | detect();
     // If initialization races, all callers use the installed decision.
     match cache.compare_exchange(0, detected, Relaxed, Relaxed) {
@@ -170,20 +180,20 @@ fn initialize(cache: &AtomicU8) -> u8 {
 }
 
 #[cfg(target_arch = "aarch64")]
-const fn baseline() -> u8 {
-    (cfg!(target_feature = "neon") as u8) * BASELINE
+const fn baseline() -> u16 {
+    (cfg!(target_feature = "neon") as u16) * BASELINE
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-const fn baseline() -> u8 {
+const fn baseline() -> u16 {
     BASELINE
 }
 
 #[cfg(target_arch = "aarch64")]
-fn detect() -> u8 {
-    let extensions = ((cfg!(target_feature = "aes") as u8) * AES)
-        | ((cfg!(target_feature = "sha2") as u8) * SHA2)
-        | ((cfg!(target_feature = "sha3") as u8) * SHA3);
+fn detect() -> u16 {
+    let extensions = ((cfg!(target_feature = "aes") as u16) * AES)
+        | ((cfg!(target_feature = "sha2") as u16) * SHA2)
+        | ((cfg!(target_feature = "sha3") as u16) * SHA3);
     if baseline() != 0 {
         BASELINE | extensions
     } else {
@@ -192,6 +202,6 @@ fn detect() -> u8 {
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-fn detect() -> u8 {
+fn detect() -> u16 {
     baseline() | x86::detect()
 }

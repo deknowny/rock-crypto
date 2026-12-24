@@ -271,6 +271,132 @@ fn hardware_and_portable_aead_agree() {
     }
 }
 
+/// The registers the one-pass kernels can use on this CPU; `None` leaves the choice to the key.
+#[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+fn widths() -> Vec<Option<ghash::x86_64::Width>> {
+    use ghash::x86_64::Width;
+    let mut widths = std::vec![None, Some(Width::Xmm)];
+    if crate::cpu::vaes512() {
+        widths.push(Some(Width::Ymm));
+    }
+    std::eprintln!(
+        "VAES: {}, on ZMM registers: {}",
+        crate::cpu::vaes(),
+        crate::cpu::vaes512()
+    );
+    widths
+}
+
+#[cfg(not(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64")))]
+fn widths() -> [Option<()>; 1] {
+    [None]
+}
+
+macro_rules! one_pass_kernels_match {
+    ($name:ident, $gcm:ident, $key_len:literal, $algorithm:ident) => {
+        /// Every length up to beyond the first groups of every kernel and some around larger
+        /// groups, against two passes of the portable code and against ring.
+        #[test]
+        fn $name() {
+            use ring::aead::{$algorithm, Aad, LessSafeKey, Nonce, UnboundKey};
+
+            let mut rng = Rng(0x6f6e_652d_7061_7373);
+            let around = |blocks: usize| 16 * blocks - 17..16 * blocks + 18;
+            let lengths = (0..=1200)
+                .chain(around(96))
+                .chain(around(128))
+                .chain(around(1024))
+                .chain([16384 + 272, 65536 + 255]);
+            for len in lengths {
+                let key: [u8; $key_len] = match len % 7 {
+                    0 => [0; $key_len],
+                    1 => [0xff; $key_len],
+                    _ => rng.bytes($key_len).try_into().unwrap(),
+                };
+                let nonce: [u8; 12] = match len % 5 {
+                    // No carry may leave the counter.
+                    0 => [0xff; 12],
+                    _ => rng.bytes(12).try_into().unwrap(),
+                };
+                let aad = rng.bytes([0, 5, 16, 13, 200][len % 5]);
+                let plain = match len % 3 {
+                    0 => std::vec![0xff; len],
+                    _ => rng.bytes(len),
+                };
+
+                let mut expected = plain.clone();
+                let expected_tag = $gcm::new_portable(&key)
+                    .seal_in_place_detached(&nonce, &aad, &mut expected)
+                    .unwrap();
+                let oracle = LessSafeKey::new(UnboundKey::new(&$algorithm, &key).unwrap());
+                let mut oracle_output = plain.clone();
+                let oracle_tag = oracle
+                    .seal_in_place_separate_tag(
+                        Nonce::assume_unique_for_key(nonce),
+                        Aad::from(&aad),
+                        &mut oracle_output,
+                    )
+                    .unwrap();
+                assert!(expected == oracle_output, "len {len}");
+                assert_eq!(&expected_tag.0, oracle_tag.as_ref(), "len {len}");
+
+                for width in widths() {
+                    #[allow(unused_mut)]
+                    let mut gcm = $gcm::new(&key);
+                    #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+                    if let (Some(width), ghash::Key::Clmul(hash)) = (width, &mut gcm.ghash) {
+                        hash.limit(width);
+                    }
+                    let mut data = plain.clone();
+                    let tag = gcm.seal_in_place_detached(&nonce, &aad, &mut data).unwrap();
+                    assert!(data == expected, "len {len} width {width:?}");
+                    assert_eq!(tag, expected_tag, "len {len} width {width:?}");
+                    gcm.open_in_place_detached(&nonce, &aad, &mut data, &tag)
+                        .unwrap();
+                    assert!(data == plain, "len {len} width {width:?}");
+
+                    if len != 0 {
+                        // Each part of a group in turn: a kernel must not skip any block.
+                        let mut forged = expected.clone();
+                        forged[(len * 11 + rng.next() as usize % 16) % len] ^= 0x10;
+                        assert_eq!(
+                            gcm.open_in_place_detached(&nonce, &aad, &mut forged, &tag),
+                            Err(Error::AuthenticationFailed),
+                            "len {len} width {width:?}"
+                        );
+                        assert!(forged.iter().all(|&byte| byte == 0));
+                    }
+                }
+            }
+        }
+    };
+}
+
+one_pass_kernels_match!(one_pass_kernels_match_128, Aes128Gcm, 16, AES_128_GCM);
+one_pass_kernels_match!(one_pass_kernels_match_256, Aes256Gcm, 32, AES_256_GCM);
+
+/// A forged byte in any block of a message is found by every kernel.
+#[test]
+fn every_block_is_authenticated() {
+    let mut rng = Rng(0x6576_6572_7962_6c6b);
+    let gcm = Aes256Gcm::new(&[0x37; 32]);
+    let nonce = [9; 12];
+    let mut sealed = rng.bytes(16 * 75 + 5);
+    let tag = gcm
+        .seal_in_place_detached(&nonce, b"", &mut sealed)
+        .unwrap();
+    for at in (0..sealed.len()).step_by(8) {
+        let mut forged = sealed.clone();
+        forged[at] ^= 1;
+        assert_eq!(
+            gcm.open_in_place_detached(&nonce, b"", &mut forged, &tag),
+            Err(Error::AuthenticationFailed),
+            "byte {at}"
+        );
+        assert!(forged.iter().all(|&byte| byte == 0), "byte {at}");
+    }
+}
+
 /// Apple arm64 always has PMULL, so AES-GCM must take the hardware path there.
 #[cfg(all(
     feature = "asm",

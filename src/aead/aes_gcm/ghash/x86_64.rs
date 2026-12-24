@@ -1,7 +1,8 @@
 //! GHASH on `PCLMULQDQ` (with `SSSE3` for the byte reversal).
 //!
 //! Same algorithm as the AArch64 backend (`aarch64.rs`): POLYVAL domain, eight
-//! Karatsuba products summed per reduction, two Montgomery folds. A [`Key`]
+//! Karatsuba products summed per reduction (sixteen in the wide kernels of
+//! `fused/x86_64.rs`), two Montgomery folds. A [`Key`]
 //! exists only after `crate::cpu::aes_clmul()` confirmed `aes`, `pclmulqdq`
 //! and `ssse3`, which is the safety argument for every `unsafe` call.
 //! Constant time: `PCLMULQDQ` has data-independent latency on every
@@ -16,13 +17,32 @@ use core::arch::x86_64::{
 
 use crate::zeroize;
 
+/// Blocks per reduction here.
 const WIDTH: usize = 8;
+/// Precomputed key powers.
+pub(crate) const POWERS: usize = 16;
 const FOLD: i64 = 0xc200_0000_0000_0000_u64 as i64;
 
-/// Powers `H^1..H^8` of the POLYVAL key, little-endian bytes. Wiped on drop.
+/// The widest registers the one-pass kernels may use with a key.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, PartialOrd)]
+pub(crate) enum Width {
+    Xmm,
+    /// `VAES` and `VPCLMULQDQ` with AVX2.
+    Ymm,
+    /// The same with AVX-512 F and BW.
+    Zmm,
+}
+
+/// Powers of the POLYVAL key, little-endian bytes, the highest first: `powers[j]` is
+/// `H^(16 - j)`, so any consecutive ones can be loaded together for consecutive blocks.
+/// `folds[j]` is that power XOR itself with the halves swapped, the middle operand of
+/// Karatsuba's method. The first eight are zero, and not used, without `VAES`. Wiped on drop.
 #[derive(Clone)]
+#[repr(align(64))]
 pub(crate) struct Key {
-    powers: [[u8; 16]; WIDTH],
+    powers: [[u8; 16]; POWERS],
+    folds: [[u8; 16]; POWERS],
+    width: Width,
 }
 
 impl Key {
@@ -31,43 +51,89 @@ impl Key {
         if !crate::cpu::aes_clmul() {
             return None;
         }
+        let width = if crate::cpu::vaes512() {
+            Width::Zmm
+        } else if crate::cpu::vaes() {
+            Width::Ymm
+        } else {
+            Width::Xmm
+        };
         let mut h1 = super::polyval_key(h).to_le_bytes();
-        let mut powers = [[0u8; 16]; WIDTH];
+        let mut key = Self {
+            powers: [[0u8; 16]; POWERS],
+            folds: [[0u8; 16]; POWERS],
+            width,
+        };
         // SAFETY: the required features were confirmed above.
-        unsafe { compute_powers(&h1, &mut powers) };
+        unsafe { compute_powers(&h1, &mut key) };
         zeroize::bytes(&mut h1);
-        Some(Self { powers })
+        Some(key)
+    }
+
+    /// Having `Ymm` or `Zmm` here proves that the CPU has the features named in [`Width`].
+    #[inline]
+    pub(crate) fn width(&self) -> Width {
+        self.width
+    }
+
+    /// Restricts the one-pass kernels to registers this CPU has and not wider than `width`.
+    #[cfg(test)]
+    pub(crate) fn limit(&mut self, width: Width) {
+        if width < self.width {
+            self.width = width;
+        }
+    }
+
+    /// The powers and folds for a whole group of `N` blocks with one reduction.
+    #[inline(always)]
+    pub(crate) fn operands<const N: usize>(&self) -> (&[[u8; 16]; N], &[[u8; 16]; N]) {
+        (
+            self.powers.last_chunk().expect("at most `POWERS`"),
+            self.folds.last_chunk().expect("at most `POWERS`"),
+        )
+    }
+
+    /// Starts a sum of exactly `count` blocks, at most eight.
+    #[inline]
+    #[target_feature(enable = "pclmulqdq,ssse3")]
+    pub(crate) fn sum(&self, count: usize) -> Sum<'_> {
+        Sum {
+            powers: self.powers[POWERS - count..].iter(),
+            folds: self.folds[POWERS - count..].iter(),
+            acc: Acc::new(),
+        }
     }
 
     pub(crate) fn blocks(&self, y: &mut [u8; 16], blocks: &[[u8; 16]]) {
         // SAFETY: a `Key` exists only after the feature check in `new`.
-        unsafe { update(&self.powers, y, blocks) }
+        unsafe { update(self, y, blocks) }
     }
 }
 
 impl Drop for Key {
     fn drop(&mut self) {
         zeroize::bytes(self.powers.as_flattened_mut());
+        zeroize::bytes(self.folds.as_flattened_mut());
     }
 }
 
 #[inline]
 #[target_feature(enable = "pclmulqdq,ssse3")]
-fn load(bytes: &[u8; 16]) -> __m128i {
+pub(crate) fn load(bytes: &[u8; 16]) -> __m128i {
     // SAFETY: `bytes` is a valid 16-byte reference; unaligned load.
     unsafe { _mm_loadu_si128(bytes.as_ptr().cast()) }
 }
 
 #[inline]
 #[target_feature(enable = "pclmulqdq,ssse3")]
-fn store(bytes: &mut [u8; 16], value: __m128i) {
+pub(crate) fn store(bytes: &mut [u8; 16], value: __m128i) {
     // SAFETY: `bytes` is a valid, writable 16-byte reference; unaligned store.
     unsafe { _mm_storeu_si128(bytes.as_mut_ptr().cast(), value) }
 }
 
 #[inline]
 #[target_feature(enable = "pclmulqdq,ssse3")]
-fn reverse(value: __m128i) -> __m128i {
+pub(crate) fn reverse(value: __m128i) -> __m128i {
     _mm_shuffle_epi8(
         value,
         _mm_set_epi8(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15),
@@ -80,16 +146,17 @@ fn swap(value: __m128i) -> __m128i {
     _mm_shuffle_epi32::<0x4e>(value)
 }
 
-struct Acc {
-    lo: __m128i,
-    mid: __m128i,
-    hi: __m128i,
+#[derive(Clone, Copy)]
+pub(crate) struct Acc {
+    pub(crate) lo: __m128i,
+    pub(crate) mid: __m128i,
+    pub(crate) hi: __m128i,
 }
 
 impl Acc {
     #[inline]
     #[target_feature(enable = "pclmulqdq,ssse3")]
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             lo: _mm_setzero_si128(),
             mid: _mm_setzero_si128(),
@@ -99,7 +166,7 @@ impl Acc {
 
     #[inline]
     #[target_feature(enable = "pclmulqdq,ssse3")]
-    fn mul_add(&mut self, x: __m128i, h: __m128i, h_fold: __m128i) {
+    pub(crate) fn mul_add(&mut self, x: __m128i, h: __m128i, h_fold: __m128i) {
         self.lo = _mm_xor_si128(self.lo, _mm_clmulepi64_si128::<0x00>(x, h));
         self.hi = _mm_xor_si128(self.hi, _mm_clmulepi64_si128::<0x11>(x, h));
         self.mid = _mm_xor_si128(
@@ -110,7 +177,7 @@ impl Acc {
 
     #[inline]
     #[target_feature(enable = "pclmulqdq,ssse3")]
-    fn reduce(self) -> __m128i {
+    pub(crate) fn reduce(self) -> __m128i {
         let mid = _mm_xor_si128(self.mid, _mm_xor_si128(self.lo, self.hi));
         let low = _mm_xor_si128(self.lo, _mm_slli_si128::<8>(mid));
         let high = _mm_xor_si128(self.hi, _mm_srli_si128::<8>(mid));
@@ -136,45 +203,65 @@ fn dot(a: __m128i, b: __m128i) -> __m128i {
 }
 
 #[target_feature(enable = "pclmulqdq,ssse3")]
-fn compute_powers(h1: &[u8; 16], powers: &mut [[u8; 16]; WIDTH]) {
+fn compute_powers(h1: &[u8; 16], key: &mut Key) {
     let h = load(h1);
+    let count = if key.width == Width::Xmm {
+        WIDTH
+    } else {
+        POWERS
+    };
     let mut power = h;
-    store(&mut powers[0], h);
-    for slot in powers.iter_mut().skip(1) {
-        power = dot(power, h);
+    let slots = key.powers.iter_mut().zip(&mut key.folds).rev().take(count);
+    for (index, (slot, fold)) in slots.enumerate() {
+        if index != 0 {
+            power = dot(power, h);
+        }
         store(slot, power);
+        store(fold, fold_key(power));
     }
 }
 
-#[target_feature(enable = "pclmulqdq,ssse3")]
-fn update(powers: &[[u8; 16]; WIDTH], y_bytes: &mut [u8; 16], blocks: &[[u8; 16]]) {
-    let h: [__m128i; WIDTH] = core::array::from_fn(|index| load(&powers[index]));
-    let h_fold: [__m128i; WIDTH] = core::array::from_fn(|index| fold_key(h[index]));
-    let mut y = reverse(load(y_bytes));
+/// Blocks times descending powers, reduced once.
+pub(crate) struct Sum<'key> {
+    powers: core::slice::Iter<'key, [u8; 16]>,
+    folds: core::slice::Iter<'key, [u8; 16]>,
+    acc: Acc,
+}
 
-    let (groups, rest) = blocks.as_chunks::<WIDTH>();
-    for group in groups {
-        let mut acc = Acc::new();
-        for (index, block) in group.iter().enumerate() {
-            let mut x = reverse(load(block));
-            if index == 0 {
-                x = _mm_xor_si128(x, y);
-            }
-            acc.mul_add(x, h[WIDTH - 1 - index], h_fold[WIDTH - 1 - index]);
+impl Sum<'_> {
+    /// Adds the next block, byte-reversed; the running value belongs into the first one.
+    #[inline]
+    #[target_feature(enable = "pclmulqdq,ssse3")]
+    pub(crate) fn add(&mut self, block: __m128i) {
+        if let (Some(power), Some(fold)) = (self.powers.next(), self.folds.next()) {
+            self.acc.mul_add(block, load(power), load(fold));
         }
-        y = acc.reduce();
     }
-    if !rest.is_empty() {
-        let count = rest.len();
-        let mut acc = Acc::new();
-        for (index, block) in rest.iter().enumerate() {
-            let mut x = reverse(load(block));
-            if index == 0 {
-                x = _mm_xor_si128(x, y);
-            }
-            acc.mul_add(x, h[count - 1 - index], h_fold[count - 1 - index]);
+
+    #[inline]
+    #[target_feature(enable = "pclmulqdq,ssse3")]
+    pub(crate) fn reduce(self) -> __m128i {
+        self.acc.reduce()
+    }
+}
+
+/// Absorbs whole blocks into the byte-reversed GHASH value `y`.
+#[inline]
+#[target_feature(enable = "pclmulqdq,ssse3")]
+pub(crate) fn absorb(key: &Key, mut y: __m128i, blocks: &[[u8; 16]]) -> __m128i {
+    for group in blocks.chunks(WIDTH) {
+        let mut sum = key.sum(group.len());
+        for block in group {
+            sum.add(_mm_xor_si128(reverse(load(block)), y));
+            y = _mm_setzero_si128();
         }
-        y = acc.reduce();
+        y = sum.reduce();
     }
+    y
+}
+
+#[target_feature(enable = "pclmulqdq,ssse3")]
+fn update(key: &Key, y_bytes: &mut [u8; 16], blocks: &[[u8; 16]]) {
+    let y = absorb(key, reverse(load(y_bytes)), blocks);
     store(y_bytes, reverse(y));
 }

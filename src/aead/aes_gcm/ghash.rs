@@ -14,9 +14,9 @@
 use crate::zeroize;
 
 #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
-mod aarch64;
+pub(super) mod aarch64;
 #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
-mod x86_64;
+pub(super) mod x86_64;
 
 /// `x^128 = x^127 + x^126 + x^121 + 1` in POLYVAL's field: the constant that
 /// `mulX_POLYVAL` folds back in (RFC 8452 Appendix A).

@@ -184,7 +184,7 @@ fn apply_keystream_inner(
     }
 
     #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
-    if asm::is_available(buffer) {
+    if crate::cpu::vector_baseline() {
         asm::apply_keystream(key, nonce, counter, buffer);
         return Ok(());
     }
@@ -225,6 +225,33 @@ pub(crate) fn xor_and_authenticate<const OPEN: bool>(
     }
 }
 
+/// The length of the groups of [`xor_and_authenticate`].
+pub(crate) const FUSED_GROUP_LEN: usize = if cfg!(target_arch = "aarch64") {
+    256
+} else {
+    512
+};
+
+/// Keystream blocks 0 to 3 of a message, at least the first `used` bytes. Vector code makes all
+/// four in about the time of one, and an AEAD needs block 0 for the key of its tag anyway.
+pub(crate) fn first_blocks(
+    key: &[u8; KEY_LEN],
+    nonce: &Nonce,
+    used: usize,
+    blocks: &mut [u8; 4 * BLOCK_LEN],
+) {
+    blocks.fill(0);
+    #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
+    if used > BLOCK_LEN && crate::cpu::neon() {
+        return asm::xor_four(key, &nonce.0, 0, blocks);
+    }
+    #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+    if crate::cpu::vector_baseline() {
+        return asm::xor_four(key, &nonce.0, 0, blocks);
+    }
+    apply_keystream_portable(key, &nonce.0, 0, &mut blocks[..used]);
+}
+
 fn apply_keystream_portable(
     key: &[u8; KEY_LEN],
     nonce: &[u8; NONCE_LEN],
@@ -253,6 +280,15 @@ fn block(key: &[u8; KEY_LEN], counter: u32, nonce: &[u8; NONCE_LEN]) -> [u8; BLO
     #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
     if crate::cpu::neon() {
         return asm::block(key, counter, nonce);
+    }
+    #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+    if crate::cpu::vector_baseline() {
+        let mut blocks = [0u8; 4 * BLOCK_LEN];
+        asm::xor_four(key, nonce, counter, &mut blocks);
+        let mut first = [0u8; BLOCK_LEN];
+        first.copy_from_slice(&blocks[..BLOCK_LEN]);
+        zeroize::bytes(&mut blocks);
+        return first;
     }
     portable::block(key, counter, nonce)
 }

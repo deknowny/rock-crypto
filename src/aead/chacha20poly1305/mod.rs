@@ -84,12 +84,22 @@ impl Key {
     fn seal_core(&self, nonce: Nonce, aad: &[u8], in_out: &mut [u8]) -> Result<Tag, Error> {
         check_len(in_out)?;
         let len = in_out.len();
-        let mut poly = start_tag(self.poly1305_key(nonce), aad);
-        let done = chacha20::xor_and_authenticate::<false>(&self.0, &nonce, 1, in_out, &mut poly);
-        let rest = &mut in_out[done..];
-        chacha20::apply_keystream(self.0, nonce, counter_after(done), rest)
-            .map_err(|_| Error::TooLong)?;
-        poly.update(rest);
+        let mut first = [0u8; FIRST_BLOCKS];
+        let used = chacha20::BLOCK_LEN + start_len(len);
+        chacha20::first_blocks(&self.0, &nonce, used, &mut first);
+        let mut poly = start_tag(poly1305_key(&first), aad);
+        let (start, rest) = in_out.split_at_mut(start_len(len));
+        xor_bytes(start, &first[chacha20::BLOCK_LEN..]);
+        poly.update(start);
+        let counter = counter_after(start.len());
+        let done =
+            chacha20::xor_and_authenticate::<false>(&self.0, &nonce, counter, rest, &mut poly);
+        let rest = &mut rest[done..];
+        if !rest.is_empty() {
+            chacha20::apply_keystream(self.0, nonce, counter_after(start.len() + done), rest)
+                .map_err(|_| Error::TooLong)?;
+            poly.update(rest);
+        }
         Ok(finish_tag(poly, aad.len(), len))
     }
 
@@ -129,29 +139,63 @@ impl Key {
     ) -> Result<(), Error> {
         check_len(in_out)?;
         let len = in_out.len();
-        let mut poly = start_tag(self.poly1305_key(nonce), aad);
+        let mut first = [0u8; FIRST_BLOCKS];
+        let used = chacha20::BLOCK_LEN + start_len(len);
+        chacha20::first_blocks(&self.0, &nonce, used, &mut first);
+        let mut poly = start_tag(poly1305_key(&first), aad);
+        let start = start_len(len);
+        poly.update(&in_out[..start]);
         // Each group is hashed before it is decrypted. Until the comparison
         // below the plaintext stays inside this function.
-        let done = chacha20::xor_and_authenticate::<true>(&self.0, &nonce, 1, in_out, &mut poly);
-        poly.update(&in_out[done..]);
+        let done = chacha20::xor_and_authenticate::<true>(
+            &self.0,
+            &nonce,
+            counter_after(start),
+            &mut in_out[start..],
+            &mut poly,
+        );
+        poly.update(&in_out[start + done..]);
         let expected = finish_tag(poly, aad.len(), len);
         if !crate::constant_time_eq(expected.as_bytes(), tag.as_bytes()) {
             in_out.fill(0);
             return Err(Error::AuthenticationFailed);
         }
-        chacha20::apply_keystream(self.0, nonce, counter_after(done), &mut in_out[done..])
+        xor_bytes(&mut in_out[..start], &first[chacha20::BLOCK_LEN..]);
+        let rest = &mut in_out[start + done..];
+        if rest.is_empty() {
+            return Ok(());
+        }
+        chacha20::apply_keystream(self.0, nonce, counter_after(start + done), rest)
             .map_err(|_| Error::TooLong)
     }
+}
 
-    /// Derives the one-time Poly1305 key from ChaCha20 block 0.
-    fn poly1305_key(&self, nonce: Nonce) -> poly1305::Key {
-        let mut block = chacha20::keystream_block(self.0, 0, nonce);
-        let mut key_bytes = [0u8; poly1305::KEY_LEN];
-        key_bytes.copy_from_slice(&block[..poly1305::KEY_LEN]);
-        zeroize::bytes(&mut block);
-        // The array is moved into the key, which wipes it on drop; the caller
-        // clears the stack with the local copy.
-        poly1305::Key::new(key_bytes)
+/// The key of the tag is the start of ChaCha20 block 0.
+fn poly1305_key(first: &[u8; FIRST_BLOCKS]) -> poly1305::Key {
+    let mut key_bytes = [0u8; poly1305::KEY_LEN];
+    key_bytes.copy_from_slice(&first[..poly1305::KEY_LEN]);
+    // The array is moved into the key, which wipes it on drop; the caller
+    // clears the stack with the local copy.
+    poly1305::Key::new(key_bytes)
+}
+
+/// The key of the tag and three blocks for the start of the payload.
+const FIRST_BLOCKS: usize = 4 * chacha20::BLOCK_LEN;
+
+/// How much of the payload to handle with the first keystream blocks: all of it when it fits,
+/// otherwise whole blocks that would not have filled a group of the vector kernels.
+fn start_len(len: usize) -> usize {
+    const MOST: usize = FIRST_BLOCKS - chacha20::BLOCK_LEN;
+    if len <= MOST {
+        return len;
+    }
+    let left = len % chacha20::FUSED_GROUP_LEN;
+    (left - left % chacha20::BLOCK_LEN).min(MOST)
+}
+
+fn xor_bytes(bytes: &mut [u8], keystream: &[u8]) {
+    for (byte, &key_byte) in bytes.iter_mut().zip(keystream) {
+        *byte ^= key_byte;
     }
 }
 
@@ -241,7 +285,7 @@ fn check_len_value(len: usize) -> Result<(), Error> {
 }
 
 /// The block counter of the payload byte `offset`, a multiple of the block
-/// length. The payload starts at counter 1.
+/// length (or the end of the payload). The payload starts at counter 1.
 fn counter_after(offset: usize) -> u32 {
     // At most 2^32 - 1 blocks (`check_len`). When the whole maximum is done,
     // the counter wraps to 0 and nothing is left to encrypt with it.
