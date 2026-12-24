@@ -543,10 +543,21 @@ impl<const L: usize> Modulus<L> {
         debug_assert_eq!(m0.wrapping_mul(inv), 1);
         let m0inv = inv.wrapping_neg();
 
-        // R^2 mod m by repeated modular doubling of 1, 2*BITS times. Public
-        // modulus, so the per-step comparison may branch.
-        let mut r2 = Uint::ONE;
-        for _ in 0..(2 * Uint::<L>::BITS) {
+        let mut modulus = Self {
+            m,
+            m0inv,
+            r2: Uint::ZERO,
+            one: Uint::ZERO,
+        };
+        // R^2 mod m. With x = R * 2^k, REDC(x * x) = R * 2^(2k), so doublings are needed only up
+        // to k = 64 * (the odd part of L), and log2 of the rest squarings bring k to 64 * L, which
+        // is R * R. The doublings start from the top bit of m: that power of two is below m, as m
+        // is odd and not one. Public modulus, so the per-step comparison may branch.
+        let squarings = L.trailing_zeros();
+        let top = m.bit_len_vartime() - 1;
+        let mut r2 = Uint::ZERO;
+        r2.limbs[top / 64] = 1 << (top % 64);
+        for _ in top..Uint::<L>::BITS + 64 * (L >> squarings) {
             let (doubled, carry) = r2.add_carry(&r2);
             let (reduced, borrow) = doubled.sub_borrow(&m);
             r2 = if carry == 1 || borrow == 0 {
@@ -555,13 +566,10 @@ impl<const L: usize> Modulus<L> {
                 doubled
             };
         }
-
-        let mut modulus = Self {
-            m,
-            m0inv,
-            r2,
-            one: Uint::ZERO,
-        };
+        for _ in 0..squarings {
+            r2 = modulus.mont_sqr(&r2);
+        }
+        modulus.r2 = r2;
         // R mod m = REDC(R^2 * 1).
         modulus.one = modulus.mont_mul(&r2, &Uint::ONE);
         Ok(modulus)

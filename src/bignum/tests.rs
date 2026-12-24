@@ -128,6 +128,58 @@ fn check_pow<const L: usize>(rng: &mut TestRng, m: &Uint<L>, exp_len: usize) {
     );
 }
 
+/// `R^2` and `R` mod m against num-bigint and against plain doubling, the way they were computed
+/// before.
+fn check_setup<const L: usize>(m: &Uint<L>) {
+    let modulus = Modulus::new(*m).unwrap();
+    let bm = big(m);
+    assert_eq!(big(&modulus.r2), (BigUint::one() << (128 * L)) % &bm);
+    assert_eq!(big(&modulus.one), (BigUint::one() << (64 * L)) % &bm);
+    let mut doubled = Uint::ONE;
+    for _ in 0..2 * Uint::<L>::BITS {
+        doubled = modulus.add_reduced(&doubled, &doubled);
+    }
+    assert_eq!(modulus.r2, doubled);
+}
+
+#[test]
+fn setup_matches_num_bigint_and_doubling() {
+    fn width<const L: usize>(rng: &mut TestRng, rounds: usize) {
+        let from = |value: BigUint| from_big::<L>(&value);
+        let top = || BigUint::one() << (64 * L - 1);
+        // The smallest modulus, the largest one, and both sides of the top bit.
+        check_setup(&Uint::<L>::from_u64(3));
+        check_setup(&Uint::<L>::from_u64(5));
+        check_setup(&Uint::<L>::from_limbs([u64::MAX; L]));
+        check_setup(&from(top() + 1u32));
+        check_setup(&from(top() - 1u32));
+        // Around a limb boundary.
+        if L > 1 {
+            check_setup(&from((BigUint::one() << 64) + 1u32));
+            check_setup(&from((BigUint::one() << 64) - 1u32));
+        }
+        for _ in 0..rounds {
+            // Of any length, then of the full one with the top bit set and clear.
+            let mut m = rng.odd_modulus::<L>();
+            check_setup(&m);
+            m.limbs[L - 1] |= 1 << 63;
+            check_setup(&m);
+            m.limbs[L - 1] = (m.limbs[L - 1] & !(1 << 63)) | (1 << 62);
+            check_setup(&m);
+        }
+    }
+    let mut rng = TestRng::new(0x5e70);
+    width::<1>(&mut rng, 200);
+    width::<2>(&mut rng, 200);
+    width::<3>(&mut rng, 200);
+    width::<4>(&mut rng, 200);
+    width::<5>(&mut rng, 100);
+    width::<6>(&mut rng, 100);
+    width::<32>(&mut rng, 20);
+    width::<48>(&mut rng, 10);
+    width::<64>(&mut rng, 10);
+}
+
 #[test]
 fn modular_ops_match_num_bigint_small_widths() {
     // Thousands of random cases at small widths keep the debug-mode test fast

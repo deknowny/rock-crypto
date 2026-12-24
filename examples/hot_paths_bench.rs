@@ -261,6 +261,13 @@ fn main() {
             key.verify_pss(rsa::Digest::Sha256, black_box(&message), &rsa_signature)
                 .expect("verify");
         });
+        // As in TLS, where a certificate's key checks one signature.
+        bench("rsa2048-load-and-pss-verify", 0, || {
+            rsa::PublicKey::from_be_bytes(black_box(&n), &e)
+                .expect("rsa key")
+                .verify_pss(rsa::Digest::Sha256, black_box(&message), &rsa_signature)
+                .expect("verify");
+        });
     }
 }
 
