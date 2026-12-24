@@ -133,10 +133,14 @@ fn hash(function: &Function, file: &Value, tally: &mut Tally) {
                 },
                 "MCT" => {
                     let mut seed = hex(case, "msg");
+                    // In this variant each message has the length of the first one.
+                    let fixed = (group["mctVersion"] == "alternate").then_some(seed.len());
                     for expected in list(case, "resultsArray") {
                         let mut last = vec![seed; function.chained];
                         for _ in 0..1000 {
-                            let next = (function.digest)(&last.concat());
+                            let mut message = last.concat();
+                            message.resize(fixed.unwrap_or(message.len()), 0);
+                            let next = (function.digest)(&message);
                             last.remove(0);
                             last.push(next);
                         }
