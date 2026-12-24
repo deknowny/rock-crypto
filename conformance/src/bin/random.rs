@@ -1,5 +1,5 @@
-//! Random and boundary inputs against OpenSSL and RustCrypto, which share no code:
-//! `random GROUP SECONDS SEED`.
+//! Random and boundary inputs against OpenSSL and RustCrypto, which share no code, and for SRP and
+//! DH against the formulas in big integers: `random GROUP SECONDS SEED`.
 //!
 //! Every value is either uniform or a boundary pattern: runs of 00 and ff, a few set bits, or a
 //! value next to a modulus. Threads take different streams of the same seed, and a failure prints
@@ -131,6 +131,56 @@ fn hashes(rng: &mut Rng) {
         finish
     );
 
+    let theirs = openssl::hash::hash(MessageDigest::sha224(), &data).unwrap();
+    assert_eq!(rock::sha2::sha224(&data)[..], theirs[..], "{data:02x?}");
+    // The output is also read in two parts, on either side of the rate or not.
+    let out_len = rng.len(700);
+    let out_cut = rng.below(out_len + 1);
+    macro_rules! check_xof {
+        ($name:ident) => {{
+            use sha3::digest::{ExtendableOutput, Update, XofReader};
+            let mut shake = rock::sha3::$name::new();
+            shake.absorb(&data[..cut]);
+            shake.absorb(&data[cut..]);
+            let mut ours = vec![0; out_len];
+            shake.squeeze(&mut ours[..out_cut]);
+            shake.squeeze(&mut ours[out_cut..]);
+            let mut theirs = vec![0; out_len];
+            let mut other = sha3::$name::default();
+            Update::update(&mut other, &data);
+            other.finalize_xof().read(&mut theirs);
+            assert_eq!(ours, theirs, "{data:02x?}");
+        }};
+    }
+    check_xof!(Shake128);
+    check_xof!(Shake256);
+
+    let blake_key: [u8; 32] = rng.array();
+    let context = "context ".repeat(rng.below(200));
+    // Enough for a tree of several levels.
+    let blake_len = rng.len(20_000);
+    let blake_data = rng.bytes(blake_len);
+    let blake_cut = rng.below(blake_len + 1);
+    for (mut ours, mut theirs) in [
+        (rock::blake3::Blake3::new(), blake3::Hasher::new()),
+        (
+            rock::blake3::Blake3::new_keyed(&blake_key),
+            blake3::Hasher::new_keyed(&blake_key),
+        ),
+        (
+            rock::blake3::Blake3::new_derive_key(&context),
+            blake3::Hasher::new_derive_key(&context),
+        ),
+    ] {
+        ours.update(&blake_data[..blake_cut]);
+        ours.update(&blake_data[blake_cut..]);
+        theirs.update(&blake_data);
+        let (mut out, mut other) = (vec![0; out_len], vec![0; out_len]);
+        ours.finish_into(&mut out);
+        theirs.finalize_xof().fill(&mut other);
+        assert_eq!(out, other, "{blake_len} bytes, cut at {blake_cut}");
+    }
+
     let key_len = rng.len(300);
     let key = rng.bytes(key_len);
     use hmac::Mac;
@@ -213,42 +263,136 @@ fn aead(rng: &mut Rng) {
         chapoly::Tag::new,
         |tag: &chapoly::Tag| *tag.as_bytes()
     );
+
+    let nonce: [u8; 24] = rng.array();
+    let ours = rock::aead::xchacha20poly1305::Key::new(key);
+    let mut sealed = message.clone();
+    let tag = ours
+        .seal_in_place_detached(&nonce, &aad, &mut sealed)
+        .unwrap();
+    let mut other = message.clone();
+    let other_tag = chacha20poly1305::XChaCha20Poly1305::new(&key.into())
+        .encrypt_in_place_detached(&nonce.into(), &aad, &mut other)
+        .unwrap();
+    assert_eq!((&sealed, &tag.as_bytes()[..]), (&other, &other_tag[..]));
+    let mut bad = [&sealed[..], tag.as_bytes()].concat();
+    ours.open_in_place_detached(&nonce, &aad, &mut sealed, &tag)
+        .unwrap();
+    assert_eq!(sealed, message);
+    bad[bit / 8] ^= 1 << (bit % 8);
+    let bad_tag = chapoly::Tag::new(bad.split_off(len).try_into().unwrap());
+    assert!(
+        ours.open_in_place_detached(&nonce, &aad, &mut bad, &bad_tag)
+            .is_err()
+    );
+    assert!(bad.iter().all(|&b| b == 0));
+}
+
+/// CBC without padding, which the short functions of the `openssl` crate cannot do.
+fn openssl_cbc(cipher: Cipher, key: &[u8], iv: &[u8], data: &[u8]) -> Vec<u8> {
+    let mut crypter = symm::Crypter::new(cipher, symm::Mode::Encrypt, key, Some(iv)).unwrap();
+    crypter.pad(false);
+    let mut out = vec![0; data.len() + 16];
+    let mut len = crypter.update(data, &mut out).unwrap();
+    len += crypter.finalize(&mut out[len..]).unwrap();
+    out.truncate(len);
+    out
 }
 
 fn blocks(rng: &mut Rng) {
     use ctr::cipher::{KeyIvInit, StreamCipher};
-    let key: [u8; 32] = rng.array();
+    use rock::aes::modes;
+    let long: [u8; 32] = rng.array();
+    let short: [u8; 16] = long[..16].try_into().unwrap();
     let iv: [u8; 16] = rng.array();
+    let double: [u8; 32] = rng.array();
     let len = rng.len(3000);
     let message = rng.bytes(len);
-    let cipher = rock::aes::Aes256::new(&key);
-    let mut ours = message.clone();
     let cut = rng.below(len + 1);
-    let mut stream = rock::aes::modes::Ctr::new(&cipher, &iv);
-    stream.apply_keystream(&mut ours[..cut]);
-    stream.apply_keystream(&mut ours[cut..]);
-    let mut theirs = message.clone();
-    ctr::Ctr128BE::<aes::Aes256>::new(&key.into(), &iv.into()).apply_keystream(&mut theirs);
-    assert_eq!(ours, theirs);
-    let third = symm::encrypt(Cipher::aes_256_ctr(), &key, Some(&iv), &message).unwrap();
-    assert_eq!(ours, third);
-
     let whole = &message[..len / 16 * 16];
-    let double: [u8; 32] = rng.array();
-    let mut ours = whole.to_vec();
-    rock::aes::modes::ige_encrypt(&cipher, &double, &mut ours).unwrap();
-    let mut theirs = vec![0; whole.len()];
-    let schedule = openssl::aes::AesKey::new_encrypt(&key).unwrap();
-    openssl::aes::aes_ige(
-        whole,
-        &mut theirs,
-        &schedule,
-        &mut double.clone(),
-        symm::Mode::Encrypt,
-    );
-    assert_eq!(ours, theirs);
-    rock::aes::modes::ige_decrypt(&cipher, &double, &mut ours).unwrap();
-    assert_eq!(ours, whole);
+    let cut_blocks = cut / 16 * 16;
+    let prefix = rng.below(130);
+    // The same keystream, reached from far before it.
+    let far = rng.next() >> (5 + rng.below(50)) << 4;
+    let far_iv = u128::from_be_bytes(iv).wrapping_sub(u128::from(far / 16));
+    macro_rules! check {
+        ($cipher:ident, $key:expr, $ctr:ident, $cbc:ident) => {{
+            let key = $key;
+            let cipher = rock::aes::$cipher::new(&key);
+            let mut ours = message.clone();
+            let mut stream = modes::Ctr::new(&cipher, &iv);
+            stream.apply_keystream(&mut ours[..cut]);
+            stream.apply_keystream(&mut ours[cut..]);
+            let mut theirs = message.clone();
+            ctr::Ctr128BE::<aes::$cipher>::new(&key.into(), &iv.into())
+                .apply_keystream(&mut theirs);
+            assert_eq!(ours, theirs);
+            let third = symm::encrypt(Cipher::$ctr(), &key, Some(&iv), &message).unwrap();
+            assert_eq!(ours, third);
+            let mut tail = message[cut..].to_vec();
+            modes::Ctr::new_at(&cipher, &iv, cut as u64).apply_keystream(&mut tail);
+            assert_eq!(tail, third[cut..], "from {cut}");
+            let mut tail = message[cut..].to_vec();
+            modes::Ctr::new_at(&cipher, &far_iv.to_be_bytes(), far + cut as u64)
+                .apply_keystream(&mut tail);
+            assert_eq!(tail, third[cut..], "from {far} + {cut}");
+
+            let mut ours = whole.to_vec();
+            let (head, tail) = ours.split_at_mut(cut_blocks);
+            let mut chain = iv;
+            modes::cbc_encrypt(&cipher, &mut chain, head).unwrap();
+            modes::cbc_encrypt(&cipher, &mut chain, tail).unwrap();
+            assert_eq!(ours, openssl_cbc(Cipher::$cbc(), &key, &iv, whole));
+            let (head, tail) = ours.split_at_mut(cut_blocks);
+            let mut chain = iv;
+            modes::cbc_decrypt(&cipher, &mut chain, head).unwrap();
+            modes::cbc_decrypt(&cipher, &mut chain, tail).unwrap();
+            assert_eq!(ours, whole);
+
+            modes::ige_encrypt(&cipher, &double, &mut ours).unwrap();
+            let mut theirs = vec![0; whole.len()];
+            let schedule = openssl::aes::AesKey::new_encrypt(&key).unwrap();
+            openssl::aes::aes_ige(
+                whole,
+                &mut theirs,
+                &schedule,
+                &mut double.clone(),
+                symm::Mode::Encrypt,
+            );
+            assert_eq!(ours, theirs);
+            modes::ige_decrypt(&cipher, &double, &mut ours).unwrap();
+            assert_eq!(ours, whole);
+            // Decryption with the hash of the plaintext after `prefix` other bytes.
+            let mut hash = rock::sha2::Sha256::new();
+            hash.update(&[7; 130][..prefix]);
+            modes::ige_decrypt_sha256(&cipher, &double, &mut theirs, &mut hash).unwrap();
+            assert_eq!(theirs, whole);
+            let hashed = [&[7; 130][..prefix], whole].concat();
+            let expected = openssl::hash::hash(MessageDigest::sha256(), &hashed).unwrap();
+            assert_eq!(hash.finish()[..], expected[..], "after {prefix} bytes");
+        }};
+    }
+    check!(Aes256, long, aes_256_ctr, aes_256_cbc);
+    check!(Aes128, short, aes_128_ctr, aes_128_cbc);
+
+    // ChaCha20 alone, often next to the end of its 32-bit counter, where rock refuses and
+    // OpenSSL starts again from zero.
+    let nonce: [u8; 12] = rng.array();
+    let counter = match rng.below(2) {
+        0 => u32::MAX - rng.below(60) as u32,
+        _ => rng.next() as u32,
+    };
+    let mut ours = message.clone();
+    let done = rock::chacha20::apply_keystream(long, nonce, counter, &mut ours);
+    let fits = u64::from(counter) + len.div_ceil(64) as u64 <= 1 << 32;
+    assert_eq!(done.is_ok(), fits, "{len} bytes from block {counter}");
+    let expected = if fits {
+        let iv = [&counter.to_le_bytes()[..], &nonce].concat();
+        symm::encrypt(Cipher::chacha20(), &long, Some(&iv), &message).unwrap()
+    } else {
+        message.clone()
+    };
+    assert_eq!(ours, expected, "{len} bytes from block {counter}");
 }
 
 fn curve25519(rng: &mut Rng) {
@@ -479,6 +623,339 @@ fn modexp(rng: &mut Rng) {
     assert_eq!(power, BigUint::from_bytes_be(&third.to_vec()));
 }
 
+/// `value` as `N` big-endian bytes.
+fn padded<const N: usize>(value: &BigUint) -> [u8; N] {
+    let digits = value.to_bytes_be();
+    let mut out = [0; N];
+    // Zero has the one digit 0.
+    out[N - digits.len()..].copy_from_slice(&digits);
+    out
+}
+
+/// The hashes for SRP. They are not the real ones: PBKDF2 would take all the time (the unit tests
+/// have it), and with real hashes `u`, `x` and `k` would never be next to 0 or 2^256. Both sides of
+/// the comparison use the same functions, so any function of the input will do.
+struct SrpHashes;
+
+impl rock::srp::SrpHash for SrpHashes {
+    fn sha256(&self, parts: &[&[u8]]) -> [u8; 32] {
+        use sha2::Digest;
+        let mut out: [u8; 32] = sha2::Sha256::digest(parts.concat()).into();
+        match out[31] % 16 {
+            0 => out.fill(0),
+            1 => out.fill(0xff),
+            2 => out[..24].fill(0xff),
+            3 => out[..31].fill(0),
+            _ => {}
+        }
+        out
+    }
+
+    fn pbkdf2_hmac_sha512(&self, password: &[u8], salt: &[u8], rounds: u32, out: &mut [u8; 64]) {
+        use sha2::Digest;
+        let rounds = rounds.to_be_bytes();
+        *out = sha2::Sha512::digest([password, salt, &rounds[..]].concat()).into();
+    }
+}
+
+/// The formulas of the module's documentation, written with `num-bigint`.
+struct SrpReference {
+    p: BigUint,
+    g: BigUint,
+    salts: [Vec<u8>; 2],
+    x: BigUint,
+}
+
+impl SrpReference {
+    fn hash(parts: &[&[u8]]) -> [u8; 32] {
+        rock::srp::SrpHash::sha256(&SrpHashes, parts)
+    }
+
+    fn new(p: &BigUint, g: u32, password: &[u8], salts: [Vec<u8>; 2]) -> Self {
+        let salted = |data: &[u8], salt: &[u8]| Self::hash(&[salt, data, salt]);
+        let ph1 = salted(&salted(password, &salts[0]), &salts[1]);
+        let mut long = [0; 64];
+        rock::srp::SrpHash::pbkdf2_hmac_sha512(&SrpHashes, &ph1, &salts[0], 100_000, &mut long);
+        let x = BigUint::from_bytes_be(&salted(&long, &salts[1]));
+        let (p, g) = (p.clone(), BigUint::from(g));
+        Self { p, g, salts, x }
+    }
+
+    fn verifier(&self) -> BigUint {
+        self.g.modpow(&self.x, &self.p)
+    }
+
+    /// k v, the part of B that the client subtracts.
+    fn masked_verifier(&self) -> BigUint {
+        let k = Self::hash(&[&padded::<256>(&self.p), &padded::<256>(&self.g)]);
+        BigUint::from_bytes_be(&k) * self.verifier() % &self.p
+    }
+
+    fn proof(&self, b: &BigUint, a: &BigUint) -> Result<([u8; 256], [u8; 32]), rock::srp::Error> {
+        use rock::srp::Error;
+        let zero = BigUint::from(0u8);
+        if *b == zero || *b >= self.p {
+            return Err(Error::PublicValueOutOfRange);
+        }
+        if *a == zero {
+            return Err(Error::ZeroPrivateExponent);
+        }
+        let public = self.g.modpow(a, &self.p);
+        if public == zero {
+            return Err(Error::DegenerateClientValue);
+        }
+        let (public, b_bytes) = (padded::<256>(&public), padded::<256>(b));
+        let u = BigUint::from_bytes_be(&Self::hash(&[&public, &b_bytes]));
+        if u == zero {
+            return Err(Error::ZeroScrambler);
+        }
+        let t = (b + &self.p - self.masked_verifier()) % &self.p;
+        if t == zero {
+            return Err(Error::DegenerateServerValue);
+        }
+        let s = t.modpow(&(a + u * &self.x), &self.p);
+        let k = Self::hash(&[&padded::<256>(&s)]);
+        let mut groups = Self::hash(&[&padded::<256>(&self.p)]);
+        for (left, right) in groups
+            .iter_mut()
+            .zip(Self::hash(&[&padded::<256>(&self.g)]))
+        {
+            *left ^= right;
+        }
+        let salts = [Self::hash(&[&self.salts[0]]), Self::hash(&[&self.salts[1]])];
+        let proof = Self::hash(&[&groups, &salts[0], &salts[1], &public, &b_bytes, &k]);
+        Ok((public, proof))
+    }
+}
+
+fn srp(rng: &mut Rng) {
+    use rock::srp::{Error, Group};
+    let telegram = BigUint::from_bytes_be(&rock::dh::TELEGRAM_PRIME);
+    let (p, g, group) = if rng.below(2) == 0 {
+        let group = rock::dh::Group::telegram(3).unwrap();
+        (telegram, 3, Group::from_dh_group(&group))
+    } else {
+        // Any odd modulus: the formulas do not need a prime.
+        let mut bytes: [u8; 256] = rng.array();
+        bytes[255] |= 1;
+        let p = BigUint::from_bytes_be(&bytes);
+        let g = 2 + rng.below(6) as u32;
+        if p < BigUint::from(100u8) {
+            return;
+        }
+        let group = Group::new_unvalidated(&bytes, g).unwrap();
+        (p, g, group)
+    };
+    let mut text = || {
+        let len = rng.len(200);
+        rng.bytes(len)
+    };
+    let (password, salts) = (text(), [text(), text()]);
+    let reference = SrpReference::new(&p, g, &password, salts);
+    let [salt1, salt2] = &reference.salts;
+    let verifier = rock::srp::password_verifier(&SrpHashes, &group, &password, salt1, salt2);
+    assert_eq!(verifier, padded::<256>(&reference.verifier()), "{p:x} {g}");
+
+    let mut b = if rng.below(8) == 0 {
+        // The one value that makes the server's part vanish.
+        reference.masked_verifier().to_bytes_be()
+    } else {
+        rng.near(&p, 256)
+    };
+    if rng.below(4) == 0 {
+        // The server may send it without the leading zeros.
+        b = BigUint::from_bytes_be(&b).to_bytes_be();
+    }
+    let a: [u8; 256] = rng.near(&p, 256).try_into().unwrap_or([0xff; 256]);
+    let ours = rock::srp::compute_proof(
+        &SrpHashes,
+        &group,
+        &password,
+        salt1,
+        salt2,
+        &b,
+        &rock::dh::PrivateExponent::from_bytes(a),
+    )
+    .map(|proof| (proof.a, proof.m1));
+    let expected = if b.len() > 256 {
+        Err(Error::InvalidPublicValueLength { got: b.len() })
+    } else {
+        reference.proof(&BigUint::from_bytes_be(&b), &BigUint::from_bytes_be(&a))
+    };
+    assert_eq!(
+        ours, expected,
+        "{p:x} {g} {password:02x?} {b:02x?} {a:02x?}"
+    );
+}
+
+/// The MTProto key exchange: the DH group with its range checks, and RSA without padding.
+fn dh(rng: &mut Rng) {
+    let p = BigUint::from_bytes_be(&rock::dh::TELEGRAM_PRIME);
+    let g = [3, 4, 7][rng.below(3)];
+    let group = rock::dh::Group::telegram(g).unwrap();
+    let low = BigUint::from(1u8) << 1984;
+    let high = &p - &low;
+    let allowed = |value: &BigUint| *value >= low && *value <= high;
+    let secret: [u8; 256] = rng.array();
+    let exponent = BigUint::from_bytes_be(&secret);
+    let key = rock::dh::PrivateExponent::from_bytes(secret);
+    let public = BigUint::from(g).modpow(&exponent, &p);
+    let expected = allowed(&public).then(|| padded::<256>(&public));
+    assert_eq!(group.public_value(&key).ok(), expected, "{secret:02x?}");
+    let peer = match rng.below(3) {
+        0 => rng.near(&p, 256),
+        1 => rng.near(&low, 256),
+        _ => rng.near(&high, 256),
+    };
+    let value = BigUint::from_bytes_be(&peer);
+    let shared = group.agree(&key, &peer).ok();
+    let expected = allowed(&value).then(|| padded::<256>(&value.modpow(&exponent, &p)));
+    assert_eq!(
+        shared.map(|shared| *shared.as_bytes()),
+        expected,
+        "{secret:02x?} {peer:02x?}"
+    );
+
+    let mut n: [u8; 256] = rng.array();
+    n[0] |= 0x80;
+    n[255] |= 1;
+    let modulus = BigUint::from_bytes_be(&n);
+    let e = match rng.below(3) {
+        0 => [3, 5, 17, 65_537, (1 << 33) - 1][rng.below(5)],
+        _ => (rng.next() >> (31 + rng.below(30))) | 1,
+    };
+    let key = rock::rsa_raw::PublicKey::from_be_bytes(&n, &e.to_be_bytes());
+    assert_eq!(key.is_ok(), e >= 3, "{e}");
+    let Ok(key) = key else {
+        return;
+    };
+    let block = rng.near(&modulus, 256);
+    let value = BigUint::from_bytes_be(&block);
+    let expected = (block.len() == 256 && value < modulus)
+        .then(|| padded::<256>(&value.modpow(&BigUint::from(e), &modulus)));
+    assert_eq!(
+        key.encrypt_raw(&block).ok(),
+        expected,
+        "{n:02x?} {e} {block:02x?}"
+    );
+}
+
+/// Signatures by OpenSSL, for moduli that are not a whole number of bytes or words too: PSS places
+/// its first byte by the exact number of bits.
+fn rsa(rng: &mut Rng) {
+    use openssl::pkey::Private;
+    use openssl::rsa::{Padding, Rsa};
+    use openssl::sign::RsaPssSaltlen;
+    const SIZES: [u32; 14] = [
+        2048, 2049, 2050, 2055, 2056, 2057, 2112, 3071, 3072, 3073, 3080, 4032, 4089, 4096,
+    ];
+    type Keys = [Option<PKey<Private>>; SIZES.len()];
+    thread_local! {
+        // Generation is slow, so a thread makes one key of each size, when it first needs it.
+        static KEYS: std::cell::RefCell<Keys> = const { std::cell::RefCell::new([const { None }; SIZES.len()]) };
+    }
+    let index = rng.below(SIZES.len());
+    let bits = SIZES[index];
+    let key = KEYS.with_borrow_mut(|keys| {
+        keys[index]
+            .get_or_insert_with(|| {
+                let e = BigNum::from_u32([3, 17, 257][index % 3]).unwrap();
+                PKey::from_rsa(Rsa::generate_with_e(bits, &e).unwrap()).unwrap()
+            })
+            .clone()
+    });
+    let parts = key.rsa().unwrap();
+    let (n, e) = (parts.n().to_vec(), parts.e().to_vec());
+    let ours = rock::rsa::PublicKey::from_be_bytes(&n, &e).unwrap();
+    assert_eq!(ours.bits(), bits as usize);
+    let (digest, theirs, digest_len) = [
+        (rock::rsa::Digest::Sha256, MessageDigest::sha256(), 32),
+        (rock::rsa::Digest::Sha384, MessageDigest::sha384(), 48),
+        (rock::rsa::Digest::Sha512, MessageDigest::sha512(), 64),
+    ][rng.below(3)];
+    let len = rng.len(300);
+    let message = rng.bytes(len);
+    let pss = rng.below(2) == 0;
+    let mut signer = Signer::new(theirs, &key).unwrap();
+    // rock takes only a salt as long as the digest.
+    let salt = match rng.below(3) {
+        0 => digest_len + rng.below(5) - 2,
+        _ => digest_len,
+    };
+    if pss {
+        signer.set_rsa_padding(Padding::PKCS1_PSS).unwrap();
+        signer
+            .set_rsa_pss_saltlen(RsaPssSaltlen::custom(salt as i32))
+            .unwrap();
+    }
+    let mut signature = signer.sign_oneshot_to_vec(&message).unwrap();
+    // The key is not a function of the seed, so a failure has to print it.
+    let input = format!("n {n:02x?} e {e:02x?} m {message:02x?} s {signature:02x?} {digest:?}");
+    let verify = |signature: &[u8]| {
+        if pss {
+            ours.verify_pss(digest, &message, signature).is_ok()
+        } else {
+            ours.verify_pkcs1v15(digest, &message, signature).is_ok()
+        }
+    };
+    let valid = !pss || salt == digest_len;
+    assert_eq!(verify(&signature), valid, "pss {pss}, salt {salt}, {input}");
+    let bit = rng.below(8 * signature.len());
+    signature[bit / 8] ^= 1 << (bit % 8);
+    assert!(!verify(&signature), "pss {pss}, bit {bit}, {input}");
+}
+
+fn mldsa(rng: &mut Rng) {
+    use ml_dsa::{B32, ExpandedSigningKey, MlDsa65};
+    /// Where the hint starts: 55 places and 6 row ends.
+    const HINT: usize = rock::mldsa::SIGNATURE_LEN - 61;
+    let seed: [u8; 32] = rng.array();
+    let key = ExpandedSigningKey::<MlDsa65>::from_seed(&B32::from(seed));
+    let public = key.verifying_key().encode();
+    let len = rng.len(300);
+    let message = rng.bytes(len);
+    let context_len = [0, 1, 255, rng.below(256)][rng.below(4)];
+    let context = rng.bytes(context_len);
+    let signature = key.sign_deterministic(&message, &context).unwrap().encode();
+    let ours = rock::mldsa::PublicKey::from_bytes(&public[..]).unwrap();
+    let verify = |signature: &[u8]| ours.verify(&message, &context, signature).is_ok();
+    assert!(
+        verify(&signature[..]),
+        "{seed:02x?} {message:02x?} {context:02x?}"
+    );
+
+    // Another encoding of the same hint, or any other bit: nothing but the signature passes.
+    let mut bad = signature[..].to_vec();
+    let ones = usize::from(bad[rock::mldsa::SIGNATURE_LEN - 1]);
+    match rng.below(5) {
+        0 if ones >= 2 => {
+            let first = rng.below(ones - 1);
+            bad.swap(HINT + first, HINT + first + 1);
+        }
+        1 if ones < 55 => bad[HINT + ones + rng.below(55 - ones)] = 1 + rng.below(255) as u8,
+        2 => {
+            let row = HINT + 55 + rng.below(6);
+            bad[row] = bad[row].wrapping_add(if rng.below(2) == 0 { 1 } else { 0xff });
+        }
+        3 => {
+            let bit = rng.below(8 * 61);
+            bad[HINT + bit / 8] ^= 1 << (bit % 8);
+        }
+        _ => {
+            let bit = rng.below(8 * bad.len());
+            bad[bit / 8] ^= 1 << (bit % 8);
+        }
+    }
+    if bad == signature[..] {
+        // Two equal places at the border of two rows.
+        return;
+    }
+    assert!(
+        !verify(&bad),
+        "{seed:02x?} {message:02x?} {context:02x?} {bad:02x?}"
+    );
+}
+
 const GROUPS: &[(&str, fn(&mut Rng))] = &[
     ("hashes", hashes),
     ("aead", aead),
@@ -488,6 +965,10 @@ const GROUPS: &[(&str, fn(&mut Rng))] = &[
     ("p384", nist_p384),
     ("mlkem", mlkem),
     ("modexp", modexp),
+    ("srp", srp),
+    ("dh", dh),
+    ("rsa", rsa),
+    ("mldsa", mldsa),
 ];
 
 fn main() {

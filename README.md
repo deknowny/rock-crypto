@@ -104,8 +104,8 @@ omit `asm` or enable `portable`.
 - `examples/` — benchmarks and dudect harnesses (run manually; noisy on shared machines)
 - `audit/` — per-primitive engineering notes: assembly review, constant-time and benchmark results
 - `ct-check/` — constant-time and memory-access checks of the compiled library
-- `conformance/` — Wycheproof, and random inputs against OpenSSL and RustCrypto
-- `fuzz/` — fuzzing of keys, ciphertexts and signatures
+- `conformance/` — Wycheproof, NIST ACVP, and random inputs against OpenSSL and RustCrypto
+- `fuzz/` — fuzzing of keys, ciphertexts and signatures, and of the assembly against portable code
 - `scripts/` — generators and checkers for constants and vectors
 
 ## Performance
@@ -178,8 +178,8 @@ Two checks, both in `ct-check/`:
 - **The compiled code** (`memcheck`): the secret-key operations run under Valgrind with the secrets
   marked as undefined memory, so every jump and every address that depends on a secret is reported.
   The only jumps allowed are on outcomes that are public anyway: a key out of range, a wrong tag, an
-  all-zero shared secret. CI repeats this on x86_64 and AArch64 Linux at `opt-level` 3, `s` and `z`,
-  with one codegen unit, with fat LTO, without assembly, and for x86-64-v3. It does not cover SRP,
+  all-zero shared secret, an SRP value that is zero. CI repeats this on x86_64 and AArch64 Linux at `opt-level` 3, `s` and `z`,
+  with one codegen unit, with fat LTO, without assembly, and for x86-64-v3. It does not cover
   other operating systems, or the instructions that Valgrind does not emulate (the x86 SHA
   extensions, the AArch64 SHA-3 instructions), nor variable-time instructions.
 - **The time** (`timing`): Welch's t between two classes of secrets, in the manual `bench.yml`
