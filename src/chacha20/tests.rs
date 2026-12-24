@@ -76,6 +76,7 @@ type Xor = fn(&State, &mut [u8]);
 
 /// Every kernel that this CPU can run, also those that the dispatch would not choose.
 fn kernels() -> Vec<(&'static str, Xor)> {
+    #[allow(unused_mut, reason = "not every target has a vector kernel")]
     let mut kernels: Vec<(&'static str, Xor)> = vec![("portable", portable::xor)];
     #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
     {

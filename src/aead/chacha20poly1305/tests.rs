@@ -126,6 +126,7 @@ macro_rules! either {
 
 /// Every way through a message on this CPU, also those that the dispatch would not choose.
 fn kernels() -> Vec<(&'static str, Crypt)> {
+    #[allow(unused_mut, reason = "not every target has a vector kernel")]
     let mut kernels: Vec<(&'static str, Crypt)> = vec![(
         "two passes",
         |open, key, nonce, aad, data| either!(open, two_passes[], key, nonce, aad, data),

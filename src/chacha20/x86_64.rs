@@ -155,39 +155,6 @@ fn round_avx512<const DIAGONAL: bool>(x: &mut Words) {
     }
 }
 
-/// The keystream of a group as words, and the counter after it.
-///
-/// # Safety
-///
-/// `ROL` requires AVX-512 F and VL.
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn keystream<const ROL: bool>(state: &mut State, side: &mut impl Side) -> Words {
-    let input = spread(state);
-    state[12] = state[12].wrapping_add(LANES as u32);
-    let mut x = input;
-    for pair in 0..ROUNDS / 2 {
-        if ROL {
-            // SAFETY: the caller guarantees the features, here and below.
-            unsafe { round_avx512::<false>(&mut x) };
-        } else {
-            round_avx2::<false>(&mut x);
-        }
-        side.round(2 * pair);
-        if ROL {
-            // SAFETY: see above.
-            unsafe { round_avx512::<true>(&mut x) };
-        } else {
-            round_avx2::<true>(&mut x);
-        }
-        side.round(2 * pair + 1);
-    }
-    for (word, start) in x.iter_mut().zip(&input) {
-        *word = _mm256_add_epi32(*word, *start);
-    }
-    x
-}
-
 /// Four words of each block: lane 0 of result `i` has them for block `i`, lane 1 for block `i + 4`.
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -228,7 +195,7 @@ fn output<const XOR: bool>(x: &Words, group: &mut Group) {
 }
 
 macro_rules! kernel {
-    ($name:ident, $permission:ident, $features:literal, $rol:literal) => {
+    ($name:ident, $permission:ident, $features:literal, $round:ident) => {
         mod $name {
             use super::*;
 
@@ -279,12 +246,30 @@ macro_rules! kernel {
                 }
             }
 
+            /// The keystream of a group as words, and the counter after it.
+            #[inline]
+            #[target_feature(enable = $features)]
+            fn keystream(state: &mut State, side: &mut impl Side) -> Words {
+                let input = spread(state);
+                state[12] = state[12].wrapping_add(LANES as u32);
+                let mut x = input;
+                for pair in 0..ROUNDS / 2 {
+                    $round::<false>(&mut x);
+                    side.round(2 * pair);
+                    $round::<true>(&mut x);
+                    side.round(2 * pair + 1);
+                }
+                for (word, start) in x.iter_mut().zip(&input) {
+                    *word = _mm256_add_epi32(*word, *start);
+                }
+                x
+            }
+
             #[inline(never)]
             #[target_feature(enable = $features)]
             fn start(state: &mut State, block_0: &State, out: &mut Group) -> [u8; 32] {
                 let mut block_0 = ScalarBlock::new(*block_0);
-                // SAFETY: this function has the features that `$rol` requires.
-                let x = unsafe { super::keystream::<$rol>(state, &mut block_0) };
+                let x = keystream(state, &mut block_0);
                 output::<false>(&x, out);
                 block_0.first_half()
             }
@@ -298,8 +283,7 @@ macro_rules! kernel {
                 out: &mut Group,
             ) {
                 let mut side = Beside::<PER_ROUND>::new(mac, waiting);
-                // SAFETY: this function has the features that `$rol` requires.
-                let x = unsafe { super::keystream::<$rol>(state, &mut side) };
+                let x = keystream(state, &mut side);
                 side.finish(mac);
                 output::<false>(&x, out);
             }
@@ -308,24 +292,22 @@ macro_rules! kernel {
             #[target_feature(enable = $features)]
             fn xor(state: &mut State, groups: &mut [Group]) {
                 for group in groups {
-                    // SAFETY: this function has the features that `$rol` requires.
-                    let x = unsafe { super::keystream::<$rol>(state, &mut Idle) };
+                    let x = keystream(state, &mut Idle);
                     output::<true>(&x, group);
                 }
             }
 
             #[inline(never)]
             #[target_feature(enable = $features)]
-            fn seal(
+            fn seal<'a>(
                 state: &mut State,
                 mac: &mut poly1305::State,
-                mut waiting: &[[u8; 16]],
-                groups: &mut [Group],
+                mut waiting: &'a [[u8; 16]],
+                groups: &'a mut [Group],
             ) {
                 for group in groups {
                     let mut side = Beside::<PER_ROUND>::new(mac, waiting);
-                    // SAFETY: this function has the features that `$rol` requires.
-                    let x = unsafe { super::keystream::<$rol>(state, &mut side) };
+                    let x = keystream(state, &mut side);
                     side.finish(mac);
                     output::<true>(&x, group);
                     waiting = group.as_flattened().as_chunks().0;
@@ -338,8 +320,7 @@ macro_rules! kernel {
                 for group in groups {
                     let mut side =
                         Beside::<PER_ROUND>::new(mac, group.as_flattened().as_chunks().0);
-                    // SAFETY: this function has the features that `$rol` requires.
-                    let x = unsafe { super::keystream::<$rol>(state, &mut side) };
+                    let x = keystream(state, &mut side);
                     side.finish(mac);
                     output::<true>(&x, group);
                 }
@@ -348,5 +329,5 @@ macro_rules! kernel {
     };
 }
 
-kernel!(avx2, Avx2, "avx2,bmi2", false);
-kernel!(avx512, Avx512Vl, "avx2,bmi2,avx512f,avx512vl", true);
+kernel!(avx2, Avx2, "avx2,bmi2", round_avx2);
+kernel!(avx512, Avx512Vl, "avx2,bmi2,avx512f,avx512vl", round_avx512);

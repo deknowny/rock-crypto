@@ -383,11 +383,11 @@ macro_rules! kernel {
 
             #[inline(never)]
             #[target_feature(enable = "neon")]
-            fn seal(
+            fn seal<'a>(
                 state: &mut State,
                 mac: &mut poly1305::State,
-                mut waiting: &[[u8; 16]],
-                groups: &mut [Group],
+                mut waiting: &'a [[u8; 16]],
+                groups: &'a mut [Group],
             ) {
                 for group in groups {
                     let mut side = Beside::<PER_ROUND>::new(mac, waiting);
