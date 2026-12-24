@@ -75,9 +75,6 @@ pub(crate) fn avx512_ifma() -> bool {
 #[cfg(target_arch = "aarch64")]
 #[inline]
 pub(crate) fn sve2() -> bool {
-    if option_env!("ROCK_LAB").is_some() {
-        return false;
-    }
     #[cfg(feature = "std")]
     {
         std::arch::is_aarch64_feature_detected!("sve2")

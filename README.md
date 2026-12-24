@@ -167,9 +167,9 @@ Takeaways:
   (Xeon 6975P-C), before and after: a new AES-256 key 0.83 → 0.94 µs, a new
   AES-256-GCM key 0.91 → 1.06 µs, X25519, P-256, P-384 and ML-KEM within 1%. ChaCha20-Poly1305 of
   64 B did not change by more than 1% there either.
-- ChaCha20-Poly1305 depends on the CPU, see the next table. The figures for it before 2026-12-23
-  were wrong: the benchmark also timed a copy and a checksum of the whole buffer. Apple Silicon has not
-  been measured again.
+- ChaCha20-Poly1305 depends on the CPU, see the next table; the x86_64 figure above is for a CPU
+  without AVX-512. The figures for it before 2026-12-23 were wrong: the benchmark also timed a copy
+  and a checksum of the whole buffer.
 
 ChaCha20-Poly1305, rock time / ring time in the same run, 2026-12-24, seal and open:
 
@@ -181,6 +181,11 @@ ChaCha20-Poly1305, rock time / ring time in the same run, 2026-12-24, seal and o
 | Neoverse N2 | SVE2 | 0.91, 0.92 | 0.91, 0.93 | 0.77, 0.64 | 0.81, 0.72 | 0.77, 0.70 | 0.78, 0.74 | 0.73, 0.73 |
 | Neoverse N2, SVE2 not used | NEON | 0.95, 0.95 | 0.95, 0.95 | 0.91, 0.75 | 1.01, 0.91 | 0.99, 0.92 | 1.01, 0.97 | 0.97, 0.97 |
 | Neoverse V3 | SVE2 | 0.65, 0.66 | 0.67, 0.69 | 0.63, 0.54 | 0.64, 0.54 | 0.61, 0.53 | 0.60, 0.57 | 0.57, 0.56 |
+| Apple M1 (virtual machine) | NEON | 1.19, 1.36 | 0.99, 1.17 | 1.15, 0.92 | 1.29, 1.04 | 1.25, 0.96 | 1.24, 1.00 | 1.16, 0.98 |
+
+The EPYC 7763 row was measured before two later changes, which the other rows include: less stack to
+clear for each length, and a kernel for two blocks. Times on the Apple machine vary by 10 to 20%
+between runs.
 
 ### Constant time
 

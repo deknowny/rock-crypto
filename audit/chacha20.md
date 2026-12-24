@@ -366,6 +366,9 @@ whole; blocks past those used are never read.
 - No branch or address depends on the key, the keystream or the data.
 - Tried and dropped: hashing two groups behind when sealing; groups of five, six
   and eight blocks on AArch64 (NEON with general registers, two sets of NEON
-  registers, and SVE2 with general registers).
+  registers, and SVE2 with general registers). Eight blocks with NEON were about
+  15% slower than four on Neoverse V3. On an Apple M1 they may be faster for
+  long messages, but the machine was too noisy to tell, and they needed more
+  stack than is cleared.
 - `aead_kernels_match_single_blocks`, `every_kernel_matches_ring_at_every_length`
   and `every_kernel_refuses_a_change_in_any_block` run every kernel the CPU has.
