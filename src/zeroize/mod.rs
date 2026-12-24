@@ -266,8 +266,35 @@ impl<const N: usize> Drop for ClearStack<N> {
     }
 }
 
+#[cfg(not(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64")))]
 #[inline(never)]
 fn clear_stack<const N: usize>() {
     let mut area = [0u8; N];
     core::hint::black_box(&mut area);
+}
+
+/// Plain stores: a call of the system's `memset` for one or two KiB took longer on an Apple M1
+/// than sealing a short message.
+#[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
+#[inline(never)]
+fn clear_stack<const N: usize>() {
+    const { assert!(N > 0 && N.is_multiple_of(64)) };
+    let mut area = [const { core::mem::MaybeUninit::<u8>::uninit() }; N];
+    // SAFETY: writes the `N` bytes of `area`, 64 at a time, and `N` is a multiple of that. Base
+    // AArch64 instructions and general registers only.
+    unsafe {
+        core::arch::asm!(
+            "2:",
+            "stp xzr, xzr, [{at}]",
+            "stp xzr, xzr, [{at}, #16]",
+            "stp xzr, xzr, [{at}, #32]",
+            "stp xzr, xzr, [{at}, #48]",
+            "add {at}, {at}, #64",
+            "subs {left}, {left}, #64",
+            "b.ne 2b",
+            at = inout(reg) area.as_mut_ptr() => _,
+            left = inout(reg) N => _,
+            options(nostack),
+        );
+    }
 }

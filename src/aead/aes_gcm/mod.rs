@@ -110,6 +110,19 @@ fn crypt<const OPEN: bool>(
     if let Some(tag) = fused::crypt::<OPEN>(cipher, ghash, nonce, aad, in_out) {
         return tag;
     }
+    two_passes::<OPEN>(cipher, ghash, nonce, aad, in_out)
+}
+
+/// [`crypt`] without the one-pass kernels. Not inlined, so that its variables are not on the stack
+/// below them.
+#[inline(never)]
+fn two_passes<const OPEN: bool>(
+    cipher: &impl BlockCipher,
+    ghash: &ghash::Key,
+    nonce: &[u8; NONCE_LEN],
+    aad: &[u8],
+    in_out: &mut [u8],
+) -> [u8; TAG_LEN] {
     let mut tag = [0u8; TAG_LEN];
     if OPEN {
         tag = ghash.hash(aad, in_out);

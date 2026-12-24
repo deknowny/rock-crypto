@@ -82,6 +82,8 @@ fn message<const R: usize, const OPEN: bool>(
         encrypt_some::<R, 2>(round_keys, &mut x);
     } else if used <= 4 {
         encrypt_some::<R, 4>(round_keys, &mut x);
+    } else if used <= 6 {
+        encrypt_some::<R, 6>(round_keys, &mut x);
     } else {
         encrypt_some::<R, { 1 + LANES }>(round_keys, &mut x);
     }
@@ -170,12 +172,12 @@ fn encrypt_some<const R: usize, const N: usize>(
     round_keys: &RoundKeys,
     x: &mut [uint8x16_t; 1 + LANES],
 ) {
-    let mut lanes = [vdupq_n_u8(0); N];
-    for (lane, counter) in lanes.iter_mut().zip(x.iter()) {
-        *lane = vrev32q_u8(*counter);
+    if let Some(lanes) = x.first_chunk_mut::<N>() {
+        for lane in lanes.iter_mut() {
+            *lane = vrev32q_u8(*lane);
+        }
+        encrypt::<R, N>(round_keys, lanes);
     }
-    encrypt::<R, N>(round_keys, &mut lanes);
-    x[..N].copy_from_slice(&lanes);
 }
 
 #[inline]
