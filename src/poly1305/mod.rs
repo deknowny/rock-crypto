@@ -288,14 +288,15 @@ impl Context {
     /// accidentally finalized twice through this API.
     #[inline]
     #[must_use]
-    pub fn finish(self) -> Tag {
+    pub fn finish(mut self) -> Tag {
         let _clear = zeroize::ClearStack::<WORK_STACK>;
         self.finish_inner()
     }
 
-    /// [`Self::finish`] for the AEAD, which overwrites its stack itself.
+    /// [`Self::finish`] for the AEAD, which overwrites its stack itself. Takes a reference, because
+    /// a move leaves a copy. The context is of no use after this.
     #[inline(never)]
-    pub(crate) fn finish_inner(self) -> Tag {
+    pub(crate) fn finish_inner(&mut self) -> Tag {
         Tag(self.0.finish())
     }
 }

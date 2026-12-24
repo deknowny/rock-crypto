@@ -26,7 +26,8 @@ Hash contexts (`Sha256`, `Engine512`) wipe chaining values and buffered input
 on drop; `Digest` wipes its buffer. The usual caveats from `src/zeroize`
 apply: register copies, moves in the caller, and caller-owned key bytes are not
 covered. `Key::new`, `sign`, `Context::finish` and the HKDF functions also
-overwrite the stack they used; `Context::update` does not. `ct-check`
+overwrite the stack they used; `Context::update`, `Context::with_key` and
+`Key::clone` do not. `ct-check`
 (`residue`) looks there for the key, also combined with the pads, but not for
 the hash states.
 

@@ -15,7 +15,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use rock::aead::{aes_gcm, chacha20poly1305 as chapoly};
 use rock::aes::modes;
 use rock::sha2::{Sha256, Sha512};
-use rock::{aes, chacha20, dh, ecdh, ecdsa, ed25519, hkdf, hmac, mlkem, poly1305, srp, x25519};
+use rock::{
+    aes, chacha20, dh, ecdh, ecdsa, ed25519, hkdf, hmac, mlkem, poly1305, sha1, srp, x25519,
+};
 
 const DEPTH: usize = 256 * 1024;
 const REGISTERS: usize = 32 * 16;
@@ -78,13 +80,13 @@ fn copy_registers(out: &mut [u8; REGISTERS]) {
 
 /// Whether 8 bytes of memory are the piece, in either byte order of 64-bit or 32-bit words (hash
 /// functions read big-endian words), or one of its 32-bit words twice, which is how vector code
-/// spreads a key over the lanes.
+/// spreads a key over the lanes. Words below 2^16 are too common for the last rule.
 fn holds(window: &[u8], piece: &[u8]) -> bool {
     let (low, high) = window.split_at(4);
     window == piece
         || window.iter().eq(piece.iter().rev())
         || low.iter().eq(piece[..4].iter().rev()) && high.iter().eq(piece[4..].iter().rev())
-        || low == high && (low == &piece[..4] || low == &piece[4..])
+        || low == high && low[2..] != [0, 0] && (low == &piece[..4] || low == &piece[4..])
 }
 
 /// How many 8-byte pieces of `secret` are present in `memory`.
@@ -345,6 +347,11 @@ fn main() {
     check_part("poly1305 sign", &key, &with_limbs(&key), |s, _| {
         black_box(poly1305::sign(HeapKey(s), &[7; 100]));
     });
+    check_part("poly1305 context", &key, &with_limbs(&key), |s, _| {
+        let mut context = poly1305::Context::new(HeapKey(s));
+        context.update(&[7; 100]);
+        black_box(context.finish());
+    });
     check_part("hmac key sha256", &key, &with_pads(&key), |s, _| {
         black_box(&hmac::Key::<Sha256>::new(s));
     });
@@ -354,7 +361,12 @@ fn main() {
     check("hmac sign", &key, |s, _| {
         black_box(hmac::sign(&hmac::Key::<Sha256>::new(s), b"message"));
     });
-    check("hkdf extract", &key, |s, _| {
+    check_part("hmac sha1", &key, &with_pads(&key), |s, _| {
+        black_box(sha1::hmac_sha1(s, b"message"));
+    });
+    let prk = hmac::sign(&hmac::Key::<Sha256>::new(b"salt"), &key);
+    let part = [&key[..], &with_pads(prk.as_bytes())[..]].concat();
+    check_part("hkdf extract", &key, &part, |s, _| {
         black_box(&hkdf::extract::<Sha256>(b"salt", s));
     });
     check_part("hkdf expand", &key, &with_pads(&key), |s, out| {
@@ -429,6 +441,10 @@ fn main() {
         black_box(data);
     });
     // The round keys start with the key. The lengths reach every kernel and every kind of rest.
+    // The one-time key of Poly1305 is as secret as the key.
+    let key = secret(32);
+    let block = chacha20::keystream_block(HeapKey(&key), 0, [1; 12]);
+    let both = [&key[..], &with_limbs(&block[..32])[..]].concat();
     for len in LENGTHS {
         LEN.store(len, Ordering::Relaxed);
         check(&format!("aes256gcm seal {len}"), &secret(32), |s, out| {
@@ -455,9 +471,10 @@ fn main() {
             );
             out.clear();
         });
-        check(
+        check_part(
             &format!("chacha20poly1305 seal {len}"),
-            &secret(32),
+            &key,
+            &both,
             |s, out| {
                 out.resize(LEN.load(Ordering::Relaxed), 7);
                 let key = chapoly::Key::copy_from_slice(s);
@@ -467,9 +484,10 @@ fn main() {
                 out.clear();
             },
         );
-        check(
+        check_part(
             &format!("chacha20poly1305 open {len}"),
-            &secret(32),
+            &key,
+            &both,
             |s, out| {
                 out.resize(LEN.load(Ordering::Relaxed), 7);
                 let key = chapoly::Key::copy_from_slice(s);

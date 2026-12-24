@@ -27,8 +27,8 @@ mod tests;
 const IPAD: u8 = 0x36;
 const OPAD: u8 = 0x5c;
 
-/// Stack that one call uses, overwritten afterwards: copies of the hash states and the message
-/// schedule, which for SHA-512 is 640 bytes.
+/// Stack that one call uses, overwritten afterwards: copies of the hash states, the padded key and
+/// the message schedule. For SHA-512 they are estimated to take 1.6 KiB.
 pub(crate) const WORK_STACK: usize = 2048;
 
 /// A precomputed HMAC key for hash function `H`.
