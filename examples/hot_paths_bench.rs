@@ -4,7 +4,8 @@
 //!
 //! Prints one CSV row per case: `case,size,ns_per_op,mb_per_s,ops_per_s`.
 //! `ROCK_BENCH_MIN_MS` (default 300) sets the time per row, `ROCK_BENCH_ONLY`
-//! limits the run to cases whose name contains it. Run in release
+//! limits the run to cases whose name contains it or one of several parts separated by
+//! commas, `ROCK_BENCH_SIZES` replaces the payload sizes of the AEADs. Run in release
 //! mode; compare against `--no-default-features` for the portable paths.
 
 use std::hint::black_box;
@@ -28,7 +29,9 @@ fn min_time() -> Duration {
 
 /// Runs `op` for at least `min_time` (after a short warm-up) and prints a row.
 fn bench(case: &str, size: usize, mut op: impl FnMut()) {
-    if std::env::var("ROCK_BENCH_ONLY").is_ok_and(|only| !case.contains(&only)) {
+    if std::env::var("ROCK_BENCH_ONLY")
+        .is_ok_and(|only| !only.split(',').any(|part| case.contains(part)))
+    {
         return;
     }
     let warm = Instant::now();
@@ -64,7 +67,13 @@ fn bench(case: &str, size: usize, mut op: impl FnMut()) {
 
 fn main() {
     println!("case,size,ns_per_op,mb_per_s,ops_per_s");
-    let sizes = [2usize, 16, 100, 256, 1350, 16384];
+    let sizes: Vec<usize> = match std::env::var("ROCK_BENCH_SIZES") {
+        Ok(list) if !list.is_empty() => list
+            .split(',')
+            .map(|size| size.parse().expect("ROCK_BENCH_SIZES is a list of numbers"))
+            .collect(),
+        _ => vec![2, 16, 100, 256, 1350, 16384],
+    };
     let nonce = [7u8; 12];
     let aad = [0x17u8, 0x03, 0x03, 0x40, 0x11];
 

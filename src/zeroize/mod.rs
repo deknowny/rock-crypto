@@ -266,8 +266,76 @@ impl<const N: usize> Drop for ClearStack<N> {
     }
 }
 
+#[cfg(not(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64")))]
 #[inline(never)]
 fn clear_stack<const N: usize>() {
     let mut area = [0u8; N];
     core::hint::black_box(&mut area);
+}
+
+/// Zeroes whole cache lines, or uses plain stores where that is not available: a call of the
+/// system's `memset` for one or two KiB took longer on an Apple M1 than sealing a short message.
+#[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
+#[inline(never)]
+fn clear_stack<const N: usize>() {
+    #[repr(align(64))]
+    struct Lines<const N: usize>([core::mem::MaybeUninit<u8>; N]);
+
+    const { assert!(N > 0 && N.is_multiple_of(64)) };
+    let mut area = Lines([const { core::mem::MaybeUninit::<u8>::uninit() }; N]);
+    if zeroes_lines_of_64_bytes() {
+        // SAFETY: `DC ZVA` is permitted and zeroes the aligned 64 bytes around the address, all of
+        // them in `area`, whose `N` bytes are a multiple of that and aligned to it.
+        unsafe {
+            core::arch::asm!(
+                "2:",
+                "dc zva, {at}",
+                "add {at}, {at}, #64",
+                "subs {left}, {left}, #64",
+                "b.ne 2b",
+                at = inout(reg) area.0.as_mut_ptr() => _,
+                left = inout(reg) N => _,
+                options(nostack),
+            );
+        }
+    } else {
+        // SAFETY: writes the `N` bytes of `area`, 64 at a time, and `N` is a multiple of that.
+        // Base AArch64 instructions and general registers only.
+        unsafe {
+            core::arch::asm!(
+                "2:",
+                "stp xzr, xzr, [{at}]",
+                "stp xzr, xzr, [{at}, #16]",
+                "stp xzr, xzr, [{at}, #32]",
+                "stp xzr, xzr, [{at}, #48]",
+                "add {at}, {at}, #64",
+                "subs {left}, {left}, #64",
+                "b.ne 2b",
+                at = inout(reg) area.0.as_mut_ptr() => _,
+                left = inout(reg) N => _,
+                options(nostack),
+            );
+        }
+    }
+}
+
+/// `DCZID_EL0`: bits 0 to 3 are the logarithm of the block size in words of four bytes, bit 4
+/// prohibits `DC ZVA`. Without an operating system the memory may be of the Device type, for which
+/// the instruction faults. On an Apple M1 plain stores took less time.
+#[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
+#[inline(always)]
+fn zeroes_lines_of_64_bytes() -> bool {
+    if cfg!(any(target_os = "none", target_vendor = "apple", miri)) {
+        return false;
+    }
+    let id: u64;
+    // SAFETY: reads a register that every exception level may read.
+    unsafe {
+        core::arch::asm!(
+            "mrs {id}, dczid_el0",
+            id = out(reg) id,
+            options(nomem, nostack, preserves_flags, pure),
+        );
+    }
+    id & 0b1_1111 == 4
 }

@@ -81,16 +81,26 @@ fn counter_block(nonce: &[u8; NONCE_LEN], counter: u32) -> [u8; BLOCK_LEN] {
     block
 }
 
-/// Stack that sealing and opening use, overwritten afterwards: the kernels keep round keys, key
-/// powers and the keystream there. The frames of the wide kernels add up to about 2 KiB.
-const WORK_STACK: usize = 3072;
+const AARCH64: bool = cfg!(target_arch = "aarch64");
 
-/// Whether a payload of `len` bytes stays below the wide kernels, which only x86_64 has, and
-/// needs less stack.
-const fn is_short(len: usize) -> bool {
-    cfg!(target_arch = "aarch64") || len < 256
+/// Stack that sealing and opening use, overwritten afterwards: the kernels keep round keys, key
+/// powers and the keystream there. The frames of the wide kernels, which only x86_64 has, add up to
+/// about 2 KiB.
+const WORK_STACK: usize = if AARCH64 { 1024 } else { 3072 };
+
+/// Payloads up to this length take the kernel for short messages on AArch64 and stay below the wide
+/// kernels on x86_64. They need less stack.
+const fn short_most(open: bool) -> usize {
+    match (AARCH64, open) {
+        (true, true) => 256,
+        (true, false) => 127,
+        (false, _) => 255,
+    }
 }
-const SHORT_WORK_STACK: usize = 1536;
+const SHORT_WORK_STACK: usize = if AARCH64 { 640 } else { 1536 };
+
+/// Stack of the code without the one-pass kernels.
+const TWO_PASSES_WORK_STACK: usize = 3072;
 
 /// Encrypts or decrypts `in_out` and returns the tag over `aad` and the ciphertext. The caller
 /// has checked the length.
@@ -110,6 +120,20 @@ fn crypt<const OPEN: bool>(
     if let Some(tag) = fused::crypt::<OPEN>(cipher, ghash, nonce, aad, in_out) {
         return tag;
     }
+    let _clear = zeroize::ClearStack::<TWO_PASSES_WORK_STACK>;
+    two_passes::<OPEN>(cipher, ghash, nonce, aad, in_out)
+}
+
+/// [`crypt`] without the one-pass kernels. Not inlined, so that its variables are not on the stack
+/// below them.
+#[inline(never)]
+fn two_passes<const OPEN: bool>(
+    cipher: &impl BlockCipher,
+    ghash: &ghash::Key,
+    nonce: &[u8; NONCE_LEN],
+    aad: &[u8],
+    in_out: &mut [u8],
+) -> [u8; TAG_LEN] {
     let mut tag = [0u8; TAG_LEN];
     if OPEN {
         tag = ghash.hash(aad, in_out);
@@ -130,7 +154,7 @@ fn seal(
     in_out: &mut [u8],
 ) -> Result<Tag, Error> {
     check_len(in_out)?;
-    if is_short(in_out.len()) {
+    if in_out.len() <= short_most(false) {
         let _clear = zeroize::ClearStack::<SHORT_WORK_STACK>;
         return Ok(Tag(crypt::<false>(cipher, ghash, nonce, aad, in_out)));
     }
@@ -147,7 +171,7 @@ fn open(
     tag: &Tag,
 ) -> Result<(), Error> {
     check_len(in_out)?;
-    if is_short(in_out.len()) {
+    if in_out.len() <= short_most(true) {
         let _clear = zeroize::ClearStack::<SHORT_WORK_STACK>;
         return open_checked(cipher, ghash, nonce, aad, in_out, tag);
     }

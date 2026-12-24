@@ -133,9 +133,15 @@ portable code, and the tests compare the two.
   rests on the source, which has the same structure.
 - Memory: secrets that the compiler keeps on the stack are overwritten by
   `ClearStack` after the call. The frames of the wide kernels add up to about
-  2 KiB, so 3 KiB are cleared, and 1.5 KiB below 256 bytes and on AArch64, where
-  those kernels do not run. `ct-check` (`residue`) looks for the key after sealing and opening
-  at twelve lengths that reach every kernel.
+  2 KiB, so 3 KiB are cleared, and 1.5 KiB below 256 bytes, where those kernels
+  do not run. On AArch64 short messages, below 128 bytes to seal and up to 256
+  to open, have a kernel of their own with a small frame, for which 640 bytes
+  are enough; longer ones clear 1 KiB. For a short message clearing costs as much
+  as the encryption, so AArch64 zeroes whole cache lines with `DC ZVA` where
+  `DCZID_EL0` permits it for 64 bytes, else and on Apple systems it uses plain
+  stores, not `memset`.
+  `ct-check` (`residue`) looks for the key after sealing and opening at twelve
+  lengths that reach every kernel.
 - Unauthenticated plaintext: opening decrypts in the caller's buffer before the
   comparison, as ChaCha20-Poly1305 does. The buffer is borrowed exclusively
   until the function returns and is zeroed on failure.
@@ -146,10 +152,6 @@ portable code, and the tests compare the two.
   4324 to 1281 ns on an EPYC 9V45 (ZMM), 5511 to 2931 ns on an EPYC 7763 (YMM),
   5047 to 4504 ns on a Neoverse N2; 1350 bytes: 424 to 184, 565 to 328 and
   504 to 434 ns. Rough values; `bench.yml` with `compare` repeats them.
-- Open: on a virtual Apple M1 AES-256-GCM seal of up to 256 bytes was slower than
-  two passes (106 to 141 ns at 256 bytes), while 1350 bytes and more were faster.
-  Clearing the stack, which the two passes did not do, explains a part. To be
-  measured on hardware.
 - Tests: all lengths to 1200 bytes and around larger groups, for both key sizes
   and each width the CPU has, against the portable code and ring, sealed and
   opened; a forged byte in every block; Wycheproof and random inputs against
