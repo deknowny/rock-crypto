@@ -135,6 +135,20 @@ fn encryption(data: &mut [u8], aad: &[u8], message: &[u8]) {
     modes::ige_encrypt(&cipher, &[2; 32], blocks).unwrap();
     modes::ige_decrypt(&cipher, &[2; 32], blocks).unwrap();
     assert_eq!(blocks, &message[start..]);
+    // Decryption and hashing in one pass is a kernel of its own; the hash starts empty and with
+    // 32 bytes in its buffer, as MTProto does.
+    // Miri takes minutes for AES without instructions, and the kernel does not run there.
+    let kernels = !cfg!(miri) || cfg!(target_feature = "aes");
+    for prefix in [0, 32].into_iter().filter(|_| kernels) {
+        let mut hash = sha2::Sha256::new();
+        hash.update(&[8; 32][..prefix]);
+        let mut expected = hash.clone();
+        expected.update(&message[start..]);
+        modes::ige_encrypt(&cipher, &[2; 32], blocks).unwrap();
+        modes::ige_decrypt_sha256(&cipher, &[2; 32], blocks, &mut hash).unwrap();
+        assert_eq!(blocks, &message[start..]);
+        assert_eq!(hash.finish(), expected.finish());
+    }
 
     let chacha = || (chacha20::Key::new(key), chacha20::Nonce::new(nonce));
     let (k, n) = chacha();
@@ -147,6 +161,12 @@ fn encryption(data: &mut [u8], aad: &[u8], message: &[u8]) {
     let tag = gcm.seal_in_place_detached(&nonce, aad, data).unwrap();
     gcm.open_in_place_detached(&nonce, aad, data, &tag).unwrap();
     assert_eq!(data, message);
+    if kernels {
+        let gcm = aes_gcm::Aes128Gcm::new(&[6; 16]);
+        let tag = gcm.seal_in_place_detached(&nonce, aad, data).unwrap();
+        gcm.open_in_place_detached(&nonce, aad, data, &tag).unwrap();
+        assert_eq!(data, message);
+    }
     let poly = chapoly::Key::new(key);
     let nonce = chapoly::Nonce::new(nonce);
     let tag = poly.seal_in_place_detached(nonce, aad, data).unwrap();
