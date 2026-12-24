@@ -138,7 +138,8 @@ portable code, and the tests compare the two.
   to open, have a kernel of their own with a small frame, for which 640 bytes
   are enough; longer ones clear 1 KiB. For a short message clearing costs as much
   as the encryption, so AArch64 zeroes whole cache lines with `DC ZVA` where
-  `DCZID_EL0` permits it for 64 bytes, else with plain stores, not `memset`.
+  `DCZID_EL0` permits it for 64 bytes, else and on Apple systems it uses plain
+  stores, not `memset`.
   `ct-check` (`residue`) looks for the key after sealing and opening at twelve
   lengths that reach every kernel.
 - Unauthenticated plaintext: opening decrypts in the caller's buffer before the

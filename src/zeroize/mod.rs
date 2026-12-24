@@ -321,11 +321,11 @@ fn clear_stack<const N: usize>() {
 
 /// `DCZID_EL0`: bits 0 to 3 are the logarithm of the block size in words of four bytes, bit 4
 /// prohibits `DC ZVA`. Without an operating system the memory may be of the Device type, for which
-/// the instruction faults.
+/// the instruction faults. On an Apple M1 plain stores took less time.
 #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
 #[inline(always)]
 fn zeroes_lines_of_64_bytes() -> bool {
-    if cfg!(any(target_os = "none", miri)) {
+    if cfg!(any(target_os = "none", target_vendor = "apple", miri)) {
         return false;
     }
     let id: u64;
