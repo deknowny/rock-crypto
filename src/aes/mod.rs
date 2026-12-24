@@ -76,6 +76,10 @@ use sealed::Schedule;
 ))]
 pub(crate) use portable::RoundKeys;
 
+/// Stack that the operations on more than one block use, overwritten afterwards: x86_64 without
+/// AVX-512 has too few registers for all round keys and the blocks.
+const WORK_STACK: usize = 2048;
+
 impl Schedule {
     /// Expands a 16- or 32-byte key with the best available backend.
     #[inline(never)]
@@ -129,6 +133,16 @@ impl Schedule {
     }
 
     pub(crate) fn encrypt_blocks(&self, blocks: &mut [[u8; 16]]) {
+        if let [_] = blocks {
+            // All round keys and one block fit in the registers.
+            return self.encrypt_blocks_core(blocks);
+        }
+        let _clear = crate::zeroize::ClearStack::<WORK_STACK>;
+        self.encrypt_blocks_core(blocks);
+    }
+
+    #[inline(never)]
+    fn encrypt_blocks_core(&self, blocks: &mut [[u8; 16]]) {
         match &self.backend {
             Backend::Portable(sliced) => sliced.encrypt_blocks(blocks),
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
@@ -139,6 +153,16 @@ impl Schedule {
     }
 
     pub(crate) fn decrypt_blocks(&self, blocks: &mut [[u8; 16]]) {
+        if let [_] = blocks {
+            // All round keys and one block fit in the registers.
+            return self.decrypt_blocks_core(blocks);
+        }
+        let _clear = crate::zeroize::ClearStack::<WORK_STACK>;
+        self.decrypt_blocks_core(blocks);
+    }
+
+    #[inline(never)]
+    fn decrypt_blocks_core(&self, blocks: &mut [[u8; 16]]) {
         match &self.backend {
             Backend::Portable(sliced) => sliced.decrypt_blocks(blocks),
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
@@ -149,6 +173,12 @@ impl Schedule {
     }
 
     pub(crate) fn ige_encrypt(&self, iv: &[u8; 32], blocks: &mut [[u8; 16]]) {
+        let _clear = crate::zeroize::ClearStack::<WORK_STACK>;
+        self.ige_encrypt_core(iv, blocks);
+    }
+
+    #[inline(never)]
+    fn ige_encrypt_core(&self, iv: &[u8; 32], blocks: &mut [[u8; 16]]) {
         match &self.backend {
             Backend::Portable(sliced) => {
                 let (mut prev_c, mut prev_p) = split_iv(iv);
@@ -170,6 +200,12 @@ impl Schedule {
     }
 
     pub(crate) fn ige_decrypt(&self, iv: &[u8; 32], blocks: &mut [[u8; 16]]) {
+        let _clear = crate::zeroize::ClearStack::<WORK_STACK>;
+        self.ige_decrypt_core(iv, blocks);
+    }
+
+    #[inline(never)]
+    fn ige_decrypt_core(&self, iv: &[u8; 32], blocks: &mut [[u8; 16]]) {
         match &self.backend {
             Backend::Portable(sliced) => {
                 let (mut prev_c, mut prev_p) = split_iv(iv);
@@ -198,6 +234,17 @@ impl Schedule {
         groups: &mut [[u8; 64]],
         state: &mut [u32; 8],
     ) -> bool {
+        let _clear = crate::zeroize::ClearStack::<WORK_STACK>;
+        self.ige_decrypt_sha256_core(iv, groups, state)
+    }
+
+    #[inline(never)]
+    fn ige_decrypt_sha256_core(
+        &self,
+        iv: &[u8; 32],
+        groups: &mut [[u8; 64]],
+        state: &mut [u32; 8],
+    ) -> bool {
         match &self.backend {
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
             Backend::Aarch64(keys) => keys.ige_decrypt_sha256(iv, groups, state),
@@ -211,6 +258,12 @@ impl Schedule {
     }
 
     pub(crate) fn cbc_encrypt(&self, iv: &mut [u8; 16], blocks: &mut [[u8; 16]]) {
+        let _clear = crate::zeroize::ClearStack::<WORK_STACK>;
+        self.cbc_encrypt_core(iv, blocks);
+    }
+
+    #[inline(never)]
+    fn cbc_encrypt_core(&self, iv: &mut [u8; 16], blocks: &mut [[u8; 16]]) {
         match &self.backend {
             Backend::Portable(sliced) => {
                 for block in blocks {
@@ -227,6 +280,12 @@ impl Schedule {
     }
 
     pub(crate) fn cbc_decrypt(&self, iv: &mut [u8; 16], blocks: &mut [[u8; 16]]) {
+        let _clear = crate::zeroize::ClearStack::<WORK_STACK>;
+        self.cbc_decrypt_core(iv, blocks);
+    }
+
+    #[inline(never)]
+    fn cbc_decrypt_core(&self, iv: &mut [u8; 16], blocks: &mut [[u8; 16]]) {
         match &self.backend {
             Backend::Portable(sliced) => {
                 // Four ciphertext blocks are decrypted per bitsliced pass; the
@@ -251,6 +310,12 @@ impl Schedule {
 
     /// XORs keystream for counters `*counter..` into whole blocks.
     pub(crate) fn ctr_xor(&self, counter: &mut u128, blocks: &mut [[u8; 16]]) {
+        let _clear = crate::zeroize::ClearStack::<WORK_STACK>;
+        self.ctr_xor_core(counter, blocks);
+    }
+
+    #[inline(never)]
+    fn ctr_xor_core(&self, counter: &mut u128, blocks: &mut [[u8; 16]]) {
         match &self.backend {
             Backend::Portable(sliced) => {
                 for group in blocks.chunks_mut(4) {

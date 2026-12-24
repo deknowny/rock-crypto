@@ -232,7 +232,9 @@ impl<C: BlockCipher> Ctr<C> {
         }
 
         let (blocks, tail) = data.as_chunks_mut::<BLOCK_LEN>();
-        self.cipher.schedule().ctr_xor(&mut self.counter, blocks);
+        if !blocks.is_empty() {
+            self.cipher.schedule().ctr_xor(&mut self.counter, blocks);
+        }
         if !tail.is_empty() {
             self.refill();
             for (byte, &key_byte) in tail.iter_mut().zip(&self.stream) {

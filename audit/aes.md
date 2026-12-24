@@ -108,8 +108,9 @@ public offsets.
   each four-block group; portable CTR wipes its keystream group; IGE wipes the
   previous-plaintext copy.
 - `modes::Ctr` wipes its buffered keystream on drop and on `seek`.
-- Not wiped: vector registers and stack spills in the AArch64 kernels, values
-  moved by the compiler, and caller-owned keys/IVs/data.
+- The stack is overwritten after every operation on more than one block; `ct-check`
+  (`residue`) looks for the key there after each mode.
+- Not wiped: vector registers, and caller-owned keys/IVs/data.
 
 ## Tests
 

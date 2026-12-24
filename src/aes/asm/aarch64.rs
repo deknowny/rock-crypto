@@ -185,7 +185,7 @@ impl Drop for Keys {
 #[target_feature(enable = "aes")]
 fn load(block: &[u8; 16]) -> uint8x16_t {
     // Not through `u128`: that takes a pair of general registers, of which there are too few for
-    // all round keys, and the compiler then keeps some on the stack.
+    // all round keys.
     // SAFETY: `block` is a valid 16-byte reference; `vld1q_u8` has no alignment requirement.
     unsafe { vld1q_u8(block.as_ptr()) }
 }

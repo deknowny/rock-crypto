@@ -13,6 +13,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use rock::aead::{aes_gcm, chacha20poly1305 as chapoly};
+use rock::aes::modes;
 use rock::sha2::{Sha256, Sha512};
 use rock::{aes, chacha20, dh, ecdh, ecdsa, ed25519, hkdf, hmac, mlkem, srp, x25519};
 
@@ -329,6 +330,41 @@ fn main() {
         let mut data = [7u8; 9 * 16];
         cipher.as_ref().unwrap().encrypt_blocks(&mut data).unwrap();
         cipher.as_ref().unwrap().decrypt_blocks(&mut data).unwrap();
+        black_box(data);
+    });
+    // 21 blocks: the widest loops, the single blocks after them, and for the last case a SHA-256
+    // block that is not complete.
+    check("aes256 ige encrypt", &secret(32), |s, _| {
+        let cipher = aes::Aes256::from_slice(s);
+        let mut data = [7u8; 21 * 16];
+        modes::ige_encrypt(cipher.as_ref().unwrap(), &[1; 32], &mut data).unwrap();
+        black_box(data);
+    });
+    check("aes256 ige decrypt", &secret(32), |s, _| {
+        let cipher = aes::Aes256::from_slice(s);
+        let mut data = [7u8; 21 * 16];
+        modes::ige_decrypt(cipher.as_ref().unwrap(), &[1; 32], &mut data).unwrap();
+        black_box(data);
+    });
+    check("aes256 ige decrypt and sha256", &secret(32), |s, _| {
+        let cipher = aes::Aes256::from_slice(s);
+        let mut data = [7u8; 21 * 16];
+        let mut hash = Sha256::new();
+        modes::ige_decrypt_sha256(cipher.as_ref().unwrap(), &[1; 32], &mut data, &mut hash)
+            .unwrap();
+        black_box((data, hash.finish()));
+    });
+    check("aes256 cbc", &secret(32), |s, _| {
+        let cipher = aes::Aes256::from_slice(s);
+        let mut data = [7u8; 21 * 16];
+        modes::cbc_encrypt(cipher.as_ref().unwrap(), &mut [1; 16], &mut data).unwrap();
+        modes::cbc_decrypt(cipher.as_ref().unwrap(), &mut [1; 16], &mut data).unwrap();
+        black_box(data);
+    });
+    check("aes256 ctr", &secret(32), |s, _| {
+        let cipher = aes::Aes256::from_slice(s);
+        let mut data = [7u8; 21 * 16 + 5];
+        modes::Ctr::new(cipher.as_ref().unwrap(), &[1; 16]).apply_keystream(&mut data);
         black_box(data);
     });
     // The round keys start with the key. The lengths reach every kernel and every kind of rest.
