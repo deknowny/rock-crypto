@@ -84,8 +84,16 @@ jobs:
         with:
           persist-credentials: false
       - run: grep -m1 -E '^model name' /proc/cpuinfo || lscpu || sysctl -n machdep.cpu.brand_string
-      - run: cargo run --locked --release --example aead_ring_bench
-      - run: cargo run --locked --release --example aead_ring_bench --no-default-features --features asm
+      - name: every kernel of this CPU, and the machine code
+        run: |
+          show() {
+            objdump -d --no-show-raw-insn target/release/examples/aead_ring_bench |
+              awk '/^[0-9a-f]+ </ { on = /rock.*(chacha20|poly1305)/ } on' | cut -f 2-
+          }
+          cargo run --locked --release --example aead_ring_bench
+          show
+          cargo run --locked --release --example aead_ring_bench --no-default-features --features asm
+          show
 
   timing:
     if: inputs.what == 'timing'

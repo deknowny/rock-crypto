@@ -56,13 +56,13 @@ fn main() {
             size,
             [
                 &mut || {
-                    black_box(
+                    let _ = black_box(
                         ours.seal_in_place_detached(Nonce::new(NONCE), &AAD, black_box(&mut a))
                             .unwrap(),
                     );
                 },
                 &mut || {
-                    black_box(
+                    let _ = black_box(
                         theirs
                             .seal_in_place_separate_tag(
                                 ring_nonce(),
@@ -79,7 +79,7 @@ fn main() {
                 },
                 &mut || {
                     d.copy_from_slice(&sealed);
-                    black_box(
+                    let _ = black_box(
                         theirs
                             .open_in_place_separate_tag(
                                 ring_nonce(),
