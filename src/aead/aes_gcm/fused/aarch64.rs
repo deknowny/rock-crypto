@@ -42,7 +42,7 @@ pub(super) fn crypt<const OPEN: bool>(
 const SHORT_MOST: usize = 2 * LANES * 16;
 
 /// Messages of at most [`SHORT_MOST`] bytes. The mask of the tag is encrypted with the first eight
-/// blocks, the next eight while those are absorbed. The frame is small, so the caller has less
+/// blocks, the next eight, when sealing, while those are absorbed. The frame is small, so the caller has less
 /// stack to clear, which for such a message costs as much as the encryption.
 #[inline(never)]
 #[target_feature(enable = "aes")]
@@ -59,6 +59,10 @@ fn short<const R: usize, const OPEN: bool>(
 
     let (blocks, partial) = in_out.as_chunks_mut::<16>();
     let mut last = padded(partial);
+    if OPEN {
+        // The hash is one long chain, so it starts before the encryption.
+        y = finish(hash, y, blocks, &last, !partial.is_empty(), lengths);
+    }
     let total = blocks.len() + usize::from(!partial.is_empty());
     // Counter 1 is for the mask of the tag, 2 and up for the message.
     let mut x = [vreinterpretq_u8_u32(first); 1 + LANES];
@@ -72,24 +76,18 @@ fn short<const R: usize, const OPEN: bool>(
     let first_group = if total > LANES { LANES } else { 0 };
     let (start, blocks) = blocks.split_at_mut(first_group);
     if let Some(start) = start.first_chunk_mut::<LANES>() {
-        let mut next = stream;
-        for (step, lane) in next.iter_mut().enumerate() {
+        xor_group(start, &stream);
+        for (step, lane) in stream.iter_mut().enumerate() {
             let counter = advance(first, 2 + (LANES + step) as u32);
             *lane = vrev32q_u8(vreinterpretq_u8_u32(counter));
         }
-        if !OPEN {
-            xor_group(start, &stream);
-        }
-        y = encrypt_and_absorb::<R>(round_keys, hash, &mut next, y, start);
         if OPEN {
-            xor_group(start, &stream);
+            encrypt::<R, LANES>(round_keys, &mut stream);
+        } else {
+            y = encrypt_and_absorb::<R>(round_keys, hash, &mut stream, y, start);
         }
-        stream = next;
     }
     // At most eight blocks are left, the partial one included.
-    if OPEN {
-        y = finish(hash, y, blocks, &last, !partial.is_empty(), lengths);
-    }
     if let Some((group, _)) = blocks.split_first_chunk_mut::<LANES>() {
         xor_group(group, &stream);
     } else {
