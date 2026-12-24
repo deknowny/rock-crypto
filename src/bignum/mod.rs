@@ -574,8 +574,8 @@ impl<const L: usize> Modulus<L> {
         debug_assert_eq!(m0.wrapping_mul(inv), 1);
         let m0inv = inv.wrapping_neg();
         // The other words of -m^{-1}, by long division: each one makes a word of 1 + m_inv m zero.
-        let mut m_inv = [0; 4];
-        let mut rest = [1, 0, 0, 0];
+        let mut m_inv = [0u64; 4];
+        let mut rest = [1u64, 0, 0, 0];
         for i in 0..L.min(4) {
             m_inv[i] = rest[i].wrapping_mul(m0inv);
             let mut carry = 0;
