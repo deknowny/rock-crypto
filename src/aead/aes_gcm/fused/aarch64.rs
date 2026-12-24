@@ -68,10 +68,10 @@ fn short<const R: usize, const OPEN: bool>(
     encrypt_first::<R>(round_keys, &mut x, 1 + total);
     let [mask, mut stream @ ..] = x;
 
-    let mut blocks = blocks;
-    if total > LANES
-        && let Some((start, rest)) = blocks.split_first_chunk_mut::<LANES>()
-    {
+    // More than eight blocks: the first eight, then the rest.
+    let first_group = if total > LANES { LANES } else { 0 };
+    let (start, blocks) = blocks.split_at_mut(first_group);
+    if let Some(start) = start.first_chunk_mut::<LANES>() {
         let mut next = stream;
         for (step, lane) in next.iter_mut().enumerate() {
             let counter = advance(first, 2 + (LANES + step) as u32);
@@ -85,7 +85,6 @@ fn short<const R: usize, const OPEN: bool>(
             xor_group(start, &stream);
         }
         stream = next;
-        blocks = rest;
     }
     // At most eight blocks are left, the partial one included.
     if OPEN {
