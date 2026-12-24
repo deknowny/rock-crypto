@@ -17,7 +17,7 @@ pub(crate) const MOST_BLOCKS: usize = if cfg!(all(
 )) {
     17
 } else {
-    6
+    5
 };
 
 /// The kernels for one CPU. The variants for vector instructions exist only if the CPU has them:
@@ -111,9 +111,7 @@ impl Kernel {
         let (at_once, group) = match self {
             Self::Portable => (4, 4),
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
-            Self::Neon => (5, 4),
-            #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
-            Self::Sve2 => (5, 5),
+            Self::Neon | Self::Sve2 => (5, 4),
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
             Self::Sse2 => (4, 4),
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
@@ -170,9 +168,13 @@ impl Kernel {
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
             Self::Avx2 if used <= 4 => run!(lanes::avx2::four_blocks),
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+            Self::Avx2 if used <= 6 => run!(lanes::avx2::six_blocks),
+            #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
             Self::Avx2 => run!(lanes::avx2::some_blocks),
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
             Self::Avx512Vl | Self::Avx512 if used <= 4 => run!(lanes::avx512vl::four_blocks),
+            #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+            Self::Avx512Vl | Self::Avx512 if used <= 6 => run!(lanes::avx512vl::six_blocks),
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
             Self::Avx512 if used > 8 => run!(lanes::avx512::some_blocks),
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
@@ -222,7 +224,7 @@ impl Kernel {
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
             Self::Neon => run!(four),
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
-            Self::Sve2 => run!(xar_five),
+            Self::Sve2 => run!(xar),
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
             Self::Avx2 => run!(avx2),
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
