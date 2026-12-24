@@ -41,9 +41,9 @@ pub(super) fn crypt<const OPEN: bool>(
 /// The longest message for [`short`].
 const SHORT_MOST: usize = 2 * LANES * 16;
 
-/// Messages of at most [`SHORT_MOST`] bytes. The hash and the encryption are not interleaved: there
-/// is little to gain, and without the key powers in registers the frame is small. The caller has
-/// less stack to clear, which for such a message costs as much as the encryption.
+/// Messages of at most [`SHORT_MOST`] bytes. The mask of the tag is encrypted with the first eight
+/// blocks, the next eight while those are absorbed. The frame is small, so the caller has less
+/// stack to clear, which for such a message costs as much as the encryption.
 #[inline(never)]
 #[target_feature(enable = "aes")]
 fn short<const R: usize, const OPEN: bool>(
@@ -59,34 +59,47 @@ fn short<const R: usize, const OPEN: bool>(
 
     let (blocks, partial) = in_out.as_chunks_mut::<16>();
     let mut last = padded(partial);
-    if OPEN {
-        y = finish(hash, y, blocks, &last, !partial.is_empty(), lengths);
-    }
+    let total = blocks.len() + usize::from(!partial.is_empty());
     // Counter 1 is for the mask of the tag, 2 and up for the message.
     let mut x = [vreinterpretq_u8_u32(first); 1 + LANES];
     for (step, lane) in x.iter_mut().enumerate() {
         *lane = vreinterpretq_u8_u32(advance(first, 1 + step as u32));
     }
-    let total = blocks.len() + usize::from(!partial.is_empty());
     encrypt_first::<R>(round_keys, &mut x, 1 + total);
-    let mask = x[0];
-    let (start, rest) = blocks.split_at_mut(blocks.len().min(LANES));
-    for (block, &stream) in start.iter_mut().zip(&x[1..]) {
-        xor_into(block, stream);
-    }
-    let mut last_stream = x[1 + start.len() % LANES];
-    if total > LANES {
-        for (step, lane) in x.iter_mut().enumerate() {
-            *lane = vreinterpretq_u8_u32(advance(first, 2 + (LANES + step) as u32));
+    let [mask, mut stream @ ..] = x;
+
+    let mut blocks = blocks;
+    if total > LANES
+        && let Some((start, rest)) = blocks.split_first_chunk_mut::<LANES>()
+    {
+        let mut next = stream;
+        for (step, lane) in next.iter_mut().enumerate() {
+            let counter = advance(first, 2 + (LANES + step) as u32);
+            *lane = vrev32q_u8(vreinterpretq_u8_u32(counter));
         }
-        encrypt_first::<R>(round_keys, &mut x, total - LANES);
-        for (block, &stream) in rest.iter_mut().zip(&x) {
+        if !OPEN {
+            xor_group(start, &stream);
+        }
+        y = encrypt_and_absorb::<R>(round_keys, hash, &mut next, y, start);
+        if OPEN {
+            xor_group(start, &stream);
+        }
+        stream = next;
+        blocks = rest;
+    }
+    // At most eight blocks are left, the partial one included.
+    if OPEN {
+        y = finish(hash, y, blocks, &last, !partial.is_empty(), lengths);
+    }
+    if let Some((group, _)) = blocks.split_first_chunk_mut::<LANES>() {
+        xor_group(group, &stream);
+    } else {
+        for (block, &stream) in blocks.iter_mut().zip(&stream) {
             xor_into(block, stream);
         }
-        last_stream = x[rest.len() % LANES];
     }
     if !partial.is_empty() {
-        xor_into(&mut last, last_stream);
+        xor_into(&mut last, stream[blocks.len() % LANES]);
         let (used, padding) = last.split_at_mut(partial.len());
         partial.copy_from_slice(used);
         padding.fill(0);
@@ -95,6 +108,14 @@ fn short<const R: usize, const OPEN: bool>(
         y = finish(hash, y, blocks, &last, !partial.is_empty(), lengths);
     }
     tag(y, mask)
+}
+
+#[inline]
+#[target_feature(enable = "aes")]
+fn xor_group(group: &mut [[u8; 16]; LANES], stream: &[uint8x16_t; LANES]) {
+    for (block, &stream) in group.iter_mut().zip(stream) {
+        xor_into(block, stream);
+    }
 }
 
 /// The length block in the form of `reverse_halves`.
@@ -301,8 +322,52 @@ fn encrypt<const R: usize, const N: usize>(round_keys: &RoundKeys, x: &mut [uint
     }
 }
 
-/// Encrypts or decrypts groups of eight blocks and absorbs their ciphertext: a block in each of
-/// the rounds 1 to 8, the reduction in round 9.
+/// Encrypts eight counter blocks and absorbs eight blocks of ciphertext: a block in each of the
+/// rounds 1 to 8, the reduction in round 9.
+#[inline]
+#[target_feature(enable = "aes")]
+fn encrypt_and_absorb<const R: usize>(
+    round_keys: &RoundKeys,
+    hash: &Key,
+    x: &mut [uint8x16_t; LANES],
+    mut y: uint64x2_t,
+    source: &[[u8; 16]; LANES],
+) -> uint64x2_t {
+    let (powers, folds) = hash.operands();
+    let key = bytes(&round_keys[0]);
+    for lane in x.iter_mut() {
+        *lane = vaesmcq_u8(vaeseq_u8(*lane, key));
+    }
+    let mut acc = Acc::new();
+    middle_rounds!(R, ROUND, {
+        let key = bytes(&round_keys[ROUND]);
+        for lane in x.iter_mut() {
+            *lane = if ROUND == R - 1 {
+                vaeseq_u8(*lane, key)
+            } else {
+                vaesmcq_u8(vaeseq_u8(*lane, key))
+            };
+        }
+        if ROUND <= LANES {
+            let index = (ROUND - 1) % LANES;
+            let mut block = reverse_halves(load(&source[index]));
+            if index == 0 {
+                block = veorq_u64(block, y);
+            }
+            acc.mul_add(block, load(&powers[index]), load(&folds[index]));
+        }
+        if ROUND == LANES + 1 {
+            y = swap(acc.reduce());
+        }
+    });
+    let key = bytes(&round_keys[R]);
+    for lane in x.iter_mut() {
+        *lane = veorq_u8(*lane, key);
+    }
+    y
+}
+
+/// Encrypts or decrypts groups of eight blocks and absorbs their ciphertext.
 #[target_feature(enable = "aes")]
 fn groups_of_eight<const R: usize, const OPEN: bool>(
     round_keys: &RoundKeys,
@@ -311,7 +376,6 @@ fn groups_of_eight<const R: usize, const OPEN: bool>(
     mut y: uint64x2_t,
     groups: &mut [[[u8; 16]; LANES]],
 ) -> uint64x2_t {
-    let (powers, folds) = hash.operands();
     let mut next_counters = || {
         let mut x = [vdupq_n_u8(0); LANES];
         for (step, lane) in x.iter_mut().enumerate() {
@@ -332,35 +396,9 @@ fn groups_of_eight<const R: usize, const OPEN: bool>(
         let group = &mut rest[0];
         let source = if OPEN { &*group } else { &before[index - 1] };
         let mut x = next_counters();
-        let key = bytes(&round_keys[0]);
-        for lane in &mut x {
-            *lane = vaesmcq_u8(vaeseq_u8(*lane, key));
-        }
-        let mut acc = Acc::new();
-        middle_rounds!(R, ROUND, {
-            let key = bytes(&round_keys[ROUND]);
-            for lane in &mut x {
-                *lane = if ROUND == R - 1 {
-                    vaeseq_u8(*lane, key)
-                } else {
-                    vaesmcq_u8(vaeseq_u8(*lane, key))
-                };
-            }
-            if ROUND <= LANES {
-                let index = (ROUND - 1) % LANES;
-                let mut block = reverse_halves(load(&source[index]));
-                if index == 0 {
-                    block = veorq_u64(block, y);
-                }
-                acc.mul_add(block, load(&powers[index]), load(&folds[index]));
-            }
-            if ROUND == LANES + 1 {
-                y = swap(acc.reduce());
-            }
-        });
-        let key = bytes(&round_keys[R]);
+        y = encrypt_and_absorb::<R>(round_keys, hash, &mut x, y, source);
         for (lane, block) in x.into_iter().zip(group) {
-            xor_into(block, veorq_u8(lane, key));
+            xor_into(block, lane);
         }
     }
     if !OPEN && let Some(source) = groups.last() {
