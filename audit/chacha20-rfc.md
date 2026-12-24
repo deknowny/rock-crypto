@@ -16,6 +16,11 @@ block. The kernels use the first layout.
 units both limits are 28 cycles, so one group of four blocks is enough; a core with four units needs two groups.
 The two groups together have more values than there are registers, so some go through memory.
 
+The integer units have time left next to a group of four blocks. A round of one block is 48 instructions there (each
+rotated word goes into an addition next, and `ADD` cannot rotate its operand), and a block of the authenticator is
+about 20. Four integer units can do 112 in the 28 cycles of a round. The kernel for two vector units therefore
+computes a fifth block of the message on them.
+
 `XAR` of SVE2 is an XOR and a rotation in one instruction: 32 instructions per round and a chain of 16 cycles. On a
 Neoverse N2 `XAR` has one unit and the additions take the other: again both limits are the same, 16 cycles.
 
@@ -24,13 +29,12 @@ others, 64 per round. AVX-512VL has 32 registers and a rotation instruction, 48 
 
 **The authenticator** has a chain of some 10 to 13 cycles per block of 16 bytes on the integer units and only 6
 multiplications (see `poly1305-rfc.md`). Four blocks of ChaCha20 are 16 of its blocks, eight are 32. That is less than
-the 20 rounds take in all kernels, so it runs between the rounds: one or two blocks after each of the first 16 rounds.
+the 20 rounds take in all kernels, so it runs between the rounds, one or two blocks after each, until all are done.
 Nothing is gained by vectors for Poly1305 while this holds. It would not hold for registers of 512 bits, therefore the
 AVX-512 kernel uses 256.
 
 **The one-time key** is the block with counter 0. In the first group the integer units have no message to
-authenticate yet, because the key does not exist. They compute this block instead, and the vector kernel starts at counter 1,
-so that all groups begin at a multiple of the group size.
+authenticate yet, because the key does not exist. They compute this block instead, and the vector kernel starts at counter 1.
 
 ## Order of the work
 

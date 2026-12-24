@@ -8,7 +8,7 @@
 //! With SVE2 one instruction, `XAR`, does an XOR and a rotation. It works on the NEON registers as
 //! the low 128 bits of the SVE registers, whatever their length, so the rest of the code is the same.
 //!
-//! Between rounds the kernels run other work, given as a closure, on the integer units.
+//! Between rounds the kernels run other work, a [`Side`], on the integer units.
 //! `audit/chacha20-rfc.md` has the counts behind this.
 //!
 //! Constant time: additions, XORs, rotations by fixed distances and fixed permutations; addresses
