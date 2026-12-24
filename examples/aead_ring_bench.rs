@@ -2,7 +2,8 @@
 //!
 //! Prints the shortest time of many short runs for each: a shared machine only ever adds time.
 //! `ROCK_BENCH_SIZES` replaces the payload sizes. Opening includes a copy of the ciphertext in both.
-//! With `--no-default-features --features asm` an AArch64 build does not use SVE2.
+//! With `--no-default-features --features asm` an AArch64 build does not use SVE2, and here an x86_64
+//! build does not use AVX-512.
 
 use std::hint::black_box;
 use std::time::Instant;
@@ -30,6 +31,12 @@ fn fastest<const N: usize>(size: usize, mut operations: [&mut dyn FnMut(); N]) -
 }
 
 fn main() {
+    #[cfg(all(
+        target_arch = "x86_64",
+        feature = "asm",
+        not(any(feature = "std", feature = "portable"))
+    ))]
+    rock::backend::configure(rock::backend::Backend::Avx2).expect("the CPU has AVX2");
     let sizes: Vec<usize> = match std::env::var("ROCK_BENCH_SIZES") {
         Ok(list) if !list.is_empty() => list
             .split(',')

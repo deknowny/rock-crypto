@@ -171,19 +171,39 @@ pub(crate) trait Rows: Copy {
 /// Row `i` of two blocks in register `i`, one block in each lane.
 type TwoBlocks = [__m256i; 4];
 
-/// The four quarter rounds of both blocks.
-#[inline]
-#[target_feature(enable = "avx2")]
-fn rows_round_avx2(x: &mut TwoBlocks) {
-    round!(x, by_16, by_shifts::<12, 20>, by_8, by_shifts::<7, 25>, 0 1 2 3);
+/// The four quarter rounds of every block, one step after the other for all pairs: the CPU issues
+/// the oldest instructions first, and pair after pair the last one would fall behind.
+macro_rules! rows_round {
+    ($pairs:ident, $by_16:path, $by_12:path, $by_8:path, $by_7:path) => {
+        rows_round!($pairs, 0 1 3 $by_16);
+        rows_round!($pairs, 2 3 1 $by_12);
+        rows_round!($pairs, 0 1 3 $by_8);
+        rows_round!($pairs, 2 3 1 $by_7);
+    };
+    ($pairs:ident, $sum:literal $term:literal $other:literal $rotate:path) => {
+        for x in $pairs.iter_mut() {
+            x[$sum] = _mm256_add_epi32(x[$sum], x[$term]);
+        }
+        for x in $pairs.iter_mut() {
+            x[$other] = _mm256_xor_si256(x[$other], x[$sum]);
+        }
+        for x in $pairs.iter_mut() {
+            x[$other] = $rotate(x[$other]);
+        }
+    };
 }
 
-/// The four quarter rounds of both blocks.
+#[inline]
+#[target_feature(enable = "avx2")]
+fn rows_round_avx2<const PAIRS: usize>(x: &mut [TwoBlocks; PAIRS]) {
+    rows_round!(x, by_16, by_shifts::<12, 20>, by_8, by_shifts::<7, 25>);
+}
+
 #[inline]
 #[target_feature(enable = "avx2,avx512f,avx512vl")]
-fn rows_round_avx512(x: &mut TwoBlocks) {
+fn rows_round_avx512<const PAIRS: usize>(x: &mut [TwoBlocks; PAIRS]) {
     use _mm256_rol_epi32 as rol;
-    round!(x, rol::<16>, rol::<12>, rol::<8>, rol::<7>, 0 1 2 3);
+    rows_round!(x, rol::<16>, rol::<12>, rol::<8>, rol::<7>);
 }
 
 /// Moves the diagonals of the state into the columns.
@@ -363,12 +383,12 @@ macro_rules! kernel {
                 }
                 let mut x = start;
                 for _ in 0..ROUNDS / 2 {
+                    $rows_round(&mut x);
                     for x in &mut x {
-                        $rows_round(x);
                         diagonals_to_columns(x);
                     }
+                    $rows_round(&mut x);
                     for x in &mut x {
-                        $rows_round(x);
                         columns_to_diagonals(x);
                     }
                 }
