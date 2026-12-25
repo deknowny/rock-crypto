@@ -66,7 +66,7 @@ Not audited; not published. Licensed under MIT OR Apache-2.0.
   the XChaCha draft, without a look at other implementations; the former ones, for which other libraries had been studied, are
   removed, also where the entries above mention them. The public interface and XChaCha20-Poly1305 on top of it stay. New are kernels
   for AVX-512VL and SVE2. Up to 256 bytes the tag is compared before anything is decrypted.
-- ChaCha20-Poly1305 takes less time for messages of up to about 1.5 KB, most of all with AVX2, and for
+- ChaCha20-Poly1305 takes less time for messages of up to about 1.5 KB, most of all with AVX2, for one block with NEON, and for
   opening. Opening makes the keystream for the end of a message first.
 - A default build for big-endian AArch64 stops with an error: use the `portable` feature there.
 - Fixed: the time of P-256 and P-384 operations depended on the secret scalar in optimized builds.

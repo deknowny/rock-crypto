@@ -96,8 +96,8 @@ impl Best {
 /// Blocks of [`Few`] for [`Neon`].
 pub(crate) const FEW_BLOCKS: usize = 2;
 
-/// On the integer units, one after the other: a round of four blocks has a chain of 28 cycles here, and one
-/// of a single block 12.
+/// On the integer units, because a round of four blocks has a chain of 28 cycles here, and one of a
+/// single block 12.
 impl Few<FEW_BLOCKS> for Neon {
     #[inline]
     fn few(
@@ -108,9 +108,8 @@ impl Few<FEW_BLOCKS> for Neon {
         _: usize,
         out: &mut [[u8; BLOCK_LEN]; FEW_BLOCKS],
     ) {
-        for (counter, out) in [0, counter].into_iter().zip(out) {
-            portable::block(&initial_state(key, counter, nonce), out);
-        }
+        let inputs = [0, counter].map(|counter| initial_state(key, counter, nonce));
+        portable::two_blocks(&inputs, out);
     }
 }
 

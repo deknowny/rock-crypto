@@ -11,9 +11,7 @@
 //!
 //! The reference for the tests is `two_passes`.
 
-#[cfg(target_arch = "x86_64")]
-use super::give_or_compare;
-use super::{Key, Nonce, TAG_LEN, length_block};
+use super::{Key, Nonce, TAG_LEN, give_or_compare, length_block};
 use crate::chacha20::kernel::{Few, Kernel, xor_bytes};
 use crate::chacha20::{self, BLOCK_LEN};
 use crate::poly1305;
@@ -27,12 +25,9 @@ pub(super) use crate::chacha20::x86_64::Best;
 #[cfg(target_arch = "x86_64")]
 use crate::chacha20::x86_64::FEW_BLOCKS;
 
-/// Longest message for `short`, or on AArch64 for [`super::two_passes`]. One of the blocks has the one-time
-/// key.
+/// Longest message for [`short`]. One of the blocks has the one-time key. `little_stack` has the same
+/// number.
 pub(super) const SHORT_LEN: usize = (FEW_BLOCKS - 1) * BLOCK_LEN;
-/// The front end clears less stack for these.
-#[cfg(target_arch = "x86_64")]
-const _: () = assert!(super::SHORT_LEN == SHORT_LEN);
 
 /// [`super::crypt`] on the vector units.
 #[inline]
@@ -48,7 +43,7 @@ pub(super) fn crypt<const OPEN: bool>(
     #[cfg(target_arch = "aarch64")]
     match best {
         Best::Sve2(k) => message::<OPEN, 4, 0, _>(k, key, nonce, aad, in_out, tag),
-        Best::Neon(_) if is_short => super::two_passes::<OPEN>(key, nonce, aad, in_out, tag),
+        Best::Neon(k) if is_short => short::<OPEN, _>(k, key, nonce, aad, in_out, tag),
         Best::Neon(k) => {
             message::<OPEN, NEON_BLOCKS, FEW_BLOCKS, _>(k, key, nonce, aad, in_out, tag)
         }
@@ -80,7 +75,6 @@ fn authenticator(block_0: &[u8; BLOCK_LEN]) -> poly1305::State {
 
 /// The same as [`message`] for at most [`SHORT_LEN`] bytes: all of the keystream first. Opening
 /// decrypts only what has the right tag.
-#[cfg(target_arch = "x86_64")]
 #[inline(never)]
 pub(super) fn short<const OPEN: bool, K: Few<FEW_BLOCKS>>(
     kernel: K,

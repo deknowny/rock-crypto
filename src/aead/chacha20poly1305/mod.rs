@@ -149,20 +149,32 @@ const WORK_STACK: usize = if cfg!(rock_check_only_stack_use) {
     5120
 };
 
-/// The same for messages of up to [`SHORT_LEN`] bytes. x86_64 has a kernel with less stack for them, and
-/// their time is not much longer than that of clearing. Eight blocks of NEON use more than this.
-const SHORT_STACK: usize = if cfg!(target_arch = "x86_64") && !cfg!(rock_check_only_stack_use) {
+/// The same for short messages, see [`little_stack`].
+const SHORT_STACK: usize = if cfg!(rock_check_only_stack_use) {
+    128
+} else if cfg!(target_arch = "x86_64") {
     3072
 } else {
-    WORK_STACK
+    2048
 };
-const SHORT_LEN: usize = 5 * chacha20::BLOCK_LEN;
+
+/// Whether a message of `len` bytes needs only [`SHORT_STACK`]. The time of such a message is not much
+/// longer than that of clearing. It goes through `fused::short`, or on x86_64 without a vector kernel
+/// through [`two_passes`]. SVE2 has no kernel with less stack.
+#[inline]
+fn little_stack(len: usize) -> bool {
+    #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
+    let fits = len <= 64 && matches!(fused::Best::detect(), Some(fused::Best::Neon(_)));
+    #[cfg(not(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64")))]
+    let fits = len <= 320 && cfg!(target_arch = "x86_64");
+    fits
+}
 
 /// Runs an operation on a message of `len` bytes and overwrites the stack that it has used. The operation
 /// must be a call that is not inlined. One area for all of it: one inside another would end deeper.
 #[inline(always)]
 pub(super) fn clearing_stack<T>(len: usize, operation: impl FnOnce() -> T) -> T {
-    if len <= SHORT_LEN {
+    if little_stack(len) {
         let _clear = zeroize::ClearStack::<SHORT_STACK>;
         return operation();
     }

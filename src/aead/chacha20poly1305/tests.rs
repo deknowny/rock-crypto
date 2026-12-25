@@ -133,9 +133,15 @@ fn kernels() -> Vec<(&'static str, Crypt)> {
     )];
     #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
     {
-        use super::fused::message;
+        use super::fused::{message, short};
         use crate::chacha20::aarch64::{FEW_BLOCKS, Neon, Sve2};
         if Neon::detect().is_some() {
+            kernels.push(("two blocks", |open, key, nonce, aad, data, tag| {
+                if data.len() > fused::SHORT_LEN {
+                    return either!(open, two_passes[], key, nonce, aad, data, tag);
+                }
+                either!(open, short[, _], Neon::detect().unwrap(), key, nonce, aad, data, tag)
+            }));
             kernels.push(("neon4", |open, key, nonce, aad, data, tag| {
                 either!(open, message[, 4, FEW_BLOCKS, _], Neon::detect().unwrap(), key, nonce, aad, data, tag)
             }));

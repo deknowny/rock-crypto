@@ -24,6 +24,11 @@ computes a fifth block of the message on them.
 `XAR` of SVE2 is an XOR and a rotation in one instruction: 32 instructions per round and a chain of 16 cycles. On a
 Neoverse N2 `XAR` has one unit and the additions take the other: again both limits are the same, 16 cycles.
 
+A message of up to 64 bytes needs two blocks, and with NEON they are computed on the integer units, where a round is a chain
+of 12 cycles. One block uses 4 units of an Apple M1, which has 6: 48 instructions in 12 cycles. One after the other, two
+blocks take 24 cycles per round, and a round of each in turn 16. The 32 words do not fit into the registers. LLVM adds
+some 20 loads and stores to the 192 instructions of a double round, which go to other units.
+
 **x86_64.** Eight blocks per group. AVX2 needs a byte shuffle for the rotations by 16 and 8 and three instructions for the
 others, 64 per round. The 16 words and a temporary do not fit into 16 registers; with two quarter rounds after the other
 two, fewer words go through memory than with all four side by side. AVX-512VL has 32 registers and a rotation instruction, 48 per round, on registers of 256 bits.
@@ -79,9 +84,9 @@ every kernel.
 | | 64 B | 256 B | 1350 B | 16 KiB |
 | --- | --- | --- | --- | --- |
 | Neoverse V3, SVE2 (draft) | 0.75 / 0.76 | 0.70 / 0.59 | 0.59 / 0.55 | 0.57 / 0.57 |
-| Neoverse V3, NEON only (draft) | 0.90 / 0.89 | 0.95 / 0.79 | 0.94 / 0.87 | 0.93 / 0.91 |
+| Neoverse V3, NEON only (draft) | 0.70 / 0.73 | 0.95 / 0.79 | 0.94 / 0.87 | 0.93 / 0.91 |
 | Neoverse N2, SVE2 | 0.94 / 0.96 | 0.78 / 0.65 | 0.74 / 0.72 | 0.74 / 0.74 |
-| Neoverse N2, NEON only | 1.07 / 1.02 | 0.98 / 0.81 | 0.98 / 0.94 | 0.98 / 0.96 |
+| Neoverse N2, NEON only | 0.92 / 0.94 | 0.98 / 0.81 | 0.98 / 0.94 | 0.98 / 0.96 |
 | EPYC 9V45, AVX-512VL | 0.83 / 0.82 | 0.88 / 0.85 | 0.81 / 0.77 | 0.83 / 0.82 |
 | EPYC 7763, AVX2 | 0.98 / 0.98 | 1.01 / 1.02 | 0.97 / 1.02 | 0.97 / 0.96 |
 | Xeon 6975P-C, AVX-512VL, before | 1.04 / 1.03 | 1.19 / 1.16 | 0.95 / 1.05 | 0.96 / 0.95 |
@@ -98,6 +103,7 @@ day for short messages. No Xeon was measured after them. The changes are:
 - Another choice of the row that stays, see above: 2 to 3 % up to 192 bytes with AVX2.
 - The shorter chain of the authenticator: 3 % for short messages and up to 6 % for long ones.
 - Opening starts with the end: 5 to 10 % of 1350 bytes. If the rest is one block, 576 bytes take 28 % less with AVX2.
+- With NEON, two blocks on the integer units in turn and a smaller cleared area for up to 64 bytes.
 
 Clearing 3072 bytes takes 25 ns and 5120 bytes 40 ns on an EPYC 9V74, about 32 bytes per cycle, of 150 to 400 ns for messages of
 16 to 512 bytes. Only a smaller area would be faster. The other known reason why some sizes are still slower than ring on x86_64
@@ -123,14 +129,15 @@ included, so the crate itself uses less. "X" is XChaCha20-Poly1305, which has th
 | X, longer, AVX2 | 3912 | 3216 | 4144 | 4216 | 5120 |
 | X, longer, AVX-512VL | 3608 | 2472 | 3952 | 4200 | 5120 |
 | X, any length, portable on x86_64 | 964 | 932 | 1092 | 1128 | 3072 or 5120 |
+| X, up to 64 bytes, NEON | 1424 | 992 | 1256 | 1528 | 2048 |
 | X, NEON, 5 blocks | 2588 | 2616 | 3008 | 3368 | 5120 |
 | X, NEON, 8 blocks | 3720 | 3112 | 4168 | 4248 | 5120 |
 | X, any length, SVE2 | 1688 | 1752 | 2600 | 2888 | 5120 |
 | ChaCha20, AVX2, the most of all kernels | 2984 | 1608 | 2884 | 3160 | 4096 |
 | Poly1305, x86_64 or AArch64, the greater | 360 | 288 | 360 | 432 | 768 |
 
-With fat LTO and Rust 1.89 the longer messages take up to 4408 bytes. The
-smallest margins are therefore 712 bytes for the AEADs, 592 for their short messages on x86_64, 824 for ChaCha20 and 336 for
+With fat LTO and Rust 1.89 the longer messages take up to 4408 bytes, those of up to 64 bytes with NEON up to 1536. The
+smallest margins are therefore 712 bytes for the AEADs, 592 for their short messages on x86_64, 512 on AArch64, 824 for ChaCha20 and 336 for
 Poly1305. Another compiler can need more, which the check would show. Every public operation clears once: an area inside
 another one would start and end deeper. If the clearing is switched off for a test, the same search finds the key and
 nearly all of the keystream of a short message, for example 36 of 39 pieces for 200 bytes.
