@@ -5,6 +5,7 @@
 //! AES and carry-less multiplication instructions, XORs, additions of the public counter and
 //! fixed shuffles; branches and addresses depend on lengths alone.
 
+use core::arch::asm;
 use core::arch::x86_64::{
     __m128i, __m256i, __m512i, _mm_add_epi32, _mm_aesenc_si128, _mm_aesenclast_si128,
     _mm_set_epi32, _mm_set_epi64x, _mm_setzero_si128, _mm_xor_si128, _mm256_add_epi32,
@@ -25,6 +26,95 @@ use crate::aes::RoundKeys;
 
 /// Registers of blocks that go through the AES rounds together, of any width.
 const LANES: usize = 8;
+
+/// Constants of the `asm!` blocks, aligned for the operands of SSE instructions.
+#[repr(C, align(32))]
+struct Constants {
+    /// The order of [`reverse`], for each half of a register.
+    reverse: [[u8; 16]; 2],
+    /// The factor of the reduction.
+    fold: [[u64; 2]; 2],
+}
+
+static CONSTANTS: Constants = Constants {
+    reverse: [[15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0]; 2],
+    fold: [[0xc200_0000_0000_0000, 0]; 2],
+};
+
+/// The register of ciphertext that is multiplied in a middle round, or `LANES` for none: eight spread
+/// over nine or 13 rounds. The reduction follows in the last of them.
+const fn product(rounds: usize, round: usize) -> usize {
+    match (rounds, round) {
+        (10, 9) => LANES,
+        (10, _) => round - 1,
+        (_, 3 | 6 | 9 | 12 | 13) => LANES,
+        _ => round - 1 - round / 3,
+    }
+}
+
+/// One round for eight registers in an `asm!` block, with instructions for GHASH in the middle. From
+/// intrinsics the compiler makes code that takes one register after the other through all rounds, in
+/// which nearly every instruction waits for the one before.
+macro_rules! round128 {
+    ($x:ident, $keys:ident, $round:expr, [$($line:literal),* $(,)?], [$($operands:tt)*]) => {
+        asm!(
+            "movdqu {k}, [{keys} + {offset}]",
+            "aesenc {x0}, {k}",
+            "aesenc {x1}, {k}",
+            "aesenc {x2}, {k}",
+            "aesenc {x3}, {k}",
+            $($line,)*
+            "aesenc {x4}, {k}",
+            "aesenc {x5}, {k}",
+            "aesenc {x6}, {k}",
+            "aesenc {x7}, {k}",
+            keys = in(reg) $keys.as_ptr(),
+            offset = const 16 * $round,
+            k = out(xmm_reg) _,
+            x0 = inout(xmm_reg) $x[0],
+            x1 = inout(xmm_reg) $x[1],
+            x2 = inout(xmm_reg) $x[2],
+            x3 = inout(xmm_reg) $x[3],
+            x4 = inout(xmm_reg) $x[4],
+            x5 = inout(xmm_reg) $x[5],
+            x6 = inout(xmm_reg) $x[6],
+            x7 = inout(xmm_reg) $x[7],
+            $($operands)*
+            options(readonly, nostack, preserves_flags),
+        )
+    };
+}
+
+/// [`round128`] for registers of 256 bits.
+macro_rules! round256 {
+    ($x:ident, $keys:ident, $round:expr, [$($line:literal),* $(,)?], [$($operands:tt)*]) => {
+        asm!(
+            "vbroadcasti128 {k}, xmmword ptr [{keys} + {offset}]",
+            "vaesenc {x0}, {x0}, {k}",
+            "vaesenc {x1}, {x1}, {k}",
+            "vaesenc {x2}, {x2}, {k}",
+            "vaesenc {x3}, {x3}, {k}",
+            $($line,)*
+            "vaesenc {x4}, {x4}, {k}",
+            "vaesenc {x5}, {x5}, {k}",
+            "vaesenc {x6}, {x6}, {k}",
+            "vaesenc {x7}, {x7}, {k}",
+            keys = in(reg) $keys.as_ptr(),
+            offset = const 16 * $round,
+            k = out(ymm_reg) _,
+            x0 = inout(ymm_reg) $x[0],
+            x1 = inout(ymm_reg) $x[1],
+            x2 = inout(ymm_reg) $x[2],
+            x3 = inout(ymm_reg) $x[3],
+            x4 = inout(ymm_reg) $x[4],
+            x5 = inout(ymm_reg) $x[5],
+            x6 = inout(ymm_reg) $x[6],
+            x7 = inout(ymm_reg) $x[7],
+            $($operands)*
+            options(readonly, nostack, preserves_flags),
+        )
+    };
+}
 
 /// `round_keys` must come from the hardware schedule of a key with `rounds` rounds.
 pub(super) fn crypt<const OPEN: bool>(
@@ -255,24 +345,76 @@ fn groups128<const R: usize, const OPEN: bool>(
         for lane in &mut x {
             *lane = _mm_xor_si128(*lane, key);
         }
-        let mut acc = Acc::new();
+        let (mut lo, mut mid, mut hi) = (
+            _mm_setzero_si128(),
+            _mm_setzero_si128(),
+            _mm_setzero_si128(),
+        );
         middle_rounds!(R, ROUND, {
-            let key = load(&round_keys[ROUND]);
-            for lane in &mut x {
-                *lane = _mm_aesenc_si128(*lane, key);
-            }
-            if ROUND <= LANES {
-                let index = (ROUND - 1) % LANES;
-                let mut block = reverse(load(&source[index]));
-                if index == 0 {
-                    block = _mm_xor_si128(block, y);
+            if const { product(R, ROUND) == 0 } {
+                let first = y;
+                // SAFETY: reads the round key and the register with the number `product` of `source`, `powers`
+                // and `folds`, arrays of eight, the last two aligned as `Key` is. The caller has the features.
+                unsafe {
+                    round128!(x, round_keys, ROUND, [
+                        "movdqu {a}, [{source} + {at}]",
+                        "pshufb {a}, [{constants}]",
+                        "pxor {a}, {y}",
+                        "pshufd {mid}, {a}, 0x4e",
+                        "pxor {mid}, {a}",
+                        "movdqa {hi}, {a}",
+                        "pclmulqdq {a}, [{powers} + {at}], 0x00",
+                        "pclmulqdq {hi}, [{powers} + {at}], 0x11",
+                        "pclmulqdq {mid}, [{folds} + {at}], 0x00",
+                        "movdqa {lo}, {a}",
+                    ], [
+                    at = const 16 * (product(R, ROUND) % LANES),
+                    source = in(reg) source.as_ptr(),
+                    powers = in(reg) powers.as_ptr(),
+                    folds = in(reg) folds.as_ptr(),
+                    constants = in(reg) &raw const CONSTANTS.reverse,
+                    y = in(xmm_reg) first,
+                    a = out(xmm_reg) _,
+                    lo = out(xmm_reg) lo,
+                    mid = out(xmm_reg) mid,
+                    hi = out(xmm_reg) hi,
+                    ]);
                 }
-                acc.mul_add(block, load(&powers[index]), load(&folds[index]));
-            }
-            if ROUND == LANES + 1 {
-                y = acc.reduce();
+            } else if const { product(R, ROUND) < LANES } {
+                // SAFETY: as above.
+                unsafe {
+                    round128!(x, round_keys, ROUND, [
+                        "movdqu {a}, [{source} + {at}]",
+                        "pshufb {a}, [{constants}]",
+                        "pshufd {b}, {a}, 0x4e",
+                        "pxor {b}, {a}",
+                        "movdqa {c}, {a}",
+                        "pclmulqdq {c}, [{powers} + {at}], 0x00",
+                        "pclmulqdq {a}, [{powers} + {at}], 0x11",
+                        "pclmulqdq {b}, [{folds} + {at}], 0x00",
+                        "pxor {lo}, {c}",
+                        "pxor {hi}, {a}",
+                        "pxor {mid}, {b}",
+                    ], [
+                    at = const 16 * (product(R, ROUND) % LANES),
+                    source = in(reg) source.as_ptr(),
+                    powers = in(reg) powers.as_ptr(),
+                    folds = in(reg) folds.as_ptr(),
+                    constants = in(reg) &raw const CONSTANTS.reverse,
+                    a = out(xmm_reg) _,
+                    b = out(xmm_reg) _,
+                    c = out(xmm_reg) _,
+                    lo = inout(xmm_reg) lo,
+                    mid = inout(xmm_reg) mid,
+                    hi = inout(xmm_reg) hi,
+                    ]);
+                }
+            } else {
+                // SAFETY: reads the round key; the caller has the features.
+                unsafe { round128!(x, round_keys, ROUND, [], []) };
             }
         });
+        y = Acc { lo, mid, hi }.reduce();
         let key = load(&round_keys[R]);
         for (lane, block) in x.iter().zip(group) {
             let stream = _mm_aesenclast_si128(*lane, key);
@@ -335,24 +477,74 @@ fn groups256<const R: usize, const OPEN: bool>(
         for lane in &mut x {
             *lane = _mm256_xor_si256(*lane, key);
         }
-        let mut acc = Acc256::new();
+        let (mut lo, mut mid, mut hi) = (
+            _mm256_setzero_si256(),
+            _mm256_setzero_si256(),
+            _mm256_setzero_si256(),
+        );
         middle_rounds!(R, ROUND, {
-            let key = _mm256_broadcastsi128_si256(load(&round_keys[ROUND]));
-            for lane in &mut x {
-                *lane = _mm256_aesenc_epi128(*lane, key);
-            }
-            if ROUND <= LANES {
-                let index = (ROUND - 1) % LANES;
-                let mut pair = reverse256(load256(&source[index]));
-                if index == 0 {
-                    pair = _mm256_xor_si256(pair, _mm256_zextsi128_si256(y));
+            if const { product(R, ROUND) == 0 } {
+                let first = _mm256_zextsi128_si256(y);
+                // SAFETY: reads the round key and the register with the number `product` of `source`, `powers`
+                // and `folds`, arrays of eight. The caller has the features.
+                unsafe {
+                    round256!(x, round_keys, ROUND, [
+                        "vmovdqu {a}, [{source} + {at}]",
+                        "vpshufb {a}, {a}, [{constants}]",
+                        "vpxor {a}, {a}, {y}",
+                        "vpshufd {b}, {a}, 0x4e",
+                        "vpxor {b}, {b}, {a}",
+                        "vpclmulqdq {lo}, {a}, [{powers} + {at}], 0x00",
+                        "vpclmulqdq {hi}, {a}, [{powers} + {at}], 0x11",
+                        "vpclmulqdq {mid}, {b}, [{folds} + {at}], 0x00",
+                    ], [
+                    at = const 32 * (product(R, ROUND) % LANES),
+                    source = in(reg) source.as_ptr(),
+                    powers = in(reg) powers.as_ptr(),
+                    folds = in(reg) folds.as_ptr(),
+                    constants = in(reg) &raw const CONSTANTS.reverse,
+                    y = in(ymm_reg) first,
+                    a = out(ymm_reg) _,
+                    b = out(ymm_reg) _,
+                    lo = out(ymm_reg) lo,
+                    mid = out(ymm_reg) mid,
+                    hi = out(ymm_reg) hi,
+                    ]);
                 }
-                acc.mul_add(pair, load256(&powers[index]), load256(&folds[index]));
-            }
-            if ROUND == LANES + 1 {
-                y = acc.halves().reduce();
+            } else if const { product(R, ROUND) < LANES } {
+                // SAFETY: as above.
+                unsafe {
+                    round256!(x, round_keys, ROUND, [
+                        "vmovdqu {a}, [{source} + {at}]",
+                        "vpshufb {a}, {a}, [{constants}]",
+                        "vpshufd {b}, {a}, 0x4e",
+                        "vpxor {b}, {b}, {a}",
+                        "vpclmulqdq {c}, {a}, [{powers} + {at}], 0x00",
+                        "vpclmulqdq {a}, {a}, [{powers} + {at}], 0x11",
+                        "vpclmulqdq {b}, {b}, [{folds} + {at}], 0x00",
+                        "vpxor {lo}, {lo}, {c}",
+                        "vpxor {hi}, {hi}, {a}",
+                        "vpxor {mid}, {mid}, {b}",
+                    ], [
+                    at = const 32 * (product(R, ROUND) % LANES),
+                    source = in(reg) source.as_ptr(),
+                    powers = in(reg) powers.as_ptr(),
+                    folds = in(reg) folds.as_ptr(),
+                    constants = in(reg) &raw const CONSTANTS.reverse,
+                    a = out(ymm_reg) _,
+                    b = out(ymm_reg) _,
+                    c = out(ymm_reg) _,
+                    lo = inout(ymm_reg) lo,
+                    mid = inout(ymm_reg) mid,
+                    hi = inout(ymm_reg) hi,
+                    ]);
+                }
+            } else {
+                // SAFETY: reads the round key; the caller has the features.
+                unsafe { round256!(x, round_keys, ROUND, [], []) };
             }
         });
+        y = Acc256 { lo, mid, hi }.halves().reduce();
         let key = _mm256_broadcastsi128_si256(load(&round_keys[R]));
         for (lane, pair) in x.iter().zip(group.as_chunks_mut::<2>().0) {
             let stream = _mm256_aesenclast_epi128(*lane, key);
