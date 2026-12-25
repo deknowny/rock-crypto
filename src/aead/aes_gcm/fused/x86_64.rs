@@ -69,7 +69,10 @@ fn message<const R: usize, const OPEN: bool>(
     let first = reverse(load(&first));
     let mut counter = _mm_add_epi32(first, _mm_set_epi32(0, 0, 0, 1));
 
-    let (mut blocks, partial) = in_out.as_chunks_mut::<16>();
+    // What is left after the groups goes to a function of its own: its buffers would otherwise be on the
+    // stack below the frames of the wide kernels.
+    let (whole, rest) = in_out.split_at_mut(in_out.len() / (16 * LANES) * (16 * LANES));
+    let mut blocks = whole.as_chunks_mut::<16>().0;
     if hash.width() == Width::Zmm {
         let (groups, rest) = blocks.as_chunks_mut::<32>();
         if !groups.is_empty() {
@@ -87,9 +90,27 @@ fn message<const R: usize, const OPEN: bool>(
         blocks = rest;
     }
 
-    let (groups, blocks) = blocks.as_chunks_mut::<LANES>();
-    y = groups128::<R, OPEN>(round_keys, hash, &mut counter, y, groups);
+    let groups = blocks.as_chunks_mut::<LANES>().0;
+    if !groups.is_empty() {
+        y = groups128::<R, OPEN>(round_keys, hash, &mut counter, y, groups);
+    }
+    last_blocks::<R, OPEN>(round_keys, hash, first, counter, y, rest, lengths)
+}
 
+/// The end of a message, less than eight whole blocks, and the tag. `first` is the counter block of
+/// its mask, `counter` that of the first block here.
+#[inline(never)]
+#[target_feature(enable = "aes,pclmulqdq,ssse3")]
+fn last_blocks<const R: usize, const OPEN: bool>(
+    round_keys: &RoundKeys,
+    hash: &Key,
+    first: __m128i,
+    counter: __m128i,
+    mut y: __m128i,
+    rest: &mut [u8],
+    lengths: __m128i,
+) -> [u8; TAG_LEN] {
+    let (blocks, partial) = rest.as_chunks_mut::<16>();
     let mut last = padded(partial);
     if OPEN {
         y = finish(hash, y, blocks, &last, !partial.is_empty(), lengths);
@@ -198,6 +219,7 @@ fn encrypt<const R: usize, const N: usize>(round_keys: &RoundKeys, x: &mut [__m1
 
 /// Encrypts or decrypts groups of eight blocks and absorbs their ciphertext: a block in each of
 /// the rounds 1 to 8, the reduction in round 9.
+#[inline(never)]
 #[target_feature(enable = "aes,pclmulqdq,ssse3")]
 fn groups128<const R: usize, const OPEN: bool>(
     round_keys: &RoundKeys,

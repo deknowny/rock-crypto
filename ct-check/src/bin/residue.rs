@@ -212,6 +212,19 @@ fn print_cpu() {
         is_x86_feature_detected!("avx512bw"),
         is_x86_feature_detected!("avx512ifma"),
     );
+    #[cfg(target_arch = "x86_64")]
+    println!(
+        "AES-GCM kernels: {}",
+        if cfg!(feature = "portable") {
+            "portable"
+        } else if !is_x86_feature_detected!("vaes") || !is_x86_feature_detected!("vpclmulqdq") {
+            "128 bits"
+        } else if is_x86_feature_detected!("avx512f") && is_x86_feature_detected!("avx512bw") {
+            "512, 256 and 128 bits"
+        } else {
+            "256 and 128 bits"
+        }
+    );
 }
 
 /// Distinct bytes everywhere, so that a match is not a coincidence.

@@ -523,6 +523,7 @@ fn pke_encrypt(
         poly_add(&mut u, &term);
         compress_poly(&mut u, DU);
         byte_encode(&u, DU, &mut ciphertext[i * 32 * DU..(i + 1) * 32 * DU]);
+        u.wipe();
     }
     let mut v = Poly::ZERO;
     for j in 0..K {
@@ -541,11 +542,12 @@ fn pke_encrypt(
     compress_poly(&mut v, DV);
     byte_encode(&v, DV, &mut ciphertext[K * 32 * DU..]);
 
-    // What is left in u and v is the ciphertext.
+    // u and v too: they hold the ciphertext, which decapsulation must not reveal when it rejects.
     for poly in &mut y {
         poly.wipe();
     }
     term.wipe();
+    v.wipe();
 }
 
 /// Algorithm 15, K-PKE.Decrypt.
@@ -763,6 +765,8 @@ impl DecapsulationKey {
         zeroize::bytes(&mut m);
         zeroize::bytes(&mut r);
         zeroize::bytes(&mut rejection);
+        // It follows from `m`, and for a rejected ciphertext nobody else has it.
+        zeroize::bytes(&mut reencrypted);
         Ok(SharedSecret(shared.0))
     }
 }

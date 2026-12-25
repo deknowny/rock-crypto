@@ -34,6 +34,11 @@ macro_rules! middle_rounds {
 }
 use middle_rounds;
 
+/// Whether [`crypt`] takes calls with these keys.
+pub(super) fn available(cipher: &impl BlockCipher, hash: &ghash::Key) -> bool {
+    cipher.schedule().hardware_encryption().is_some() && !matches!(hash, ghash::Key::Portable(_))
+}
+
 /// Encrypts (`OPEN = false`) or decrypts `in_out` and returns the tag over `aad` and the
 /// ciphertext. Returns `None`, with nothing done, unless both keys are for the hardware
 /// instructions. The caller has checked the length of `in_out`.

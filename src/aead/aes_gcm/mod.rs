@@ -107,6 +107,44 @@ const KEY_STACK: usize = 6144;
 /// Stack of the code without the one-pass kernels.
 const TWO_PASSES_WORK_STACK: usize = 3072;
 
+/// Runs `work`, whose frames must not be part of the caller's, and overwrites the stack that it used:
+/// one area for the code that runs, because an area inside another one would reach below it.
+#[inline(always)]
+fn cleared<T>(
+    open: bool,
+    cipher: &impl BlockCipher,
+    ghash: &ghash::Key,
+    len: usize,
+    work: impl FnOnce() -> T,
+) -> T {
+    if !one_pass(cipher, ghash) {
+        let _clear = zeroize::ClearStack::<TWO_PASSES_WORK_STACK>;
+        return work();
+    }
+    if len <= short_most(open) {
+        let _clear = zeroize::ClearStack::<SHORT_WORK_STACK>;
+        return work();
+    }
+    let _clear = zeroize::ClearStack::<WORK_STACK>;
+    work()
+}
+
+/// Whether the one-pass kernels run with these keys.
+#[cfg(all(
+    feature = "asm",
+    not(feature = "portable"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+use fused::available as one_pass;
+#[cfg(not(all(
+    feature = "asm",
+    not(feature = "portable"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+)))]
+fn one_pass(_: &impl BlockCipher, _: &ghash::Key) -> bool {
+    false
+}
+
 /// Encrypts or decrypts `in_out` and returns the tag over `aad` and the ciphertext. The caller
 /// has checked the length.
 #[inline(never)]
@@ -125,7 +163,6 @@ fn crypt<const OPEN: bool>(
     if let Some(tag) = fused::crypt::<OPEN>(cipher, ghash, nonce, aad, in_out) {
         return tag;
     }
-    let _clear = zeroize::ClearStack::<TWO_PASSES_WORK_STACK>;
     two_passes::<OPEN>(cipher, ghash, nonce, aad, in_out)
 }
 
@@ -159,12 +196,9 @@ fn seal(
     in_out: &mut [u8],
 ) -> Result<Tag, Error> {
     check_len(in_out)?;
-    if in_out.len() <= short_most(false) {
-        let _clear = zeroize::ClearStack::<SHORT_WORK_STACK>;
-        return Ok(Tag(crypt::<false>(cipher, ghash, nonce, aad, in_out)));
-    }
-    let _clear = zeroize::ClearStack::<WORK_STACK>;
-    Ok(Tag(crypt::<false>(cipher, ghash, nonce, aad, in_out)))
+    Ok(Tag(cleared(false, cipher, ghash, in_out.len(), || {
+        crypt::<false>(cipher, ghash, nonce, aad, in_out)
+    })))
 }
 
 fn open(
@@ -176,12 +210,9 @@ fn open(
     tag: &Tag,
 ) -> Result<(), Error> {
     check_len(in_out)?;
-    if in_out.len() <= short_most(true) {
-        let _clear = zeroize::ClearStack::<SHORT_WORK_STACK>;
-        return open_checked(cipher, ghash, nonce, aad, in_out, tag);
-    }
-    let _clear = zeroize::ClearStack::<WORK_STACK>;
-    open_checked(cipher, ghash, nonce, aad, in_out, tag)
+    cleared(true, cipher, ghash, in_out.len(), || {
+        open_checked(cipher, ghash, nonce, aad, in_out, tag)
+    })
 }
 
 #[inline(never)]
