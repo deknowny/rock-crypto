@@ -22,7 +22,7 @@ on:
         description: "For compare: payload sizes of the AEADs, as 16,64,256"
         default: ""
       old:
-        description: "For compare: the commit to compare with; for chacha: one that also has the example"
+        description: "For compare: the commit to compare with; for chacha: the full hash of one that has the example"
         default: main
 
 concurrency:
@@ -103,15 +103,18 @@ jobs:
       - name: the same for an older commit, in turn with this one
         if: inputs.old != 'main'
         run: |
-          cargo build --locked --release --example aead_ring_bench --manifest-path target/old/Cargo.toml --target-dir target/old/target
-          cargo build --locked --release --example aead_ring_bench
-          for commit in new old new old; do
-            echo "== $commit"
-            if [ $commit = old ]; then
-              target/old/target/release/examples/aead_ring_bench
-            else
-              target/release/examples/aead_ring_bench
-            fi
+          for options in "" "--no-default-features --features asm"; do
+            cargo build --locked --release --example aead_ring_bench $options
+            cargo build --locked --release --example aead_ring_bench $options \
+              --manifest-path target/old/Cargo.toml --target-dir target/old/target
+            for commit in new old new old new old; do
+              echo "== $commit $options"
+              if [ $commit = old ]; then
+                target/old/target/release/examples/aead_ring_bench
+              else
+                target/release/examples/aead_ring_bench
+              fi
+            done
           done
       - name: unit tests with every kernel of this CPU
         if: runner.os == 'Linux'
