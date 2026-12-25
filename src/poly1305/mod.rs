@@ -265,10 +265,8 @@ impl State {
     #[inline]
     fn last(&mut self, rest: &[u8]) {
         if !rest.is_empty() {
-            let mut block = [0; 16];
-            block[..rest.len()].copy_from_slice(rest);
-            block[rest.len()] = 1;
-            self.sum = self.r.absorb(self.sum, &block, 0);
+            let block = with_zeros(rest) | 1 << (8 * rest.len());
+            self.sum = self.r.absorb(self.sum, &block.to_le_bytes(), 0);
         }
     }
 
@@ -278,15 +276,33 @@ impl State {
         let (blocks, rest) = bytes.as_chunks();
         self.blocks(blocks);
         if !rest.is_empty() {
-            let mut block = [0; 16];
-            block[..rest.len()].copy_from_slice(rest);
-            self.blocks(&[block]);
+            self.blocks(&[with_zeros(rest).to_le_bytes()]);
         }
     }
 
     #[inline(always)]
     pub(crate) fn tag(&self) -> [u8; TAG_LEN] {
         limbs::tag(self.sum, &self.pad)
+    }
+}
+
+/// Up to 15 bytes with zeros after them, as a little-endian number.
+///
+/// Two loads that overlap, and no copy into a buffer: that is a call of `memcpy`, and then the CPU can
+/// only load a word of the buffer when all stores that it consists of have left the store queue.
+#[inline(always)]
+fn with_zeros(bytes: &[u8]) -> u128 {
+    debug_assert!(bytes.len() < 16);
+    let bits = 8 * bytes.len();
+    if let (Some(first), Some(last)) = (bytes.first_chunk(), bytes.last_chunk()) {
+        u128::from(u64::from_le_bytes(*first))
+            | u128::from(u64::from_le_bytes(*last)) << (bits - 64)
+    } else if let (Some(first), Some(last)) = (bytes.first_chunk(), bytes.last_chunk()) {
+        u128::from(u32::from_le_bytes(*first))
+            | u128::from(u32::from_le_bytes(*last)) << (bits - 32)
+    } else {
+        let number = |number, byte: &u8| number << 8 | u128::from(*byte);
+        bytes.iter().rev().fold(0, number)
     }
 }
 

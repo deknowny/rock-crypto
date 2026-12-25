@@ -193,7 +193,7 @@ fn crypt<const OPEN: bool>(
         not(feature = "portable"),
         any(target_arch = "aarch64", target_arch = "x86_64")
     ))]
-    if let Some(best) = fused::best(in_out.len()) {
+    if let Some(best) = fused::Best::detect() {
         return fused::crypt::<OPEN>(best, key, nonce, aad, in_out, tag);
     }
     two_passes::<OPEN>(key, nonce, aad, in_out, tag)

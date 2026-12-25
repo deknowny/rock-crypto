@@ -4,7 +4,7 @@
 //! the vector units busy, but not the integer units, so every kernel runs a [`Side`] there: the
 //! authenticator, one more block of the message, or the block with the one-time key.
 
-use super::{BLOCK_LEN, State, portable};
+use super::{BLOCK_LEN, KEY_LEN, NONCE_LEN, State, portable};
 use crate::poly1305;
 
 /// Rounds of a group, and thus the calls of [`Side::round`].
@@ -129,6 +129,20 @@ pub(crate) trait Kernel<const N: usize>: Copy {
         state: &mut State,
         mac: &mut poly1305::State,
         groups: &mut [[[u8; BLOCK_LEN]; N]],
+    );
+}
+
+/// Less keystream than a group, in less time and with less stack than [`Kernel::start`].
+pub(crate) trait Few<const M: usize>: Copy {
+    /// Writes the first `blocks` of these to `out`: the block with the counter 0, which has the one-time
+    /// key, and then those from `counter` on. `blocks` is at most `M`. The rest of `out` may change.
+    fn few(
+        self,
+        key: &[u8; KEY_LEN],
+        nonce: &[u8; NONCE_LEN],
+        counter: u32,
+        blocks: usize,
+        out: &mut [[u8; BLOCK_LEN]; M],
     );
 }
 

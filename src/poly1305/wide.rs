@@ -78,21 +78,24 @@ impl Multiplier {
         // At most 4 + 1 + 1 = 6.
         let (h1, h2) = (sum, h[2] + carry + top);
 
-        // Below 2.25 * 2^124.
-        let d0 = product(h0, self.r0) + product(h1, self.s1);
-        let (d0, carry) = halves(d0);
-        // The last two terms are below 7.5 * 2^60 and 2.25 * 2^60: the sum is below 2^126.
-        let d1 = product(h0, self.r1) + product(h1, self.r0) + u128::from(h2 * self.s1 + carry);
-        let (d1, carry) = halves(d1);
-        // Below 6 * 2^60 + 2.01 * 2^60, which is less than 2^64.
-        let d2 = h2 * self.r0 + carry;
+        // The words of the product are d0, d1 + e1 and d2, before the carries between them. The
+        // products are below 2.25 * 2^124 and 2 * 2^124.
+        let (d0, high0) = halves(product(h0, self.r0) + product(h1, self.s1));
+        let (d1, high1) = halves(product(h0, self.r1) + product(h1, self.r0));
+        // Below (2.25 + 6 * 1.25) * 2^60 and (2 + 6) * 2^60.
+        let e1 = high0 + h2 * self.s1;
+        let d2 = high1 + h2 * self.r0;
 
-        // With d2 = 4 q + t: d2 X^2 = 2^130 q + t X^2 = 5 q + t X^2 (mod p). Here 5 q < 2^64.
-        let five_q = (d2 & !3) + (d2 >> 2);
+        // With d2 = 4 q + t: d2 X^2 = 2^130 q + t X^2 = 5 q + t X^2 (mod p). Here 5 q <= 10 * 2^60.
+        // Not as (d2 & !3) + (d2 >> 2): LLVM added these to d0 one by one, and the carry had to be
+        // computed with comparisons.
+        let five_q = (d2 >> 2) * 5;
+        // The carry out of d1 + e1 is not added to d2 first, for which 5 q would have to wait: it
+        // belongs to X^2 and may as well stay in h2. So all carries are those of one sum.
         let (h0, carry) = d0.overflowing_add(five_q);
-        let (h1, carry) = d1.overflowing_add(u64::from(carry));
+        let (h1, carry) = halves(u128::from(d1) + u128::from(e1) + u128::from(carry));
         // At most 3 + 1.
-        [h0, h1, (d2 & 3) + u64::from(carry)]
+        [h0, h1, (d2 & 3) + carry]
     }
 }
 
