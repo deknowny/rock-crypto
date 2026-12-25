@@ -223,9 +223,15 @@ fn print_cpu() {
         "AES-GCM kernels: {}",
         if cfg!(feature = "portable") {
             "portable"
-        } else if !is_x86_feature_detected!("vaes") || !is_x86_feature_detected!("vpclmulqdq") {
+        } else if cfg!(rock_gcm_width = "xmm")
+            || !is_x86_feature_detected!("vaes")
+            || !is_x86_feature_detected!("vpclmulqdq")
+        {
             "128 bits"
-        } else if is_x86_feature_detected!("avx512f") && is_x86_feature_detected!("avx512bw") {
+        } else if is_x86_feature_detected!("avx512f")
+            && is_x86_feature_detected!("avx512bw")
+            && !cfg!(rock_gcm_width = "ymm")
+        {
             "512, 256 and 128 bits"
         } else {
             "256 and 128 bits"

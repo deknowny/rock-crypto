@@ -5,6 +5,7 @@
 //! AES and carry-less multiplication instructions, XORs, additions of the public counter and
 //! fixed shuffles; branches and addresses depend on lengths alone.
 
+#[cfg(not(miri))]
 use core::arch::asm;
 use core::arch::x86_64::{
     __m128i, __m256i, __m512i, _mm_add_epi32, _mm_aesenc_si128, _mm_aesenclast_si128,
@@ -29,14 +30,17 @@ const LANES: usize = 8;
 
 /// The byte order of [`reverse`] for both halves of a register, aligned for the operand of
 /// `PSHUFB`.
+#[cfg(not(miri))]
 #[repr(align(32))]
 struct Order([[u8; 16]; 2]);
 
+#[cfg(not(miri))]
 static REVERSE: Order = Order([[15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0]; 2]);
 
 /// The register of ciphertext that is multiplied in a middle round, or `LANES` for none: one in
 /// each of the rounds 1 to 8, also for AES-256, where spreading them over 13 rounds measured the
 /// same.
+#[cfg(not(miri))]
 const fn product(round: usize) -> usize {
     if round <= LANES { round - 1 } else { LANES }
 }
@@ -44,6 +48,7 @@ const fn product(round: usize) -> usize {
 /// One round for eight registers in an `asm!` block, with instructions for GHASH in the middle.
 /// From intrinsics the compiler makes code that takes one register after the other through all
 /// rounds, in which nearly every instruction waits for the one before.
+#[cfg(not(miri))]
 macro_rules! round128 {
     ($x:ident, $keys:ident, $round:expr, [$($line:literal),* $(,)?], [$($operands:tt)*]) => {
         asm!(
@@ -75,6 +80,7 @@ macro_rules! round128 {
 }
 
 /// [`round128`] for registers of 256 bits.
+#[cfg(not(miri))]
 macro_rules! round256 {
     ($x:ident, $keys:ident, $round:expr, [$($line:literal),* $(,)?], [$($operands:tt)*]) => {
         asm!(
@@ -339,6 +345,7 @@ fn groups128<const R: usize, const OPEN: bool>(
             _mm_setzero_si128(),
             _mm_setzero_si128(),
         );
+        #[cfg(not(miri))]
         middle_rounds!(R, ROUND, {
             if const { product(ROUND) == 0 } {
                 let first = y;
@@ -404,6 +411,28 @@ fn groups128<const R: usize, const OPEN: bool>(
                 unsafe { round128!(x, round_keys, ROUND, [], []) };
             }
         });
+        // Miri does not run assembly, so it checks the same accesses made with intrinsics. The
+        // assembly itself is covered by the tests at every width and by the inaccessible pages around
+        // the message in `memory`.
+        #[cfg(miri)]
+        {
+            let mut acc = Acc { lo, mid, hi };
+            middle_rounds!(R, ROUND, {
+                let key = load(&round_keys[ROUND]);
+                for lane in &mut x {
+                    *lane = _mm_aesenc_si128(*lane, key);
+                }
+                if ROUND <= LANES {
+                    let index = (ROUND - 1) % LANES;
+                    let mut block = reverse(load(&source[index]));
+                    if index == 0 {
+                        block = _mm_xor_si128(block, y);
+                    }
+                    acc.mul_add(block, load(&powers[index]), load(&folds[index]));
+                }
+            });
+            Acc { lo, mid, hi } = acc;
+        }
         y = Acc { lo, mid, hi }.reduce();
         let key = load(&round_keys[R]);
         for (lane, block) in x.iter().zip(group) {
@@ -472,6 +501,7 @@ fn groups256<const R: usize, const OPEN: bool>(
             _mm256_setzero_si256(),
             _mm256_setzero_si256(),
         );
+        #[cfg(not(miri))]
         middle_rounds!(R, ROUND, {
             if const { product(ROUND) == 0 } {
                 let first = _mm256_zextsi128_si256(y);
@@ -535,6 +565,26 @@ fn groups256<const R: usize, const OPEN: bool>(
                 unsafe { round256!(x, round_keys, ROUND, [], []) };
             }
         });
+        // As in `groups128`.
+        #[cfg(miri)]
+        {
+            let mut acc = Acc256 { lo, mid, hi };
+            middle_rounds!(R, ROUND, {
+                let key = _mm256_broadcastsi128_si256(load(&round_keys[ROUND]));
+                for lane in &mut x {
+                    *lane = _mm256_aesenc_epi128(*lane, key);
+                }
+                if ROUND <= LANES {
+                    let index = (ROUND - 1) % LANES;
+                    let mut block = reverse256(load256(&source[index]));
+                    if index == 0 {
+                        block = _mm256_xor_si256(block, _mm256_zextsi128_si256(y));
+                    }
+                    acc.mul_add(block, load256(&powers[index]), load256(&folds[index]));
+                }
+            });
+            Acc256 { lo, mid, hi } = acc;
+        }
         y = Acc256 { lo, mid, hi }.halves().reduce();
         let key = _mm256_broadcastsi128_si256(load(&round_keys[R]));
         for (lane, pair) in x.iter().zip(group.as_chunks_mut::<2>().0) {

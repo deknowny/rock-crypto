@@ -134,9 +134,15 @@ portable code, and the tests compare the two.
 - Cycle count of a group on Zen 3, with the figures of uops.info: an AES round is one operation on
   pipe 0 or 1, two per cycle; `PCLMULQDQ`, also on YMM, is four operations, one instruction every
   two cycles, and one of them on pipe 1. A group of AES-128 in XMM registers has 80 rounds, 40
-  cycles, and 26 carry-less multiplications, 52 cycles, and takes about 87; with AES-256 18 more,
-  for 32 rounds more. `llvm-mca` puts the bound of the loop at 92 cycles. So the kernels are close
-  to the limit of the pipes, and the multiplications are the larger part.
+  cycles, and 26 carry-less multiplications, 52 cycles. All its operations on the four pipes take
+  at least 67 cycles; measured are about 87, and 96 for the group of twice the size in YMM
+  registers. With AES-256 it is 18 more in XMM registers, for 32 rounds more. The rest of the
+  distance to the bound is not explained.
+- Miri does not run assembly. Under `cfg(miri)` the rounds are intrinsics with the same accesses, so
+  Miri checks those and not the `asm!` blocks. The blocks are covered by the tests at every width
+  and by the inaccessible pages next to the message in `ct-check` (`memory`), which `deep.yml` runs
+  for each width. AddressSanitizer sees the code around the blocks, not the accesses inside; their
+  offsets into the round keys and the powers are constants below the length of the arrays.
 - Key powers: a table with the highest power first, `H^16..H^1`, of which the
   last eight are computed without `VAES`. Consecutive blocks take consecutive
   entries at any width. The Karatsuba middle operands are precomputed.

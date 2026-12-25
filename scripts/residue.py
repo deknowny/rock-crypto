@@ -8,7 +8,7 @@ The builds run side by side, each in a target directory of its own and at most `
 that a small machine has enough memory. The programs then run one after the other. All settings are
 reported, also when one fails.
 """
-import concurrent.futures, os, pathlib, subprocess, sys
+import concurrent.futures, os, pathlib, platform, subprocess, sys
 
 CRATE = pathlib.Path(__file__).resolve().parent.parent / "ct-check"
 BUILDS = 3
@@ -36,6 +36,12 @@ SETTINGS = [
     ("portable, size", "s", "16", "false", PORTABLE),
     ("portable, level z", "z", "16", "false", PORTABLE),
 ]
+if platform.machine() == "x86_64":
+    # A machine with wider registers gives the narrower AES-GCM kernels one group at most, and sealing
+    # hashes from the second one on.
+    for width in ("xmm", "ymm"):
+        options = ["--config", f"build.rustflags=['--cfg', 'rock_gcm_width=\"{width}\"']"]
+        SETTINGS += [(width, "3", "16", "false", options), (f"{width}, level z", "z", "16", "false", options)]
 
 
 def target(name):
