@@ -148,7 +148,8 @@ def write(run):
     for machine in MACHINES:
         job = next(job for job in jobs if job["name"] == f"table on {machine}")
         assert job["conclusion"] == "success", f"{machine}: {job['conclusion']}"
-        log = output("gh", "api", f"repos/{repository}/actions/jobs/{job['databaseId']}/logs")
+        path = f"repos/{repository}/actions/jobs/{job['databaseId']}/logs"
+        log = output("gh", "api", "--allow-escape-sequences", path)
         machines[machine] = json.loads(re.findall(r"TABLE (\{.*\})", log)[-1])
     common = {}
     for key in ("date", "commit", "rustc", "sources"):
