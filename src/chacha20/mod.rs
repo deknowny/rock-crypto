@@ -5,23 +5,29 @@
 //! cipher is constant-time with respect to key, nonce, counter, and message
 //! bytes: arithmetic uses fixed rotate/add/xor operations and has no
 //! secret-indexed tables. Message length is public, so loops and final-block
-//! handling branch on length.
+//! handling branch on length. `audit/chacha20-rfc.md` has the derivation and the sources.
+//!
+//! There are vector kernels for NEON and SVE2 on AArch64 and for AVX2 and AVX-512VL on x86_64. Every
+//! other CPU, also an x86_64 one without AVX2 and BMI2, computes one block at a time on the integer
+//! units.
 
 use core::fmt;
 
 use crate::zeroize;
 
-mod portable;
-
+#[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
+pub(crate) mod aarch64;
 #[cfg(all(
     feature = "asm",
     not(feature = "portable"),
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
-mod asm;
-
+pub(crate) mod kernel;
+pub(crate) mod portable;
 #[cfg(test)]
 mod tests;
+#[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+pub(crate) mod x86_64;
 
 /// Length in bytes of a ChaCha20 key.
 pub const KEY_LEN: usize = 32;
@@ -133,6 +139,41 @@ impl fmt::Display for CounterOverflow {
 
 impl core::error::Error for CounterOverflow {}
 
+/// The 16 words of RFC 8439, section 2.3: constants, key, counter, nonce.
+pub(crate) type State = [u32; 16];
+
+/// Stack that the functions here use, overwritten afterwards: words of the state are spilled there.
+const WORK_STACK: usize = if cfg!(rock_check_only_stack_use) {
+    128
+} else {
+    4096
+};
+
+/// The state before the rounds. The last row is the counter with the nonce, or for HChaCha20 the
+/// input of 16 bytes.
+#[inline(always)]
+fn state_of(key: &[u8; KEY_LEN], last_row: [u32; 4]) -> State {
+    let mut state = [0; 16];
+    let (rows, _) = state.as_chunks_mut::<4>();
+    // "expand 32-byte k"
+    rows[0] = [0x6170_7865, 0x3320_646e, 0x7962_2d32, 0x6b20_6574];
+    for (word, bytes) in rows[1..3].iter_mut().flatten().zip(key.as_chunks().0) {
+        *word = u32::from_le_bytes(*bytes);
+    }
+    rows[3] = last_row;
+    state
+}
+
+/// The state for the block `counter`.
+#[inline(always)]
+pub(crate) fn initial_state(key: &[u8; KEY_LEN], counter: u32, nonce: &[u8; NONCE_LEN]) -> State {
+    let mut last_row = [counter, 0, 0, 0];
+    for (word, bytes) in last_row[1..].iter_mut().zip(nonce.as_chunks().0) {
+        *word = u32::from_le_bytes(*bytes);
+    }
+    state_of(key, last_row)
+}
+
 /// Returns one 64-byte ChaCha20 keystream block.
 #[inline]
 #[must_use]
@@ -141,16 +182,24 @@ where
     K: Into<Key>,
     N: Into<Nonce>,
 {
-    let key = key.into();
-    let nonce = nonce.into();
-    let _clear = zeroize::ClearStack::<1024>;
-    block(&key.0, counter, &nonce.0)
+    let key: Key = key.into();
+    let _clear = zeroize::ClearStack::<WORK_STACK>;
+    keystream_block_inner(&key, counter, &nonce.into())
+}
+
+#[inline(never)]
+fn keystream_block_inner(key: &Key, counter: u32, nonce: &Nonce) -> [u8; BLOCK_LEN] {
+    let mut out = [0; BLOCK_LEN];
+    portable::block(&initial_state(&key.0, counter, &nonce.0), &mut out);
+    out
 }
 
 /// XORs ChaCha20 keystream into `buffer` in place.
 ///
 /// Encryption and decryption are the same operation. The caller must ensure the
 /// `(key, nonce, counter range)` is never reused with another plaintext.
+///
+/// The last block may have the counter `u32::MAX`. A longer buffer is refused and left unchanged.
 pub fn apply_keystream<K, N>(
     key: K,
     nonce: N,
@@ -161,145 +210,84 @@ where
     K: Into<Key>,
     N: Into<Nonce>,
 {
-    let key = key.into();
-    let nonce = nonce.into();
-    let _clear = zeroize::ClearStack::<3072>;
-    apply_keystream_inner(&key.0, &nonce, counter, buffer)
-}
-
-/// [`apply_keystream`] for the AEAD, which overwrites its stack itself.
-#[inline(never)]
-pub(crate) fn apply_keystream_inner(
-    key: &[u8; KEY_LEN],
-    nonce: &Nonce,
-    counter: u32,
-    buffer: &mut [u8],
-) -> Result<(), CounterOverflow> {
-    let nonce = &nonce.0;
-    let blocks = buffer.len().div_ceil(BLOCK_LEN);
-    let remaining = (u64::from(u32::MAX) + 1) - u64::from(counter);
-    if blocks as u64 > remaining {
+    let key: Key = key.into();
+    let blocks_left = (1u64 << 32) - u64::from(counter);
+    if buffer.len().div_ceil(BLOCK_LEN) as u64 > blocks_left {
         return Err(CounterOverflow);
     }
-
-    #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
-    if crate::cpu::neon() {
-        asm::apply_keystream(key, nonce, counter, buffer);
-        return Ok(());
-    }
-
-    #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
-    if crate::cpu::vector_baseline() {
-        asm::apply_keystream(key, nonce, counter, buffer);
-        return Ok(());
-    }
-
-    apply_keystream_portable(key, nonce, counter, buffer);
+    let _clear = zeroize::ClearStack::<WORK_STACK>;
+    apply_keystream_inner(&key, &nonce.into(), counter, buffer);
     Ok(())
 }
 
-/// [`apply_keystream`] over the longest prefix the interleaved kernels take,
-/// together with Poly1305 over its ciphertext. Returns the length of that
-/// prefix, 0 when there is no such kernel. The caller has checked that the
-/// counter does not overflow and that `poly` has no partial block.
-pub(crate) fn xor_and_authenticate<const OPEN: bool>(
-    key: &[u8; KEY_LEN],
-    nonce: &Nonce,
-    counter: u32,
-    buffer: &mut [u8],
-    poly: &mut crate::poly1305::Context,
-) -> usize {
+#[inline(never)]
+fn apply_keystream_inner(key: &Key, nonce: &Nonce, counter: u32, buffer: &mut [u8]) {
+    let state = initial_state(&key.0, counter, &nonce.0);
+    // For a single block a kernel would throw away most of its work.
     #[cfg(all(
         feature = "asm",
         not(feature = "portable"),
-        target_pointer_width = "64",
         any(target_arch = "aarch64", target_arch = "x86_64")
     ))]
-    {
-        asm::xor_and_authenticate::<OPEN>(key, &nonce.0, counter, buffer, poly)
-    }
-    #[cfg(not(all(
-        feature = "asm",
-        not(feature = "portable"),
-        target_pointer_width = "64",
-        any(target_arch = "aarch64", target_arch = "x86_64")
-    )))]
-    {
-        let _ = (key, nonce, counter, buffer, poly);
-        0
-    }
-}
-
-/// The length of the groups of [`xor_and_authenticate`].
-pub(crate) const FUSED_GROUP_LEN: usize = if cfg!(target_arch = "aarch64") {
-    256
-} else {
-    512
-};
-
-/// XORs the keystream from block 0 on into `blocks`, whole groups of four blocks, of which at
-/// least the first `used` bytes are done. Vector code makes four blocks in about the time of one,
-/// and an AEAD needs block 0 for the key of its tag anyway.
-pub(crate) fn first_blocks(key: &[u8; KEY_LEN], nonce: &Nonce, used: usize, blocks: &mut [u8]) {
-    debug_assert!(blocks.len().is_multiple_of(4 * BLOCK_LEN) && used <= blocks.len());
-    #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
-    if used > BLOCK_LEN && crate::cpu::neon() {
-        for (index, group) in blocks.as_chunks_mut().0.iter_mut().enumerate() {
-            asm::xor_four(key, &nonce.0, 4 * index as u32, group);
-        }
+    if buffer.len() > BLOCK_LEN && xor_on_vectors(&state, buffer) {
         return;
     }
-    #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
-    if crate::cpu::vector_baseline() {
-        return asm::apply_keystream(key, &nonce.0, 0, blocks);
-    }
-    apply_keystream_portable(key, &nonce.0, 0, &mut blocks[..used]);
+    portable::xor(&state, buffer);
 }
 
-fn apply_keystream_portable(
-    key: &[u8; KEY_LEN],
-    nonce: &[u8; NONCE_LEN],
-    counter: u32,
-    buffer: &mut [u8],
-) {
-    for (block_index, chunk) in buffer.chunks_mut(BLOCK_LEN).enumerate() {
-        let counter = counter.wrapping_add(block_index as u32);
-        let mut keystream = portable::block(key, counter, nonce);
-        for (byte, &key_byte) in chunk.iter_mut().zip(keystream.iter()) {
-            *byte ^= key_byte;
-        }
-        zeroize::bytes(&mut keystream);
+/// XORs the keystream into `buffer` with the best kernel of this CPU, or returns `false`.
+#[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
+#[inline]
+fn xor_on_vectors(state: &State, buffer: &mut [u8]) -> bool {
+    use aarch64::{Best, NEON_BLOCKS};
+    let state = &mut { *state };
+    match Best::detect() {
+        Some(Best::Sve2(sve2)) => kernel::xor::<4>(sve2, state, buffer),
+        Some(Best::Neon(neon)) => kernel::xor::<NEON_BLOCKS>(neon, state, buffer),
+        None => return false,
     }
+    true
+}
+
+/// XORs the keystream into `buffer` with the best kernel of this CPU, or returns `false`.
+#[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+#[inline]
+fn xor_on_vectors(state: &State, buffer: &mut [u8]) -> bool {
+    use x86_64::Best;
+    let state = &mut { *state };
+    match Best::detect() {
+        Some(Best::Avx512Vl(avx512)) => kernel::xor(avx512, state, buffer),
+        Some(Best::Avx2(avx2)) => kernel::xor(avx2, state, buffer),
+        None => return false,
+    }
+    true
 }
 
 /// HChaCha20 (draft-irtf-cfrg-xchacha section 2.2): a new key from `key` and
 /// 16 bytes of a long nonce. The output is secret.
 #[must_use]
 pub fn hchacha20(key: &[u8; KEY_LEN], input: &[u8; 16]) -> [u8; KEY_LEN] {
-    let _clear = zeroize::ClearStack::<1024>;
+    let _clear = zeroize::ClearStack::<WORK_STACK>;
     hchacha20_inner(key, input)
 }
 
 /// [`hchacha20`] for the AEAD, which overwrites its stack itself.
 #[inline(never)]
 pub(crate) fn hchacha20_inner(key: &[u8; KEY_LEN], input: &[u8; 16]) -> [u8; KEY_LEN] {
-    portable::hchacha20(key, input)
-}
-
-#[inline(never)]
-fn block(key: &[u8; KEY_LEN], counter: u32, nonce: &[u8; NONCE_LEN]) -> [u8; BLOCK_LEN] {
-    #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
-    if crate::cpu::neon() {
-        return asm::block(key, counter, nonce);
+    let mut last_row = [0; 4];
+    for (word, bytes) in last_row.iter_mut().zip(input.as_chunks().0) {
+        *word = u32::from_le_bytes(*bytes);
     }
-    #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
-    if crate::cpu::vector_baseline() {
-        let mut blocks = [0u8; 4 * BLOCK_LEN];
-        asm::xor_four(key, nonce, counter, &mut blocks);
-        let mut first = [0u8; BLOCK_LEN];
-        first.copy_from_slice(&blocks[..BLOCK_LEN]);
-        zeroize::bytes(&mut blocks);
-        return first;
+    let state = portable::rounds(state_of(key, last_row));
+    // The first and the last row, as they are after the rounds.
+    let mut out = [0; KEY_LEN];
+    for (bytes, word) in out
+        .as_chunks_mut()
+        .0
+        .iter_mut()
+        .zip(state[..4].iter().chain(&state[12..]))
+    {
+        *bytes = word.to_le_bytes();
     }
-    portable::block(key, counter, nonce)
+    out
 }

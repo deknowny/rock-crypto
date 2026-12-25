@@ -2,11 +2,15 @@
 """The benchmark table of README.md: measures it, writes it and checks that it is fresh.
 
     python3 -I scripts/bench-table.py measure       # on a runner, by bench.yml with what=table
-    python3 -I scripts/bench-table.py write RUN     # takes the numbers from the log of that run
+    python3 -I scripts/bench-table.py write RUN...  # takes the numbers from the logs of these runs
     python3 -I scripts/bench-table.py check         # in CI
 
 The numbers are kept in audit/benchmarks.json with a fingerprint of the sources they belong to.
 After a change of the measured code `check` fails until the table is measured again.
+
+x86_64 has two columns, because the results differ a lot between processors with and without AVX-512. GitHub
+does not let us choose, so a run measures on several machines, and `write` asks for one more run if
+none of them was of the missing kind.
 """
 import hashlib, json, os, pathlib, platform, re, statistics, subprocess, sys, tomllib
 
@@ -15,11 +19,13 @@ DATA = ROOT / "audit/benchmarks.json"
 README = ROOT / "README.md"
 BEGIN, END = "<!-- benchmarks: written by scripts/bench-table.py -->", "<!-- end of benchmarks -->"
 PASSES = 3
-MACHINES = {
-    "ubuntu-latest": "x86_64 Linux",
-    "ubuntu-24.04-arm": "AArch64 Linux",
-    "macos-latest": "Apple Silicon",
-}
+# Column, runner, whether its processor has AVX-512.
+MACHINES = [
+    ("x86_64 Linux, AVX-512", "ubuntu-latest", True),
+    ("x86_64 Linux, AVX2", "ubuntu-latest", False),
+    ("AArch64 Linux", "ubuntu-24.04-arm", False),
+    ("Apple Silicon", "macos-latest", False),
+]
 # What the measured operations are made of. Primitives without a row are not here.
 MEASURED = """aead aes bignum chacha20 cpu.rs curve25519 ecdh ecdsa ed25519 hash.rs hmac nist poly1305
     sha2 x25519 zeroize""".split()
@@ -139,6 +145,7 @@ def measure():
             passes[-1].update(times(program, environment))
     result = {
         "cpu": cpu(),
+        "avx512": platform.system() == "Linux" and "avx512f" in pathlib.Path("/proc/cpuinfo").read_text().split(),
         "date": output("date", "-u", "+%Y-%m-%d"),
         "commit": output("git", "log", "-1", "--format=%h", "--abbrev=7", "--", "src", cwd=ROOT),
         "rustc": output("rustc", "--version", cwd=ROOT).split()[1],
@@ -153,22 +160,30 @@ def measure():
     print("TABLE " + json.dumps(result))
 
 
-def write(run):
+def write(*runs):
     repository = "deknowny/rock-crypto"
-    jobs = json.loads(output("gh", "run", "view", run, "-R", repository, "--json", "jobs"))["jobs"]
+    measured = []
+    for run in runs:
+        for job in json.loads(output("gh", "run", "view", run, "-R", repository, "--json", "jobs"))["jobs"]:
+            if job["name"].startswith("table on ") and job["conclusion"] == "success":
+                path = f"repos/{repository}/actions/jobs/{job['databaseId']}/logs"
+                log = output("gh", "api", "--allow-escape-sequences", path)
+                result = json.loads(re.findall(r"TABLE (\{.*\})", log)[-1])
+                measured.append((job["name"].split()[2], {"run": int(run), **result}))
     machines = {}
-    for machine in MACHINES:
-        job = next(job for job in jobs if job["name"] == f"table on {machine}")
-        assert job["conclusion"] == "success", f"{machine}: {job['conclusion']}"
-        path = f"repos/{repository}/actions/jobs/{job['databaseId']}/logs"
-        log = output("gh", "api", "--allow-escape-sequences", path)
-        machines[machine] = json.loads(re.findall(r"TABLE (\{.*\})", log)[-1])
+    for title, runner, avx512 in MACHINES:
+        # The first one that fits, not the best one.
+        fitting = [result for name, result in measured if name == runner and result["avx512"] == avx512]
+        if not fitting:
+            found = "; ".join(result["cpu"] for _, result in measured) or "nothing"
+            sys.exit(f"no result for {title}, only {found}: run bench.yml again and name both runs")
+        machines[title] = fitting[0]
     common = {}
     for key in ("date", "commit", "rustc", "sources"):
         values = {machine.pop(key) for machine in machines.values()}
         assert len(values) == 1 or key == "date", f"the machines differ in {key}: {values}"
         common[key] = max(values)
-    DATA.write_text(json.dumps({"run": int(run), **common, "machines": machines}, indent=1) + "\n")
+    DATA.write_text(json.dumps({**common, "machines": machines}, indent=1) + "\n")
     before, _, after = split()
     README.write_text(before + render() + after)
 
@@ -181,15 +196,20 @@ def split():
 
 def render():
     data = json.loads(DATA.read_text())
-    machines = [data["machines"][name] for name in MACHINES]
-    head = [f"{title} ({machine['cpu']})" for title, machine in zip(MACHINES.values(), machines)]
+    titles = [title for title, *_ in MACHINES]
+    machines = [data["machines"][title] for title in titles]
+    head = [f"{title} ({machine['cpu']})" for title, machine in zip(titles, machines)]
+    links = [
+        f"[{run}](https://github.com/deknowny/rock-crypto/actions/runs/{run})"
+        for run in sorted({machine["run"] for machine in machines})
+    ]
     lines = [
         BEGIN,
         f"Measured on {data['date']}: the library as of commit `{data['commit']}`, Rust {data['rustc']}, median of {PASSES} passes,",
-        f"[run {data['run']}](https://github.com/deknowny/rock-crypto/actions/runs/{data['run']}).",
+        f"{'run' if len(links) == 1 else 'runs'} {', '.join(links)}.",
         "",
         f"| Primitive | vs | {' | '.join(head)} |",
-        "| --- | --- | ---: | ---: | ---: |",
+        "| --- | --- |" + " ---: |" * len(machines),
     ]
     for name, reference, *_ in RATIOS:
         cells = [f"{statistics.median(machine['ratios'][f'{name} / {reference}']):.2f}×" for machine in machines]
@@ -202,8 +222,8 @@ def render():
         "The highest of the passes was above the lowest by this much, in the order of the columns:",
         f"typically {', '.join(typical)}; at most {', '.join(largest)}.",
     ]
-    lines += ["", "The same run in absolute numbers, 16 KiB:", "", f"| Operation | {' | '.join(MACHINES.values())} |"]
-    lines.append("| --- | ---: | ---: | ---: |")
+    lines += ["", "The same in absolute numbers, 16 KiB:", "", f"| Operation | {' | '.join(titles)} |"]
+    lines.append("| --- |" + " ---: |" * len(machines))
     for name, _ in TIMES:
         medians = [statistics.median(machine["ns"][name]) for machine in machines]
         cells = [f"{16384 / ns:.1f} GB/s" if "GCM" in name else f"{ns / 1000:.1f} µs" for ns in medians]
@@ -218,7 +238,7 @@ def check():
         sys.exit(
             "The measured code, a benchmark or its settings have changed since the table was made. Measure again:\n"
             "  gh workflow run bench.yml --ref BRANCH -f what=table\n"
-            "  python3 -I scripts/bench-table.py write RUN\n"
+            "  python3 -I scripts/bench-table.py write RUN...\n"
             "and commit README.md and audit/benchmarks.json."
         )
     print("The benchmark table belongs to this code.")

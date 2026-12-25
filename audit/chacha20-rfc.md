@@ -1,0 +1,177 @@
+# ChaCha20 and ChaCha20-Poly1305
+
+Notes to `src/chacha20` and `src/aead/chacha20poly1305`. The code was written from RFC 8439 and the XChaCha draft; the
+list of sources is at the end.
+
+## Counting
+
+A round is four independent quarter rounds, each a serial chain of 4 additions, 4 XORs and 4 rotations.
+
+**Layout.** With word `i` of several blocks in register `i`, a round needs no moves between lanes, only one
+transposition at the end, and 16 registers. With a row of one block in a register, every round needs three moves per
+block. The kernels use the first layout.
+
+**AArch64.** A rotation by 16 or 8 is one instruction (`REV32`, `TBL`), by 12 or 7 two (`SHL`, `SRI`). For four blocks this is
+16 + 16 + 24 = 56 instructions per round, and the chain takes 28 cycles with a latency of 2. On a core with two vector
+units both limits are 28 cycles, so one group of four blocks is enough; a core with four units needs two groups.
+The two groups together have more values than there are registers, so some go through memory.
+
+The integer units have time left next to a group of four blocks. A round of one block is 48 instructions there (each
+rotated word goes into an addition next, and `ADD` cannot rotate its operand), and a block of the authenticator is
+about 20. Four integer units can do 112 in the 28 cycles of a round. The kernel for two vector units therefore
+computes a fifth block of the message on them.
+
+`XAR` of SVE2 is an XOR and a rotation in one instruction: 32 instructions per round and a chain of 16 cycles. On a
+Neoverse N2 `XAR` has one unit and the additions take the other: again both limits are the same, 16 cycles.
+
+**x86_64.** Eight blocks per group. AVX2 needs a byte shuffle for the rotations by 16 and 8 and three instructions for the
+others, 64 per round. The 16 words and a temporary do not fit into 16 registers; with two quarter rounds after the other
+two, fewer words go through memory than with all four side by side. AVX-512VL has 32 registers and a rotation instruction, 48 per round, on registers of 256 bits.
+
+Eight blocks are too many for a short message. For up to 320 bytes, which with the one-time key are six blocks, there is
+a kernel with a row of two blocks in a register. A round of one register set is a chain of 12 to 15 cycles, plus one for the
+three moves that turn columns into diagonals; up to three sets run side by side in about the time of one. It has no
+transposition and a smaller stack, and it is not run beside the authenticator, which has no key until it is done.
+
+The compiler must not know the constants of the two byte shuffles. LLVM replaced the rotation by 16 by two shuffles of
+16-bit halves, and moved the shuffle of the rotation by 8 from the result of an XOR to its two arguments: 72 instructions
+per round instead of 64, the additional 8 all on the shuffle unit. The kernel now has the instruction in inline assembly
+with the constant in memory.
+
+A CPU without AVX2 and BMI2, or a build that may only use the baseline of x86_64, computes one block at a time with the
+portable code.
+
+**The authenticator** has a chain of some 10 to 13 cycles per block of 16 bytes on the integer units and only 6
+multiplications (see `poly1305-rfc.md`). Four blocks of ChaCha20 are 16 of its blocks, eight are 32. That is less than
+the 20 rounds take in all kernels, so it runs between the rounds, one or two blocks after each, until all are done.
+Nothing is gained by vectors for Poly1305 while this holds. It would not hold for registers of 512 bits, therefore the
+AVX-512 kernel uses 256.
+
+**The one-time key** is the block with counter 0. In the first group the integer units have no message to
+authenticate yet, because the key does not exist. They compute this block instead, and the vector kernel starts at counter 1.
+
+## Order of the work
+
+- Opening authenticates a group between the rounds that make its keystream, then decrypts it.
+- Sealing authenticates the group before, since the ciphertext of the current one does not exist yet.
+- The first group of an opened message and the last of a sealed one are authenticated alone.
+- The rest of a message that is not a whole group uses the keystream of a whole group from a buffer.
+
+Opening compares the tag before it decrypts whenever one buffer of keystream is enough for the message: up to 512 bytes
+on x86_64 and with 8 NEON blocks at a time, 256 with 5 and with SVE2. The portable code always does. A longer message is
+decrypted while it is authenticated, so the plaintext is in the caller's buffer before the comparison. A wrong tag zeroes the
+buffer in every case. The public documentation promises the comparison first for up to 256 bytes, and a test checks that for
+every kernel.
+
+## Measurements
+
+`examples/aead_ring_bench.rs` on the shared machines of GitHub, 2026-12-25: time of this crate divided by that of ring
+0.17.14 on the same machine, sealing / opening, with 13 bytes of AAD. Below 1 this crate is faster.
+
+| | 64 B | 256 B | 1350 B | 16 KiB |
+| --- | --- | --- | --- | --- |
+| Neoverse V3, SVE2 | 0.76 / 0.80 | 0.73 / 0.62 | 0.60 / 0.62 | 0.58 / 0.58 |
+| Neoverse V3, NEON only | 0.90 / 0.88 | 0.98 / 0.81 | 0.94 / 0.91 | 0.93 / 0.92 |
+| Neoverse N2, SVE2 | 0.94 / 0.95 | 0.77 / 0.65 | 0.75 / 0.76 | 0.74 / 0.74 |
+| Neoverse N2, NEON only | 1.08 / 1.04 | 0.98 / 0.81 | 0.98 / 0.98 | 0.98 / 0.98 |
+| Xeon 6975P-C, AVX-512VL | 1.04 / 1.03 | 1.19 / 1.16 | 0.95 / 1.05 | 0.96 / 0.95 |
+| Xeon 8370C, AVX-512VL | 1.00 / 1.02 | 1.07 / 1.08 | 1.04 / 1.13 | 1.02 / 1.02 |
+| EPYC 7763, AVX2 | 1.14 / 1.17 | 1.19 / 1.18 | 1.03 / 1.18 | 1.02 / 1.01 |
+
+On x86_64 short messages are slower than ring. Two reasons are known: the stack is cleared after every message, and up
+to 320 bytes the authenticator runs after the keystream and not beside it. Opening 1350 bytes authenticates the first 512
+alone. The comparison before the decryption costs opening 64 to 256 bytes 4 to 6 % on a Neoverse V3 and about 2 % on a Xeon.
+On a virtual Apple M1 sealing takes 0.85 of the time of ring for 16 KiB, but 1.44 for 64 bytes, see `audit/benchmarks.md`.
+
+## Constant time and memory
+
+Additions, XORs, rotations by constants and fixed permutations only. Branches and addresses depend on lengths, which
+are public, and on whether the tag is right.
+
+The compiler spills words of the state, and the kernels keep a group of keystream on the stack. Every public
+function overwrites the stack below it. `ct-check/src/bin/residue.rs` looks there for the key, the one-time key, the forms
+of `r` and the keystream, and checks that the cleared part reaches as deep as the used one. Registers keep their content.
+
+The most stack that an operation used, in bytes, over the lengths of `residue.rs`. The frames of the calling program are
+included, so the crate itself uses less. "X" is XChaCha20-Poly1305, which has the ChaCha20-Poly1305 below it.
+
+| Optimization level | 1 | 3 | s | z | cleared |
+| --- | --- | --- | --- | --- | --- |
+| X, up to 320 bytes, x86_64, AVX2 or AVX-512VL | 2152 | 1272 | 2200 | 2432 | 3072 |
+| X, longer, AVX2 | 3584 | 2784 | 3824 | 3800 | 5120 |
+| X, longer, AVX-512VL | 3216 | 2072 | 3616 | 3800 | 5120 |
+| X, any length, portable on x86_64 | 1044 | 984 | 1172 | 1240 | 3072 or 5120 |
+| X, any length, NEON, 5 blocks | 2156 | 2424 | 2848 | 3240 | 5120 |
+| X, any length, NEON, 8 blocks | 3320 | 2952 | 4008 | 4120 | 5120 |
+| X, any length, SVE2 | 1640 | 1672 | 2520 | 2808 | 5120 |
+| ChaCha20, AVX2, the most of all kernels | 2968 | 1592 | 2884 | 3160 | 4096 |
+| Poly1305, x86_64 or AArch64, the greater | 288 | 288 | 288 | 392 | 768 |
+
+With fat LTO the eight NEON blocks take 4328 bytes at level z. Rust 1.89 needs up to 4232 there and 3272 for ChaCha20. The
+smallest margins are therefore 792 bytes for the AEADs, 640 for their short messages on x86_64, 824 for ChaCha20 and 376 for
+Poly1305. Another compiler can need more, which the check would show. Every public operation clears once: an area inside
+another one would start and end deeper. If the clearing is switched off for a test, the same search finds the key and
+nearly all of the keystream of a short message, for example 36 of 39 pieces for 200 bytes.
+
+A machine only runs the best kernel that it has. `--cfg rock_check_only_kernel="..."` (see `src/cpu.rs`) hides the better ones
+from a build of the checks. What proves what:
+
+| Kernel | Unit tests with it as the chosen one | Memcheck, key and message undefined | Stack, levels 1, 3, s, z | Timing test |
+| --- | --- | --- | --- | --- |
+| portable, x86_64 | every run | every run | every run | |
+| AVX2 | every run | every run | every run | |
+| AVX-512VL | where the machine has it | not possible | where the machine has it | by hand |
+| NEON, 5 blocks | every run | every run | every run | |
+| NEON, 8 blocks | every run | every run | every run | |
+| SVE2 | where the machine has it | not possible | where the machine has it | by hand |
+
+Valgrind can run neither AVX-512 nor SVE2. For these two there is the statistical timing test `timing -- chacha` in the manual
+workflow: random keys and messages against fixed ones, at 64, 320, 1350 and 4096 bytes. On 2026-12-25 the largest
+difference of the means was 0.17 ns with AVX-512VL (Xeon 6975P-C) and 0.08 ns with SVE2 (Neoverse N2). No
+|t| over all but the slowest 5 % of the samples was above 2.5, against 2.0 for two equal inputs. That is weaker than Memcheck. What
+supports it: both kernels are the same Rust code as their neighbours, `keystream` and the loops around it, and differ only in
+the rotation, `VPROLD` or `XAR`, by a constant.
+
+`scripts/kernels.py` runs the unit tests with every kernel of the machine in turn and fails if the set that the tests of the
+keystream saw is not the expected one. The tests of the AEAD call the public functions, which use the chosen kernel. If a machine lacks AVX-512VL or SVE2, it says that the kernel was not tested.
+
+## Unsafe code
+
+- Loads and stores of the vector kernels, each through a reference to an array of the right length.
+- Calls of functions with target features. A value of `Neon`, `Sve2`, `Avx2` or `Avx512Vl` is made only by the
+  detection, and a kernel cannot be called without one.
+- One assembly block per round for `XAR`, on the low 128 bits of the SVE registers, so it is correct for every vector
+  length. It has no memory operands and does not touch the stack or the flags.
+
+- One instruction of inline assembly, `VPSHUFB` with a constant from memory, see above. Miri uses the intrinsic instead.
+
+## Tests
+
+- all vectors of RFC 8439, sections 2.3 to 2.8 and appendix A, and of the XChaCha draft, sections 2.2.1 and A. The program
+  `ct-check/src/bin/vectors.rs` repeats them on x86_64, AArch64, 32-bit x86, big-endian s390x and WebAssembly;
+- the vector files of ring and Wycheproof;
+- every length from 0 to 832 bytes of ChaCha20 against single blocks, from six counters up to the last possible one;
+- a wrong key in each bit, a shorter or longer ciphertext or AAD, a byte moved between the two, a tag of zeros, and
+  every bit of short ciphertexts;
+- messages sealed here and opened by ring, and the other way round;
+- every length from 0 to 2200 bytes for every kernel that the CPU has, at changing alignments, against ring and
+  RustCrypto; bytes around the message must not change;
+- the counter up to `u32::MAX`, and the refusal to go beyond;
+- a changed bit in the tag, the nonce, the AAD and every byte of the ciphertext, and the zeroed buffer after that.
+
+## Sources
+
+Opened on 2026-12-24:
+
+- RFC 8439, <https://www.rfc-editor.org/rfc/rfc8439.txt>
+- draft-irtf-cfrg-xchacha-03, <https://www.ietf.org/archive/id/draft-irtf-cfrg-xchacha-03.txt>
+- D. J. Bernstein, ChaCha, a variant of Salsa20, <https://cr.yp.to/chacha/chacha-20080128.pdf>
+- Arm Neoverse N2 Software Optimization Guide, <https://documentation-service.arm.com/static/66880d189082ad344b14c342>
+- D. Johnson, Apple M1 Firestorm instruction tables, <https://dougallj.github.io/applecpu/firestorm-simd.html>
+- uops.info, `VPROLD` and `VPSHUFB`, <https://uops.info/html-instr/VPROLD_YMM_YMM_I8.html>,
+  <https://uops.info/html-instr/VPSHUFB_YMM_YMM_YMM.html>
+- Rust documentation of `core::arch`, <https://doc.rust-lang.org/nightly/core/arch/aarch64/fn.vsriq_n_u32.html>
+
+No source code of another implementation of ChaCha20 or of this AEAD was opened while this one was written, neither from
+other projects nor an earlier one from this repository. `ring` and RustCrypto serve the tests through their public
+functions.

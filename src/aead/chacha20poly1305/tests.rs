@@ -1,391 +1,437 @@
-use std::{string::String, string::ToString, vec::Vec};
+use std::vec;
+use std::vec::Vec;
+
+use ring::aead as oracle;
 
 use super::*;
-use crate::test_util::{TestRng, hex, read_data, records};
+use crate::test_util::{TestRng, read_data, records, wycheproof_cases};
 
-fn seal(key: &[u8], nonce: &[u8], aad: &[u8], plaintext: &[u8]) -> (Vec<u8>, [u8; TAG_LEN]) {
+/// Seals and opens one known answer.
+fn known_answer(key: &[u8], nonce: &[u8], aad: &[u8], plain: &[u8], sealed: &[u8], tag: &[u8]) {
     let key = Key::copy_from_slice(key).unwrap();
     let nonce = Nonce::new(nonce.try_into().unwrap());
-    let mut buffer = plaintext.to_vec();
-    let tag = key.seal_in_place_detached(nonce, aad, &mut buffer).unwrap();
-    (buffer, tag.into())
-}
-
-fn open(
-    key: &[u8],
-    nonce: &[u8],
-    aad: &[u8],
-    ciphertext: &[u8],
-    tag: &[u8],
-) -> (Result<(), Error>, Vec<u8>) {
-    let key = Key::copy_from_slice(key).unwrap();
-    let nonce = Nonce::new(nonce.try_into().unwrap());
-    let tag = Tag::new(tag.try_into().unwrap());
-    let mut buffer = ciphertext.to_vec();
-    let result = key.open_in_place_detached(nonce, aad, &mut buffer, &tag);
-    (result, buffer)
-}
-
-/// Asserts that opening fails and that the caller's buffer was zeroed, i.e.
-/// neither plaintext nor unauthenticated ciphertext is released.
-fn assert_rejected(key: &[u8], nonce: &[u8], aad: &[u8], ciphertext: &[u8], tag: &[u8]) {
-    let (result, buffer) = open(key, nonce, aad, ciphertext, tag);
-    assert_eq!(result, Err(Error::AuthenticationFailed));
-    assert!(buffer.iter().all(|&byte| byte == 0), "buffer not zeroed");
+    let mut data = plain.to_vec();
+    let made = key.seal_in_place_detached(nonce, aad, &mut data).unwrap();
+    assert_eq!((&data[..], &made.0[..]), (sealed, tag));
+    key.open_in_place_detached(nonce, aad, &mut data, &made)
+        .unwrap();
+    assert_eq!(data, plain);
 }
 
 #[test]
-fn rfc_8439_section_2_8_2_vector() {
-    // The AEAD example from RFC 8439 §2.8.2: checks key derivation from
-    // block 0, encryption from counter 1, and the padded MAC layout.
-    let key = hex("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f");
-    let nonce = hex("070000004041424344454647");
-    let aad = hex("50515253c0c1c2c3c4c5c6c7");
-    let plaintext = b"Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.";
-    let ciphertext = hex(concat!(
-        "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d6",
-        "3dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b36",
-        "92ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc",
-        "3ff4def08e4b7a9de576d26586cec64b6116"
-    ));
-    let tag = hex("1ae10b594f09e26a7e902ecbd0600691");
-
-    let (sealed, sealed_tag) = seal(&key, &nonce, &aad, plaintext);
-    assert_eq!(sealed, ciphertext);
-    assert_eq!(sealed_tag.to_vec(), tag);
-
-    let (result, opened) = open(&key, &nonce, &aad, &ciphertext, &tag);
-    assert_eq!(result, Ok(()));
-    assert_eq!(opened, plaintext);
-}
-
-#[test]
-fn ring_aead_test_file() {
-    // ring's aead_chacha20_poly1305_tests.txt: RFC vectors, AD/IN padding
-    // edge cases, maximal nonce, and BoringSSL regressions. Records with a
-    // non-96-bit nonce are expected failures that this API rules out by type.
-    let mut count = 0;
-    for record in records(&read_data("aead_chacha20_poly1305_tests.txt")) {
-        let nonce = record.bytes("NONCE");
-        if nonce.len() != NONCE_LEN {
-            assert_eq!(record.get("FAILS"), Some("WRONG_NONCE_LENGTH"));
+fn rfc8439_and_xchacha_draft_vectors() {
+    let mut seen = 0;
+    for case in records(&read_data("rfc8439_tests.txt")) {
+        let kind = case.get("KIND").unwrap();
+        if kind != "aead" && kind != "xaead" {
             continue;
         }
-        assert_eq!(record.get("FAILS"), None);
-        let key = record.bytes("KEY");
-        let plaintext = record.bytes("IN");
-        let aad = record.bytes("AD");
-        let ciphertext = record.bytes("CT");
-        let tag = record.bytes("TAG");
-
-        let (sealed, sealed_tag) = seal(&key, &nonce, &aad, &plaintext);
-        assert_eq!(sealed, ciphertext);
-        assert_eq!(sealed_tag.to_vec(), tag);
-        let (result, opened) = open(&key, &nonce, &aad, &ciphertext, &tag);
-        assert_eq!(result, Ok(()));
-        assert_eq!(opened, plaintext);
-        count += 1;
-    }
-    assert!(count >= 60, "parsed {count}");
-}
-
-/// One Wycheproof AEAD test case.
-#[derive(Default)]
-struct WycheproofCase {
-    id: String,
-    iv_bits: usize,
-    fields: Vec<(String, String)>,
-}
-
-impl WycheproofCase {
-    fn get(&self, name: &str) -> &str {
-        self.fields
-            .iter()
-            .find(|(key, _)| key == name)
-            .map(|(_, value)| value.as_str())
-            .unwrap_or_else(|| panic!("tcId {} missing {name}", self.id))
-    }
-}
-
-/// Minimal line-oriented reader for the pretty-printed Wycheproof JSON: every
-/// scalar field sits on its own `"name": value` line and `result` is the last
-/// field of each test object.
-fn wycheproof_cases(text: &str) -> Vec<WycheproofCase> {
-    let mut cases = Vec::new();
-    let mut iv_bits = 0;
-    let mut current: Option<WycheproofCase> = None;
-    for line in text.lines() {
-        let line = line.trim().trim_end_matches(',');
-        let Some((name, value)) = line.split_once("\": ") else {
-            continue;
-        };
-        let name = name.trim_start_matches('"');
-        let value = value.trim_matches('"');
-        match name {
-            "ivSize" => iv_bits = value.parse().unwrap(),
-            "tcId" => {
-                current = Some(WycheproofCase {
-                    id: value.to_string(),
-                    iv_bits,
-                    fields: Vec::new(),
-                });
-            }
-            "key" | "iv" | "aad" | "msg" | "ct" | "tag" | "result" => {
-                if let Some(case) = current.as_mut() {
-                    case.fields.push((name.to_string(), value.to_string()));
-                    if name == "result" {
-                        cases.push(current.take().unwrap());
-                    }
-                }
-            }
-            _ => {}
+        seen += 1;
+        let (key, nonce, aad) = (case.bytes("KEY"), case.bytes("NONCE"), case.bytes("AAD"));
+        let (plain, sealed, tag) = (case.bytes("IN"), case.bytes("OUT"), case.bytes("TAG"));
+        if kind == "aead" {
+            known_answer(&key, &nonce, &aad, &plain, &sealed, &tag);
+        } else {
+            let key = crate::aead::xchacha20poly1305::Key::copy_from_slice(&key).unwrap();
+            let nonce = nonce.try_into().unwrap();
+            let mut data = plain;
+            let made = key.seal_in_place_detached(&nonce, &aad, &mut data).unwrap();
+            assert_eq!((data, made.0.to_vec()), (sealed, tag));
         }
     }
-    cases
+    assert_eq!(seen, 3);
 }
 
 #[test]
-fn wycheproof_vectors() {
-    // Wycheproof chacha20_poly1305_test.json (C2SP/wycheproof testvectors_v1,
-    // Apache-2.0): Poly1305 edge cases, special ciphertexts, and modified
-    // tags. Valid cases must seal and open exactly; invalid cases must be
-    // rejected with a zeroed buffer. Non-96-bit nonces are unrepresentable
-    // in this API and are counted as rejected by construction.
-    let cases = wycheproof_cases(&read_data("wycheproof_chacha20_poly1305_test.json"));
-    assert_eq!(cases.len(), 325);
-    let (mut valid, mut invalid, mut wrong_nonce) = (0, 0, 0);
-    for case in &cases {
-        if case.iv_bits != 96 {
-            assert_eq!(case.get("result"), "invalid");
-            wrong_nonce += 1;
+fn vectors_of_ring() {
+    let cases = records(&read_data("aead_chacha20_poly1305_tests.txt"));
+    let mut seen = 0;
+    for case in cases {
+        if case.get("FAILS").is_some() || case.bytes("NONCE").len() != NONCE_LEN {
             continue;
         }
-        let key = hex(case.get("key"));
-        let nonce = hex(case.get("iv"));
-        let aad = hex(case.get("aad"));
-        let msg = hex(case.get("msg"));
-        let ct = hex(case.get("ct"));
-        let tag = hex(case.get("tag"));
-        match case.get("result") {
-            "valid" => {
-                let (sealed, sealed_tag) = seal(&key, &nonce, &aad, &msg);
-                assert_eq!(sealed, ct, "tcId {}", case.id);
-                assert_eq!(sealed_tag.to_vec(), tag, "tcId {}", case.id);
-                let (result, opened) = open(&key, &nonce, &aad, &ct, &tag);
-                assert_eq!(result, Ok(()), "tcId {}", case.id);
-                assert_eq!(opened, msg);
-                valid += 1;
-            }
-            "invalid" => {
-                assert_rejected(&key, &nonce, &aad, &ct, &tag);
-                invalid += 1;
-            }
-            other => panic!("tcId {}: unexpected result {other}", case.id),
-        }
-    }
-    assert_eq!(valid, 256);
-    assert!(invalid > 0 && wrong_nonce > 0);
-    assert_eq!(valid + invalid + wrong_nonce, 325);
-}
-
-#[test]
-fn ring_oracle_round_trips_both_directions() {
-    // rock seal -> ring open and ring seal -> rock open on random keys,
-    // nonces, AAD and payload lengths (including empty and non-block-aligned
-    // lengths that hit the 16-byte padding cases).
-    use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce as RingNonce, UnboundKey};
-    let mut rng = TestRng::new(0x6165_6164_6f72_6163);
-    for _ in 0..300 {
-        let mut key = [0u8; KEY_LEN];
-        rng.fill(&mut key);
-        let mut nonce = [0u8; NONCE_LEN];
-        rng.fill(&mut nonce);
-        let aad = rng.bytes_below(80);
-        let plaintext = rng.bytes_below(1200);
-        let ring_key = LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, &key).unwrap());
-
-        let (ciphertext, tag) = seal(&key, &nonce, &aad, &plaintext);
-        let mut ring_buffer = ciphertext.clone();
-        ring_buffer.extend_from_slice(&tag);
-        let opened = ring_key
-            .open_in_place(
-                RingNonce::assume_unique_for_key(nonce),
-                Aad::from(&aad),
-                &mut ring_buffer,
-            )
-            .expect("ring opens rock ciphertext");
-        assert_eq!(opened, &plaintext[..]);
-
-        let mut ring_sealed = plaintext.clone();
-        let ring_tag = ring_key
-            .seal_in_place_separate_tag(
-                RingNonce::assume_unique_for_key(nonce),
-                Aad::from(&aad),
-                &mut ring_sealed,
-            )
-            .unwrap();
-        assert_eq!(ring_sealed, ciphertext);
-        assert_eq!(ring_tag.as_ref(), &tag[..]);
-        let (result, opened) = open(&key, &nonce, &aad, &ring_sealed, ring_tag.as_ref());
-        assert_eq!(result, Ok(()));
-        assert_eq!(opened, plaintext);
-    }
-}
-
-#[test]
-fn tampering_is_rejected_and_buffer_zeroed() {
-    // Flip single bits in the ciphertext, the tag, the AAD and the nonce;
-    // also truncate and extend the AAD and ciphertext. Every variant must
-    // fail authentication and zero the buffer.
-    let mut rng = TestRng::new(0x7461_6d70_6572_2121);
-    let mut key = [0u8; KEY_LEN];
-    rng.fill(&mut key);
-    let nonce = rng.bytes(NONCE_LEN);
-    let aad = rng.bytes(21);
-    let plaintext = rng.bytes(77);
-    let (ct, tag) = seal(&key, &nonce, &aad, &plaintext);
-
-    for bit in 0..ct.len() * 8 {
-        let mut bad = ct.clone();
-        bad[bit / 8] ^= 1 << (bit % 8);
-        assert_rejected(&key, &nonce, &aad, &bad, &tag);
-    }
-    for bit in 0..TAG_LEN * 8 {
-        let mut bad = tag;
-        bad[bit / 8] ^= 1 << (bit % 8);
-        assert_rejected(&key, &nonce, &aad, &ct, &bad);
-    }
-    for bit in 0..aad.len() * 8 {
-        let mut bad = aad.clone();
-        bad[bit / 8] ^= 1 << (bit % 8);
-        assert_rejected(&key, &nonce, &bad, &ct, &tag);
-    }
-    for bit in 0..NONCE_LEN * 8 {
-        let mut bad = nonce.clone();
-        bad[bit / 8] ^= 1 << (bit % 8);
-        assert_rejected(&key, &bad, &aad, &ct, &tag);
-    }
-    let mut wrong_key = key;
-    wrong_key[31] ^= 0x80;
-    assert_rejected(&wrong_key, &nonce, &aad, &ct, &tag);
-    assert_rejected(&key, &nonce, &aad[..20], &ct, &tag);
-    assert_rejected(&key, &nonce, &[aad.as_slice(), &[0]].concat(), &ct, &tag);
-    assert_rejected(&key, &nonce, &aad, &ct[..76], &tag);
-    assert_rejected(&key, &nonce, &aad, &[ct.as_slice(), &[0]].concat(), &tag);
-    // Moving bytes between AAD and ciphertext changes the MAC layout.
-    assert_rejected(&key, &nonce, &[], &[aad.as_slice(), &ct].concat(), &tag);
-    assert_rejected(&key, &nonce, &aad, &ct, &[0u8; TAG_LEN]);
-}
-
-#[test]
-fn empty_payload_and_empty_aad() {
-    // Zero-length payloads still produce a tag binding the AAD; an all-empty
-    // message is authenticated too.
-    let key = [0x11u8; KEY_LEN];
-    let nonce = [0x22u8; NONCE_LEN];
-    let (ct, tag) = seal(&key, &nonce, b"header", b"");
-    assert!(ct.is_empty());
-    assert_eq!(open(&key, &nonce, b"header", &ct, &tag).0, Ok(()));
-    assert_rejected(&key, &nonce, b"headex", &ct, &tag);
-    let (_, empty_tag) = seal(&key, &nonce, b"", b"");
-    assert_eq!(open(&key, &nonce, b"", b"", &empty_tag).0, Ok(()));
-    assert_rejected(&key, &nonce, b"", b"", &tag);
-}
-
-#[test]
-fn length_limit() {
-    // 2^32 - 1 blocks of 64 bytes is the most counter 1.. can cover. The
-    // check is exercised through the length rule directly, since a real
-    // buffer of that size cannot be allocated in tests.
-    assert_eq!(MAX_IN_OUT_LEN, 274_877_906_880);
-    assert_eq!(check_len_value(0), Ok(()));
-    #[cfg(target_pointer_width = "64")]
-    {
-        assert_eq!(check_len_value(MAX_IN_OUT_LEN as usize), Ok(()));
-        assert_eq!(
-            check_len_value(MAX_IN_OUT_LEN as usize + 1),
-            Err(Error::TooLong)
+        seen += 1;
+        known_answer(
+            &case.bytes("KEY"),
+            &case.bytes("NONCE"),
+            &case.bytes("AD"),
+            &case.bytes("IN"),
+            &case.bytes("CT"),
+            &case.bytes("TAG"),
         );
     }
+    assert_eq!(seen, 66);
 }
 
 #[test]
-fn key_slice_constructor_rejects_wrong_lengths() {
-    assert!(Key::copy_from_slice(&[0u8; 31]).is_err());
-    assert!(Key::copy_from_slice(&[0u8; 33]).is_err());
-    assert!(Key::copy_from_slice(&[0u8; 32]).is_ok());
-}
-
-#[test]
-fn interleaved_kernels_match_ring_around_group_boundaries() {
-    use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce as RingNonce, UnboundKey};
-
-    // Groups are 256 or 512 bytes; the kernels start at two groups.
-    let mut rng = crate::test_util::TestRng::new(0x6675_7365_6463_6332);
-    let mut lengths: Vec<usize> = (0..=9)
-        .flat_map(|groups| [0usize, 1, 15, 16, 63, 64, 65, 255].map(|extra| groups * 256 + extra))
-        .collect();
-    lengths.extend([4096, 16384, 16385, 65536 + 17]);
-    for len in lengths {
-        for fill in [None, Some(0u8), Some(0xff)] {
-            let key: [u8; 32] = rng.bytes(32).try_into().unwrap();
-            let nonce: [u8; 12] = rng.bytes(12).try_into().unwrap();
-            let aad = rng.bytes(len % 37);
-            let plain = fill.map_or_else(|| rng.bytes(len), |byte| std::vec![byte; len]);
-
-            let oracle = LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, &key).unwrap());
-            let mut expected = plain.clone();
-            let expected_tag = oracle
-                .seal_in_place_separate_tag(
-                    RingNonce::assume_unique_for_key(nonce),
-                    Aad::from(&aad),
-                    &mut expected,
-                )
-                .unwrap();
-
-            let (sealed, tag) = seal(&key, &nonce, &aad, &plain);
-            assert_eq!(sealed, expected, "len={len}");
-            assert_eq!(tag, expected_tag.as_ref(), "len={len}");
+fn wycheproof() {
+    let text = read_data("wycheproof_chacha20_poly1305_test.json");
+    let cases = wycheproof_cases(&text, &[], &["key", "iv", "aad", "msg", "ct", "tag"]);
+    assert_eq!(cases.len(), 325);
+    let (mut valid, mut invalid) = (0, 0);
+    for case in cases {
+        // The type has room for one nonce length only.
+        let Ok(nonce) = <[u8; NONCE_LEN]>::try_from(case.bytes("iv")) else {
+            assert_eq!(case.get("result"), Some("invalid"));
+            continue;
+        };
+        let (key, aad, sealed) = (case.bytes("key"), case.bytes("aad"), case.bytes("ct"));
+        let tag = case.bytes("tag");
+        if case.get("result") == Some("valid") {
+            valid += 1;
+            known_answer(&key, &nonce, &aad, &case.bytes("msg"), &sealed, &tag);
+        } else {
+            invalid += 1;
+            let mut data = sealed;
+            let tag = Tag::new(tag.try_into().unwrap());
             assert_eq!(
-                open(&key, &nonce, &aad, &sealed, &tag),
-                (Ok(()), plain),
-                "len={len}"
+                Key::copy_from_slice(&key).unwrap().open_in_place_detached(
+                    Nonce::new(nonce),
+                    &aad,
+                    &mut data,
+                    &tag
+                ),
+                Err(Error::AuthenticationFailed),
+                "{:?}",
+                case.get("tcId")
             );
+            assert!(data.iter().all(|&byte| byte == 0));
+        }
+    }
+    assert_eq!((valid, invalid), (256, 60));
+}
 
-            if len != 0 {
-                let mut forged = sealed;
-                forged[rng.next_u64() as usize % len] ^= 1;
-                assert_rejected(&key, &nonce, &aad, &forged, &tag);
+fn oracle_seal(key: &[u8; 32], nonce: [u8; 12], aad: &[u8], data: &mut [u8]) -> Vec<u8> {
+    let key = oracle::UnboundKey::new(&oracle::CHACHA20_POLY1305, key).unwrap();
+    let nonce = oracle::Nonce::assume_unique_for_key(nonce);
+    oracle::LessSafeKey::new(key)
+        .seal_in_place_separate_tag(nonce, oracle::Aad::from(aad), data)
+        .unwrap()
+        .as_ref()
+        .to_vec()
+}
+
+type Crypt = fn(bool, &Key, &Nonce, &[u8], &mut [u8], &mut [u8; TAG_LEN]) -> bool;
+
+/// Calls the function for `OPEN = open`.
+macro_rules! either {
+    ($open:ident, $function:ident [$($generic:tt)*], $($argument:expr),*) => {
+        if $open {
+            $function::<true $($generic)*>($($argument),*)
+        } else {
+            $function::<false $($generic)*>($($argument),*)
+        }
+    };
+}
+
+/// Every way through a message on this CPU, also those that the dispatch would not choose.
+fn kernels() -> Vec<(&'static str, Crypt)> {
+    #[allow(unused_mut, reason = "not every target has a vector kernel")]
+    let mut kernels: Vec<(&'static str, Crypt)> = vec![(
+        "scalar",
+        |open, key, nonce, aad, data, tag| either!(open, two_passes[], key, nonce, aad, data, tag),
+    )];
+    #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
+    {
+        use super::fused::message;
+        use crate::chacha20::aarch64::{Neon, Sve2};
+        if Neon::detect().is_some() {
+            kernels.push(("neon4", |open, key, nonce, aad, data, tag| {
+                either!(open, message[, 4, _], Neon::detect().unwrap(), key, nonce, aad, data, tag)
+            }));
+            kernels.push(("neon5", |open, key, nonce, aad, data, tag| {
+                either!(open, message[, 5, _], Neon::detect().unwrap(), key, nonce, aad, data, tag)
+            }));
+            kernels.push(("neon8", |open, key, nonce, aad, data, tag| {
+                either!(open, message[, 8, _], Neon::detect().unwrap(), key, nonce, aad, data, tag)
+            }));
+        }
+        if Sve2::detect().is_some() {
+            kernels.push(("sve2", |open, key, nonce, aad, data, tag| {
+                either!(open, message[, 4, _], Sve2::detect().unwrap(), key, nonce, aad, data, tag)
+            }));
+        }
+    }
+    #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+    {
+        use super::fused::{message, short};
+        use crate::chacha20::x86_64::{Avx2, Avx512Vl};
+        if Avx2::detect().is_some() {
+            kernels.push(("avx2, rows", |open, key, nonce, aad, data, tag| {
+                if data.len() > fused::SHORT_LEN {
+                    return either!(open, two_passes[], key, nonce, aad, data, tag);
+                }
+                either!(open, short[, _], Avx2::detect().unwrap(), key, nonce, aad, data, tag)
+            }));
+            kernels.push(("avx2", |open, key, nonce, aad, data, tag| {
+                either!(open, message[, 8, _], Avx2::detect().unwrap(), key, nonce, aad, data, tag)
+            }));
+        }
+        if Avx512Vl::detect().is_some() {
+            kernels.push(("avx512vl, rows", |open, key, nonce, aad, data, tag| {
+                if data.len() > fused::SHORT_LEN {
+                    return either!(open, two_passes[], key, nonce, aad, data, tag);
+                }
+                either!(open, short[, _], Avx512Vl::detect().unwrap(), key, nonce, aad, data, tag)
+            }));
+            kernels.push(("avx512vl", |open, key, nonce, aad, data, tag| {
+                either!(open, message[, 8, _], Avx512Vl::detect().unwrap(), key, nonce, aad, data, tag)
+            }));
+        }
+    }
+    kernels
+}
+
+/// One message through the oracle, every kernel and the public functions. It starts at
+/// `offset` in a longer buffer, whose other bytes must not change.
+fn compare(rng: &mut TestRng, len: usize, aad_len: usize, offset: usize) {
+    let key: [u8; 32] = core::array::from_fn(|_| rng.next_u64() as u8);
+    let nonce: [u8; 12] = core::array::from_fn(|_| rng.next_u64() as u8);
+    let (aad, plain) = (rng.bytes(aad_len), rng.bytes(len));
+    let what = (len, aad_len, offset);
+
+    let mut expected = plain.clone();
+    let expected_tag = oracle_seal(&key, nonce, &aad, &mut expected);
+    let (key, nonce) = (Key::new(key), Nonce::new(nonce));
+
+    for (name, crypt) in kernels() {
+        let mut data = plain.clone();
+        let mut tag = [0; TAG_LEN];
+        assert!(crypt(false, &key, &nonce, &aad, &mut data, &mut tag));
+        assert_eq!(
+            (&data, &tag[..]),
+            (&expected, &expected_tag[..]),
+            "{name}, {what:?}"
+        );
+        assert!(crypt(true, &key, &nonce, &aad, &mut data, &mut tag));
+        assert_eq!(data, plain, "{name}, {what:?}");
+        // A wrong tag. Up to the length in the documentation nothing is decrypted.
+        tag[len % 16] ^= 0x40;
+        data.copy_from_slice(&expected);
+        assert!(!crypt(true, &key, &nonce, &aad, &mut data, &mut tag));
+        assert!(len > 256 || data == expected, "{name}, {what:?}");
+    }
+
+    let mut buffer = vec![0xee; offset + len + 65];
+    let place = offset..offset + len;
+    buffer[place.clone()].copy_from_slice(&plain);
+    let tag = key
+        .seal_in_place_detached(nonce, &aad, &mut buffer[place.clone()])
+        .unwrap();
+    assert_eq!(
+        (&buffer[place.clone()], &tag.0[..]),
+        (&expected[..], &expected_tag[..]),
+        "seal {what:?}"
+    );
+    key.open_in_place_detached(nonce, &aad, &mut buffer[place.clone()], &tag)
+        .unwrap();
+    assert_eq!(buffer[place.clone()], plain, "open {what:?}");
+    buffer[place].fill(0xee);
+    assert!(buffer.iter().all(|&byte| byte == 0xee), "outside {what:?}");
+}
+
+#[test]
+fn every_length_matches_ring_in_every_kernel() {
+    let mut rng = TestRng::new(31);
+    for len in 0..=2200 {
+        compare(&mut rng, len, len % 41, len % 67);
+    }
+    for len in [4095, 4096, 4097, 16_384, 16_385, 70_001] {
+        compare(&mut rng, len, 13, 3);
+    }
+}
+
+#[test]
+fn every_aad_length_matches_ring() {
+    let mut rng = TestRng::new(32);
+    for aad_len in 0..=600 {
+        compare(&mut rng, aad_len * 7 % 1500, aad_len, aad_len % 16);
+    }
+}
+
+/// A changed bit anywhere is refused, and nothing of the message is left.
+#[test]
+fn every_change_is_refused() {
+    let mut rng = TestRng::new(33);
+    for len in [
+        0, 1, 16, 63, 64, 100, 192, 193, 256, 448, 449, 512, 700, 1350, 2200,
+    ] {
+        let key: [u8; 32] = core::array::from_fn(|_| rng.next_u64() as u8);
+        let nonce: [u8; 12] = core::array::from_fn(|_| rng.next_u64() as u8);
+        let (key, aad) = (Key::new(key), rng.bytes(20));
+        let mut sealed = rng.bytes(len);
+        let tag = key
+            .seal_in_place_detached(Nonce::new(nonce), &aad, &mut sealed)
+            .unwrap();
+        let refused = |nonce: [u8; 12], aad: &[u8], sealed: &[u8], tag: [u8; 16]| {
+            let mut data = sealed.to_vec();
+            let result =
+                key.open_in_place_detached(Nonce::new(nonce), aad, &mut data, &Tag::new(tag));
+            assert_eq!(result, Err(Error::AuthenticationFailed));
+            assert!(data.iter().all(|&byte| byte == 0), "{len}");
+        };
+        for bit in 0..128 {
+            let mut other = tag.0;
+            other[bit / 8] ^= 1 << (bit % 8);
+            refused(nonce, &aad, &sealed, other);
+        }
+        for bit in 0..96 {
+            let mut other = nonce;
+            other[bit / 8] ^= 1 << (bit % 8);
+            refused(other, &aad, &sealed, tag.0);
+        }
+        for bit in 0..160 {
+            let mut other = aad.clone();
+            other[bit / 8] ^= 1 << (bit % 8);
+            refused(nonce, &other, &sealed, tag.0);
+        }
+        // One bit of every byte of the ciphertext.
+        for at in 0..len {
+            let mut other = sealed.clone();
+            other[at] ^= 1 << rng.below(8);
+            refused(nonce, &aad, &other, tag.0);
+        }
+        // The same bytes with the border between them moved.
+        if len > 0 {
+            let mut longer = aad.clone();
+            longer.push(sealed[0]);
+            refused(nonce, &longer, &sealed[1..], tag.0);
+        }
+    }
+}
+
+/// Opens with a tag that must be refused.
+fn refuse(key: &Key, nonce: [u8; 12], aad: &[u8], sealed: &[u8], tag: [u8; 16], what: &str) {
+    let mut data = sealed.to_vec();
+    let result = key.open_in_place_detached(Nonce::new(nonce), aad, &mut data, &Tag::new(tag));
+    assert_eq!(result, Err(Error::AuthenticationFailed), "{what}");
+    assert!(data.iter().all(|&byte| byte == 0), "{what}");
+}
+
+#[test]
+fn other_messages_and_keys_are_refused() {
+    let mut rng = TestRng::new(34);
+    let nonce = [3; 12];
+    for len in [1, 2, 16, 40, 64, 256, 257, 320, 321, 900] {
+        for aad_len in [1, 15, 16, 17] {
+            let (key_bytes, aad) = (rng.bytes(32), rng.bytes(aad_len));
+            let key = Key::copy_from_slice(&key_bytes).unwrap();
+            let mut sealed = rng.bytes(len);
+            let tag = key
+                .seal_in_place_detached(Nonce::new(nonce), &aad, &mut sealed)
+                .unwrap()
+                .0;
+            for bit in 0..256 {
+                let mut other = key_bytes.clone();
+                other[bit / 8] ^= 1 << (bit % 8);
+                let other = Key::copy_from_slice(&other).unwrap();
+                refuse(&other, nonce, &aad, &sealed, tag, "key");
             }
+            refuse(&key, nonce, &aad, &sealed, [0; 16], "zero tag");
+            refuse(&key, nonce, &aad, &sealed[1..], tag, "start cut");
+            refuse(&key, nonce, &aad, &sealed[..len - 1], tag, "end cut");
+            refuse(&key, nonce, &aad[1..], &sealed, tag, "start of aad cut");
+            refuse(&key, nonce, &aad[..aad_len - 1], &sealed, tag, "aad cut");
+            refuse(&key, nonce, &[], &sealed, tag, "no aad");
+            // The padding is zeros, so a zero more is the change that only the lengths show.
+            for byte in [0, 1] {
+                let longer = [&sealed[..], &[byte]].concat();
+                refuse(&key, nonce, &aad, &longer, tag, "longer");
+                let longer = [&aad[..], &[byte]].concat();
+                refuse(&key, nonce, &longer, &sealed, tag, "longer aad");
+            }
+            // The same bytes in the same order with the border moved, both ways.
+            let longer = [&aad[..], &sealed[..1]].concat();
+            refuse(&key, nonce, &longer, &sealed[1..], tag, "byte to aad");
+            let longer = [&aad[aad_len - 1..], &sealed[..]].concat();
+            refuse(&key, nonce, &aad[..aad_len - 1], &longer, tag, "from aad");
         }
     }
 }
 
 #[test]
-fn every_short_length_matches_ring() {
-    use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce as RingNonce, UnboundKey};
+fn every_bit_of_a_short_ciphertext_counts() {
+    let key = Key::new([0x21; 32]);
+    for len in [1, 16, 33, 100] {
+        let mut sealed = vec![0x5c; len];
+        let tag = key
+            .seal_in_place_detached(Nonce::new([1; 12]), b"aad", &mut sealed)
+            .unwrap()
+            .0;
+        for bit in 0..8 * len {
+            let mut other = sealed.clone();
+            other[bit / 8] ^= 1 << (bit % 8);
+            refuse(&key, [1; 12], b"aad", &other, tag, "bit");
+        }
+    }
+}
 
-    // The first keystream blocks, the groups and the tails meet at different places for each
-    // length up to three groups of 512 bytes.
-    let mut rng = crate::test_util::TestRng::new(0x6669_7273_7434_626c);
-    for len in 0..=1600 {
-        let key: [u8; 32] = rng.bytes(32).try_into().unwrap();
-        let nonce: [u8; 12] = rng.bytes(12).try_into().unwrap();
-        let aad = rng.bytes(len % 19);
-        let plain = rng.bytes(len);
-        let oracle = LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, &key).unwrap());
-        let mut expected = plain.clone();
-        let expected_tag = oracle
-            .seal_in_place_separate_tag(
-                RingNonce::assume_unique_for_key(nonce),
-                Aad::from(&aad),
-                &mut expected,
+#[test]
+fn nothing_at_all_is_authenticated_too() {
+    let key = Key::new([0x22; 32]);
+    let nonce = Nonce::new([2; 12]);
+    let tag = key.seal_in_place_detached(nonce, &[], &mut []).unwrap();
+    assert_eq!(
+        tag.0[..],
+        oracle_seal(&[0x22; 32], [2; 12], &[], &mut [])[..]
+    );
+    assert_eq!(
+        key.open_in_place_detached(nonce, &[], &mut [], &tag),
+        Ok(())
+    );
+    for bit in 0..128 {
+        let mut other = tag.0;
+        other[bit / 8] ^= 1 << (bit % 8);
+        refuse(&key, [2; 12], &[], &[], other, "empty");
+    }
+}
+
+#[test]
+fn ring_opens_ours_and_we_open_rings() {
+    let mut rng = TestRng::new(35);
+    for len in [0, 1, 64, 65, 200, 320, 321, 577, 1100, 1350, 16_384] {
+        let (key_bytes, plain, aad) = (rng.bytes(32), rng.bytes(len), rng.bytes(len % 50));
+        let nonce: [u8; 12] = core::array::from_fn(|_| rng.next_u64() as u8);
+        let key = Key::copy_from_slice(&key_bytes).unwrap();
+
+        let mut ours = plain.clone();
+        let tag = key
+            .seal_in_place_detached(Nonce::new(nonce), &aad, &mut ours)
+            .unwrap();
+        ours.extend_from_slice(&tag.0);
+        let ring = oracle::UnboundKey::new(&oracle::CHACHA20_POLY1305, &key_bytes).unwrap();
+        let opened = oracle::LessSafeKey::new(ring)
+            .open_in_place(
+                oracle::Nonce::assume_unique_for_key(nonce),
+                oracle::Aad::from(&aad),
+                &mut ours,
             )
             .unwrap();
-        let (sealed, tag) = seal(&key, &nonce, &aad, &plain);
-        assert_eq!(sealed, expected, "len={len}");
-        assert_eq!(tag, expected_tag.as_ref(), "len={len}");
-        let opened = open(&key, &nonce, &aad, &sealed, &tag);
-        assert_eq!(opened, (Ok(()), plain), "len={len}");
+        assert_eq!(opened, plain, "{len}");
+
+        let mut theirs = plain.clone();
+        let tag = oracle_seal(&key_bytes.try_into().unwrap(), nonce, &aad, &mut theirs);
+        let tag = Tag::new(tag.try_into().unwrap());
+        key.open_in_place_detached(Nonce::new(nonce), &aad, &mut theirs, &tag)
+            .unwrap();
+        assert_eq!(theirs, plain, "{len}");
     }
+}
+
+#[test]
+fn lengths_are_limited_by_the_counter() {
+    // The blocks 1 to 2^32 - 1. No test can hold such a message, so it asks the check itself.
+    assert_eq!(MAX_IN_OUT_LEN, 274_877_906_880);
+    assert_eq!(check_len(0), Ok(()));
+    assert_eq!(check_len(MAX_IN_OUT_LEN), Ok(()));
+    assert_eq!(check_len(MAX_IN_OUT_LEN + 1), Err(Error::TooLong));
+    assert_eq!(check_len(u64::MAX), Err(Error::TooLong));
+}
+
+#[test]
+fn keys_have_one_length() {
+    for len in [0, 31, 33, 64] {
+        assert!(Key::copy_from_slice(&vec![0; len]).is_err(), "{len}");
+    }
+    assert!(Key::copy_from_slice(&[0; 32]).is_ok());
 }

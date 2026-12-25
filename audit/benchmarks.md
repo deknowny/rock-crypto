@@ -78,3 +78,18 @@ Takeaways:
   (x86_64, AVX2) and more. The earlier figures for it here were wrong: the benchmark also timed a
   copy and a checksum of the whole buffer. The table has the corrected ones; Apple Silicon was not
   measured again.
+
+## ChaCha20-Poly1305 before and after it was written anew (2026-12-25)
+
+Time against `ring`, from the runs [51722215206](https://github.com/deknowny/rock-crypto/actions/runs/51722215206) (former code)
+and [51727624467](https://github.com/deknowny/rock-crypto/actions/runs/51727624467). Only the EPYC 7763 and the M1 are the same
+processors in both.
+
+| Seal | x86_64, AVX-512 | EPYC 7763, AVX2 | AArch64 Linux | Apple M1 (virtual) |
+| --- | --- | --- | --- | --- |
+| 64 B, former | 1.25 (EPYC 9V74) | 1.42 | 1.41 (Neoverse N2) | 1.30 |
+| 64 B, new | 0.95 (EPYC 9V45) | 1.04 | 0.77 (Neoverse V3) | 1.44 |
+| 16 KiB, former | 1.59 | 1.72 | 1.15 | 1.25 |
+| 16 KiB, new | 0.90 | 1.00 | 0.58 | 0.85 |
+
+On the M1 64 B did not get faster. The passes there spread widely (1.36 to 1.51 for the new code).

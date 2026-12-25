@@ -1,4 +1,52 @@
 //! Public CPU capabilities used to enter architecture-specific kernels.
+//!
+//! # A switch for the checks
+//!
+//! A machine runs the best kernel that it has, so the checks would never see the others.
+//! `RUSTFLAGS='--cfg rock_check_only_kernel="NAME"'` hides what is better than `NAME`. It is no feature,
+//! which any crate of a program could turn on, and no variable that the library reads when it runs:
+//! only who builds the whole program can set it. A name of AArch64 does not compile for x86_64 and the other way
+//! round, but a misspelt one hides nothing and gives no warning: `scripts/kernels.py` and `scripts/residue.py` know the names.
+//!
+//! - `scalar`: no AVX2 and nothing that builds on it, the code for a baseline x86_64 CPU;
+//! - `avx2`: no AVX-512;
+//! - `neon5`, `neon8`: no SVE2, and that number of ChaCha20 blocks at a time;
+//! - `avx512vl`, `sve2`: hide nothing, but the tests fail if the kernel is not used.
+//!
+//! `--cfg rock_check_only_stack_use` makes ChaCha20 and Poly1305 clear almost no stack, so that a check can
+//! see how much it uses.
+
+#[cfg(all(
+    not(target_arch = "x86_64"),
+    any(
+        rock_check_only_kernel = "scalar",
+        rock_check_only_kernel = "avx2",
+        rock_check_only_kernel = "avx512vl"
+    )
+))]
+compile_error!("this value of rock_check_only_kernel is for x86_64");
+#[cfg(all(
+    not(target_arch = "aarch64"),
+    any(
+        rock_check_only_kernel = "neon5",
+        rock_check_only_kernel = "neon8",
+        rock_check_only_kernel = "sve2"
+    )
+))]
+compile_error!("this value of rock_check_only_kernel is for AArch64");
+
+/// Whether a check hides AVX2, and with it AVX-512.
+#[cfg(target_arch = "x86_64")]
+const HIDE_AVX2: bool = cfg!(rock_check_only_kernel = "scalar");
+/// Whether a check hides AVX-512.
+#[cfg(target_arch = "x86_64")]
+const HIDE_AVX512: bool = HIDE_AVX2 || cfg!(rock_check_only_kernel = "avx2");
+/// Whether a check hides SVE2.
+#[cfg(target_arch = "aarch64")]
+const HIDE_SVE2: bool = cfg!(any(
+    rock_check_only_kernel = "neon5",
+    rock_check_only_kernel = "neon8"
+));
 
 #[cfg(target_arch = "aarch64")]
 #[inline]
@@ -13,24 +61,12 @@ pub(crate) fn neon() -> bool {
     }
 }
 
-/// Whether kernels on the SSE2 registers every x86_64 CPU has may be used: only a
-/// [`crate::backend`] policy can forbid them.
-#[cfg(target_arch = "x86_64")]
-#[inline]
-pub(crate) fn vector_baseline() -> bool {
-    #[cfg(feature = "std")]
-    {
-        true
-    }
-    #[cfg(not(feature = "std"))]
-    {
-        crate::backend::has(crate::backend::BASELINE)
-    }
-}
-
 #[cfg(target_arch = "x86_64")]
 #[inline]
 pub(crate) fn avx2() -> bool {
+    if HIDE_AVX2 {
+        return false;
+    }
     #[cfg(feature = "std")]
     {
         std::arch::is_x86_feature_detected!("avx2")
@@ -38,6 +74,25 @@ pub(crate) fn avx2() -> bool {
     #[cfg(not(feature = "std"))]
     {
         crate::backend::has(crate::backend::AVX2)
+    }
+}
+
+/// AVX-512 F and VL, which has the new instructions on YMM registers. The policy of
+/// [`crate::backend`] asks for DQ too.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+pub(crate) fn avx512vl() -> bool {
+    if HIDE_AVX512 {
+        return false;
+    }
+    #[cfg(feature = "std")]
+    {
+        std::arch::is_x86_feature_detected!("avx512f")
+            && std::arch::is_x86_feature_detected!("avx512vl")
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        crate::backend::has(crate::backend::AVX512)
     }
 }
 
@@ -80,6 +135,24 @@ pub(crate) fn sha3() -> bool {
     }
 }
 
+/// SVE2, of which the kernels use `XAR` on the NEON registers. Without `std` only a target that
+/// guarantees it counts.
+#[cfg(target_arch = "aarch64")]
+#[inline]
+pub(crate) fn sve2() -> bool {
+    if HIDE_SVE2 {
+        return false;
+    }
+    #[cfg(feature = "std")]
+    {
+        cfg!(target_feature = "sve2") || std::arch::is_aarch64_feature_detected!("sve2")
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        cfg!(target_feature = "sve2") && crate::backend::has(crate::backend::BASELINE)
+    }
+}
+
 /// AES-NI, `PCLMULQDQ` and `SSSE3` together: what the AES and AES-GCM
 /// kernels use. Every CPU with AES-NI also has the other two, so they are
 /// checked as one capability.
@@ -106,6 +179,9 @@ pub(crate) fn aes_clmul() -> bool {
 #[cfg(target_arch = "x86_64")]
 #[inline]
 pub(crate) fn vaes() -> bool {
+    if HIDE_AVX2 {
+        return false;
+    }
     #[cfg(feature = "std")]
     {
         aes_clmul()
@@ -123,6 +199,9 @@ pub(crate) fn vaes() -> bool {
 #[cfg(target_arch = "x86_64")]
 #[inline]
 pub(crate) fn vaes512() -> bool {
+    if HIDE_AVX512 {
+        return false;
+    }
     #[cfg(feature = "std")]
     {
         vaes()

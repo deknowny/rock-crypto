@@ -4,29 +4,14 @@ Covers `src/aead/`.
 
 ## ChaCha20-Poly1305 (`src/aead/chacha20poly1305/`)
 
-RFC 8439 §2.8 composed from `crate::chacha20` and `crate::poly1305`; no new
-arithmetic.
+Written from RFC 8439 §2.8. How it works, its speed, stack use and sources: [chacha20-rfc.md](chacha20-rfc.md) and
+[poly1305-rfc.md](poly1305-rfc.md). For callers:
 
-- Poly1305 one-time key: first 32 bytes of ChaCha20 block 0. The keystream
-  buffer and the stack slot left by the move into `poly1305::Key` are covered
-  by the `ClearStack` of the caller.
-- Payload: ChaCha20 from counter 1. `MAX_IN_OUT_LEN = (2^32 - 1) * 64`; the
-  length check runs before anything is written, and `chacha20::apply_keystream`
-  independently enforces the counter range.
-- MAC data: `aad || pad16 || ct || pad16 || le64(len(aad)) || le64(len(ct))`
-  streamed through `poly1305::Context` (no concatenation buffer).
-- First blocks: the one-time key needs block 0, and vector code makes four
-  blocks in about the time of one, so blocks 1 to 3 encrypt the start of the
-  payload: all of it up to 192 bytes, otherwise the whole blocks that would
-  not have filled a group of the interleaved kernels. On x86_64 a payload of
-  193 to 448 bytes takes blocks 0 to 7 from one call of the eight-block kernel.
-- `open_in_place_detached` computes the tag over the ciphertext, compares with
-  `crate::constant_time_eq`, and on mismatch zeroes the entire buffer and
-  returns `Error::AuthenticationFailed`. The interleaved kernels (see
-  `audit/chacha20.md`) decrypt long messages in the caller's buffer before the
-  comparison. The buffer is borrowed exclusively until the function returns, so
-  the caller sees neither that plaintext nor the ciphertext of a forged message. The success/failure outcome itself is
-  public.
+- The length limit, `(2^32 - 1) * 64` bytes, is checked before anything is written.
+- `open_in_place_detached` compares the tag before it decrypts for up to 256 bytes. A longer message is decrypted
+  while it is authenticated, so the plaintext is in the caller's buffer before the comparison. On a mismatch the whole
+  buffer is zeroed and `Error::AuthenticationFailed` returned. The buffer is borrowed exclusively until then, so the
+  caller sees neither that plaintext nor the ciphertext of a forged message. The outcome itself is public.
 - `Key` has no `Clone`/`Debug` and wipes on drop. `Tag` has no `PartialEq`.
 
 ### Tests
@@ -46,30 +31,13 @@ arithmetic.
   ciphertext; all-zero tag. Every case fails and leaves a zeroed buffer.
 - Length limit via `check_len_value` (a 256 GiB buffer cannot be allocated).
 
-### Performance (Apple M-series, aarch64-apple-darwin, default `asm`)
-
-`ROCK_BENCH_SIZES=64,1024,16384 cargo run --release --example
-chacha20poly1305_bench`, 13-byte AAD, 2026-12-13, machine shared with other
-jobs (heavy lane, not idle):
-
-| size | rock ns/call | ring ns/call | rock / ring |
-| ---: | ---: | ---: | ---: |
-| 64 B | 410 | 234 | 1.75x |
-| 1 KiB | 2063 | 1505 | 1.37x |
-| 16 KiB | 29216 | 21893 | 1.33x |
-
-The gap is Poly1305: on AArch64 rock has only the portable Poly1305 backend
-(asm exists for x86_64 only), while ring uses a fused ChaCha20-Poly1305 NEON
-kernel. A 16 KiB seal is ~1.78 ns/byte for rock; ChaCha20 alone is well below
-that. Next steps, in order of payoff: an AArch64 Poly1305 kernel, then a
-fused single-pass seal/open that interleaves keystream and MAC.
-
 ## Constant-time check (dudect)
 
 `cargo run --release --example tag_compare_dudect`: both classes present an
 invalid tag; class A differs in the first byte, class B in the last byte, so a
 short-circuiting compare would make class A faster. 200 000 interleaved
-samples, top 5% cropped, same machine/conditions as above:
+samples, top 5% cropped, on an Apple M-series machine shared with other jobs, 2026-12-13, so the
+`chacha20poly1305` row is of the former implementation:
 
 | harness | mean A (ns) | mean B (ns) | Welch t |
 | --- | ---: | ---: | ---: |
