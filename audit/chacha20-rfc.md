@@ -92,18 +92,25 @@ The compiler spills words of the state, and the kernels keep a group of keystrea
 function overwrites the stack below it. `ct-check/src/bin/residue.rs` looks there for the key, the one-time key, the forms
 of `r` and the keystream, and checks that the cleared part reaches as deep as the used one. Registers keep their content.
 
-The most stack that sealing or opening used, in bytes, the frames of the calling program included, over the lengths of
-`residue.rs` and all kernels of the machine that it chose by itself (AVX-512VL and SVE2):
+The most stack that an operation used, in bytes, over the lengths of `residue.rs`. The frames of the calling program are
+included, so the crate itself uses less. "X" is XChaCha20-Poly1305, which has the ChaCha20-Poly1305 below it.
 
 | Optimization level | 1 | 3 | s | z | cleared |
 | --- | --- | --- | --- | --- | --- |
-| x86_64, up to 320 bytes | 1992 | 1040 | 2056 | 2224 | 3072 |
-| x86_64, longer | 3120 | 1928 | 3456 | 3608 | 4096 |
-| AArch64 | 1560 | 1480 | 2360 | 2616 | 4096 |
+| X, up to 320 bytes, x86_64, AVX2 or AVX-512VL | 2152 | 1272 | 2200 | 2432 | 3072 |
+| X, longer, AVX2 | 3584 | 2784 | 3824 | 3800 | 4608 |
+| X, longer, AVX-512VL | 3216 | 2072 | 3616 | 3800 | 4608 |
+| X, any length, portable on x86_64 | 1044 | 984 | 1172 | 1240 | 3072 or 4608 |
+| X, any length, NEON, 5 blocks | 2156 | 2424 | 2848 | 3240 | 4608 |
+| X, any length, NEON, 8 blocks | 3320 | 2952 | 4008 | 4120 | 4608 |
+| X, any length, SVE2 | 1640 | 1672 | 2520 | 2808 | 4608 |
+| ChaCha20, AVX2, the most of all kernels | 2968 | 1592 | 2884 | 3160 | 4096 |
+| Poly1305, x86_64 or AArch64, the greater | 288 | 288 | 288 | 392 | 768 |
 
-The margin is 848 bytes for short messages on x86_64 and 488 for longer ones at the worst level. Another compiler can need more,
-which the check would show. If the clearing is switched off for a test, the same search finds the key and nearly all of
-the keystream of a short message, for example 36 of 39 pieces for 200 bytes.
+The smallest margins are 488 bytes for the AEADs, 640 for their short messages on x86_64, 936 for ChaCha20 and 376 for
+Poly1305. Another compiler can need more, which the check would show. Every public operation clears once: an area inside
+another one would start and end deeper. If the clearing is switched off for a test, the same search finds the key and
+nearly all of the keystream of a short message, for example 36 of 39 pieces for 200 bytes.
 
 A machine only runs the best kernel that it has. `--cfg rock_check_only_kernel="..."` (see `src/cpu.rs`) hides the better ones
 from a build of the checks. What proves what:

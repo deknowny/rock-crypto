@@ -365,9 +365,9 @@ fn keystream(key: &[u8], nonce: [u8; 12], len: usize) -> Vec<u8> {
 }
 
 /// What ChaCha20 and Poly1305 clear, less a KiB for what comes after the clearing, see [`check_depth`].
-/// Poly1305 clears only 512 bytes.
+/// Poly1305 clears only 768 bytes.
 const CHACHA_CLEARED: usize = 3072;
-const POLY_CLEARED: usize = 256;
+const POLY_CLEARED: usize = 512;
 /// The same for the AEADs, up to 320 bytes and above.
 const SHORT_CLEARED: usize = if cfg!(target_arch = "x86_64") {
     2048

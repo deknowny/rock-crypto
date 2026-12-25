@@ -46,7 +46,7 @@ pub(crate) use wide as limbs;
 const WORK_STACK: usize = if cfg!(rock_check_only_stack_use) {
     128
 } else {
-    512
+    768
 };
 
 /// Length in bytes of a Poly1305 one-time key.
