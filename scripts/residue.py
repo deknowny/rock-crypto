@@ -54,6 +54,8 @@ for kernel, feature in KERNELS.items():
         continue
     for level in "13sz":
         SETTINGS.append((f"{kernel}, level {level}", level, "16", "false", ["--cfg", kernel]))
+    # The deepest frames of all.
+    SETTINGS.append((f"{kernel}, level z, fat LTO", "z", "1", "fat", ["--cfg", kernel]))
 
 
 def target(name):

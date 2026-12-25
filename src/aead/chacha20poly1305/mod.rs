@@ -91,6 +91,7 @@ impl Key {
         aad: &[u8],
         in_out: &mut [u8],
     ) -> Result<Tag, Error> {
+        // No test notices if this call is missing: that would take a message of 256 GiB.
         check_len(in_out.len() as u64)?;
         let mut tag = Tag([0; TAG_LEN]);
         crypt::<false>(self, nonce, aad, in_out, &mut tag.0);
@@ -129,6 +130,7 @@ impl Key {
         in_out: &mut [u8],
         mut tag: Tag,
     ) -> Result<(), Error> {
+        // As above, not tested here.
         check_len(in_out.len() as u64)?;
         if !crypt::<true>(self, nonce, aad, in_out, &mut tag.0) {
             in_out.fill(0);
@@ -144,7 +146,7 @@ impl Key {
 const WORK_STACK: usize = if cfg!(rock_check_only_stack_use) {
     128
 } else {
-    4608
+    5120
 };
 
 /// The same for messages of up to [`SHORT_LEN`] bytes. x86_64 has a kernel with less stack for them, and

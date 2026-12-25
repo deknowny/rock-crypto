@@ -5,7 +5,8 @@
 //! A machine runs the best kernel that it has, so the checks would never see the others.
 //! `RUSTFLAGS='--cfg rock_check_only_kernel="NAME"'` hides what is better than `NAME`. It is no feature,
 //! which any crate of a program could turn on, and no variable that the library reads when it runs:
-//! only who builds the whole program can set it. A name for another architecture does not compile.
+//! only who builds the whole program can set it. A name of AArch64 does not compile for x86_64 and the other way
+//! round, but a misspelt one hides nothing and gives no warning: `scripts/kernels.py` and `scripts/residue.py` know the names.
 //!
 //! - `scalar`: no AVX2 and nothing that builds on it, the code for a baseline x86_64 CPU;
 //! - `avx2`: no AVX-512;

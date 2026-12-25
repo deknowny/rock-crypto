@@ -98,16 +98,17 @@ included, so the crate itself uses less. "X" is XChaCha20-Poly1305, which has th
 | Optimization level | 1 | 3 | s | z | cleared |
 | --- | --- | --- | --- | --- | --- |
 | X, up to 320 bytes, x86_64, AVX2 or AVX-512VL | 2152 | 1272 | 2200 | 2432 | 3072 |
-| X, longer, AVX2 | 3584 | 2784 | 3824 | 3800 | 4608 |
-| X, longer, AVX-512VL | 3216 | 2072 | 3616 | 3800 | 4608 |
-| X, any length, portable on x86_64 | 1044 | 984 | 1172 | 1240 | 3072 or 4608 |
-| X, any length, NEON, 5 blocks | 2156 | 2424 | 2848 | 3240 | 4608 |
-| X, any length, NEON, 8 blocks | 3320 | 2952 | 4008 | 4120 | 4608 |
-| X, any length, SVE2 | 1640 | 1672 | 2520 | 2808 | 4608 |
+| X, longer, AVX2 | 3584 | 2784 | 3824 | 3800 | 5120 |
+| X, longer, AVX-512VL | 3216 | 2072 | 3616 | 3800 | 5120 |
+| X, any length, portable on x86_64 | 1044 | 984 | 1172 | 1240 | 3072 or 5120 |
+| X, any length, NEON, 5 blocks | 2156 | 2424 | 2848 | 3240 | 5120 |
+| X, any length, NEON, 8 blocks | 3320 | 2952 | 4008 | 4120 | 5120 |
+| X, any length, SVE2 | 1640 | 1672 | 2520 | 2808 | 5120 |
 | ChaCha20, AVX2, the most of all kernels | 2968 | 1592 | 2884 | 3160 | 4096 |
 | Poly1305, x86_64 or AArch64, the greater | 288 | 288 | 288 | 392 | 768 |
 
-The smallest margins are 488 bytes for the AEADs, 640 for their short messages on x86_64, 936 for ChaCha20 and 376 for
+With fat LTO the eight NEON blocks take 4328 bytes at level z. Rust 1.89 needs up to 4232 there and 3272 for ChaCha20. The
+smallest margins are therefore 792 bytes for the AEADs, 640 for their short messages on x86_64, 824 for ChaCha20 and 376 for
 Poly1305. Another compiler can need more, which the check would show. Every public operation clears once: an area inside
 another one would start and end deeper. If the clearing is switched off for a test, the same search finds the key and
 nearly all of the keystream of a short message, for example 36 of 39 pieces for 200 bytes.
@@ -131,8 +132,8 @@ difference of the means was 0.17 ns with AVX-512VL (Xeon 6975P-C) and 0.08 ns wi
 supports it: both kernels are the same Rust code as their neighbours, `keystream` and the loops around it, and differ only in
 the rotation, `VPROLD` or `XAR`, by a constant.
 
-`scripts/kernels.py` runs the unit tests with every kernel of the machine in turn and fails if the set that the tests saw is
-not the expected one. If a machine lacks AVX-512VL or SVE2, it says that the kernel was not tested.
+`scripts/kernels.py` runs the unit tests with every kernel of the machine in turn and fails if the set that the tests of the
+keystream saw is not the expected one. The tests of the AEAD call the public functions, which use the chosen kernel. If a machine lacks AVX-512VL or SVE2, it says that the kernel was not tested.
 
 ## Unsafe code
 
