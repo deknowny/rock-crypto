@@ -369,7 +369,11 @@ fn keystream(key: &[u8], nonce: [u8; 12], len: usize) -> Vec<u8> {
 const CHACHA_CLEARED: usize = 3072;
 const POLY_CLEARED: usize = 256;
 /// The same for the AEADs, up to 320 bytes and above.
-const SHORT_CLEARED: usize = 2048;
+const SHORT_CLEARED: usize = if cfg!(target_arch = "x86_64") {
+    2048
+} else {
+    LONG_CLEARED
+};
 const LONG_CLEARED: usize = 3584;
 
 type Operation = fn(&[u8], &mut Vec<u8>);

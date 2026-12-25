@@ -147,11 +147,12 @@ const WORK_STACK: usize = if cfg!(rock_check_only_stack_use) {
     4608
 };
 
-/// The same for messages of up to [`SHORT_LEN`] bytes, whose time is not much longer than that of clearing.
-const SHORT_STACK: usize = if cfg!(rock_check_only_stack_use) {
-    128
-} else {
+/// The same for messages of up to [`SHORT_LEN`] bytes. x86_64 has a kernel with less stack for them, and
+/// their time is not much longer than that of clearing. Eight blocks of NEON use more than this.
+const SHORT_STACK: usize = if cfg!(target_arch = "x86_64") && !cfg!(rock_check_only_stack_use) {
     3072
+} else {
+    WORK_STACK
 };
 const SHORT_LEN: usize = 5 * chacha20::BLOCK_LEN;
 
