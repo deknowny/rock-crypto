@@ -19,6 +19,9 @@ use rock::{
     aes, chacha20, dh, ecdh, ecdsa, ed25519, hkdf, hmac, mlkem, poly1305, sha1, srp, x25519,
 };
 
+#[path = "../width.rs"]
+mod width;
+
 const DEPTH: usize = 256 * 1024;
 /// The far end of the stack that is looked at, where the search for the deepest used byte does not begin:
 /// [`copy_stack`] itself writes there when it makes its frame, more with Rust 1.89 on AArch64 than with others.
@@ -241,19 +244,7 @@ fn print_cpu() {
         is_x86_feature_detected!("avx512bw"),
         is_x86_feature_detected!("avx512ifma"),
     );
-    #[cfg(target_arch = "x86_64")]
-    println!(
-        "AES-GCM kernels: {}",
-        if cfg!(feature = "portable") {
-            "portable"
-        } else if !is_x86_feature_detected!("vaes") || !is_x86_feature_detected!("vpclmulqdq") {
-            "128 bits"
-        } else if is_x86_feature_detected!("avx512f") && is_x86_feature_detected!("avx512bw") {
-            "512, 256 and 128 bits"
-        } else {
-            "256 and 128 bits"
-        }
-    );
+    width::check();
 }
 
 /// Distinct bytes everywhere, so that a match is not a coincidence.

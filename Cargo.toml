@@ -9,7 +9,7 @@ repository = "https://github.com/deknowny/rock-crypto"
 readme = "README.md"
 keywords = ["cryptography", "crypto", "aead", "ecdsa", "x25519"]
 categories = ["cryptography", "no-std", "no-std::no-alloc"]
-# Not audited yet: no crates.io release.
+# Not audited yet: versions are tags in the repository, not on crates.io.
 publish = false
 exclude = ["/target", "/.github"]
 
@@ -45,10 +45,12 @@ pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 ring = "=0.17.14"
 sha2 = "0.10"
 
-# Set by the checks alone, see src/cpu.rs.
+# Set by checks and measurements alone: see src/cpu.rs, and for the width of the AES-GCM kernels
+# src/aead/aes_gcm/ghash/x86_64.rs.
 [lints.rust.unexpected_cfgs]
 level = "warn"
 check-cfg = [
+    'cfg(rock_gcm_width, values("xmm", "ymm"))',
     'cfg(rock_check_only_kernel, values("scalar", "avx2", "avx512vl", "neon5", "neon8", "sve2"))',
     'cfg(rock_check_only_stack_use)',
 ]

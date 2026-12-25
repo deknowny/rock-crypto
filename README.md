@@ -29,7 +29,7 @@ GHASH multiplication, is a Rust adaptation of BearSSL code: see [THIRD_PARTY.md]
 ## Status
 
 > **Not audited. Do not use in production, and never for money or keys of
-> value, until an external audit is done.** APIs may change without notice.
+> value, until an external audit is done.** APIs may change with every 0.x version.
 
 Known limits: the constant-time checks do not cover everything (see «Constant time»), and wiping of
 secrets is best effort. CI searches the stack for secrets after the main operations of an optimized
@@ -76,7 +76,7 @@ For a `no_std` application with architecture backends, disable default features
 and enable `asm` in your dependency declaration.
 
 ```toml
-rock = { git = "https://github.com/deknowny/rock-crypto.git", default-features = false, features = ["asm"] }
+rock = { git = "https://github.com/deknowny/rock-crypto.git", tag = "v0.1.0", default-features = false, features = ["asm"] }
 ```
 
 With `asm` alone, x86 dispatch caches CPUID and XCR0 results. The 32-bit x86
@@ -117,46 +117,46 @@ is the `aes` crate 0.9.3, with CTR from the `ctr` crate 0.10.1 and IGE written o
 it is SHA-256 of the message and of up to three blocks more.
 
 <!-- benchmarks: written by scripts/bench-table.py -->
-Measured on 2026-12-25: the library as of commit `4ac9935`, Rust 1.100.1, median of 3 passes,
-run [51727624467](https://github.com/deknowny/rock-crypto/actions/runs/51727624467).
+Measured on 2026-12-25: the library as of commit `12381d1`, Rust 1.100.1, median of 3 passes,
+run [51743727165](https://github.com/deknowny/rock-crypto/actions/runs/51743727165).
 
-| Primitive | vs | x86_64 Linux, AVX-512 (AMD EPYC 9V45 96-Core Processor) | x86_64 Linux, AVX2 (AMD EPYC 7763 64-Core Processor) | AArch64 Linux (Neoverse-V3) | Apple Silicon (Apple M1 (Virtual)) |
+| Primitive | vs | x86_64 Linux, AVX-512 (Intel(R) Xeon(R) 6975P-C) | x86_64 Linux, AVX2 (AMD EPYC 7763 64-Core Processor) | AArch64 Linux (Neoverse-N2) | Apple Silicon (Apple M1 (Virtual)) |
 | --- | --- | ---: | ---: | ---: | ---: |
-| AES-128-GCM seal, 16 KiB | ring | 0.59× | 1.08× | 0.85× | 0.91× |
-| AES-256-GCM seal, 16 KiB | ring | 0.62× | 1.40× | 0.87× | 0.93× |
-| AES-256-CTR, 16 KiB | `aes`, `ctr` | 0.90× | 0.63× | 0.71× | 0.66× |
-| AES-256-IGE decrypt, 16 KiB | `aes` | 0.36× | 0.76× | 0.53× | 0.60× |
-| AES-256-IGE encrypt, 16 KiB | `aes` | 0.38× | 0.76× | 0.53× | 0.63× |
-| SHA-256, 16 KiB | ring | 1.00× | 1.00× | 1.02× | 1.07× |
-| SHA-512, 16 KiB | ring | 1.45× | 1.52× | 1.02× | 0.99× |
-| ChaCha20-Poly1305 seal, 64 B | ring | 0.95× | 1.04× | 0.77× | 1.44× |
-| ChaCha20-Poly1305 seal, 16 KiB | ring | 0.90× | 1.00× | 0.58× | 0.85× |
-| AES-256-CTR, 16 KiB | OpenSSL | 1.16× | 1.44× | 0.97× | 1.36× |
-| AES-256-IGE decrypt, 16 KiB | OpenSSL | 0.11× | 0.09× | 0.16× | 0.18× |
-| AES-256-IGE encrypt, 16 KiB | OpenSSL | 0.16× | 0.13× | 0.15× | 0.21× |
-| X25519 agree | ring | 1.18× | 1.14× | 1.25× | 1.26× |
-| Ed25519 sign | ring | 1.02× | 1.00× | 0.85× | 1.07× |
-| Ed25519 verify | ring | 1.32× | 1.28× | 1.26× | 1.17× |
-| P-256 ECDH agree | ring | 1.16× | 1.32× | 1.14× | 1.00× |
-| P-256 public key | ring | 1.26× | 1.51× | 1.22× | 1.00× |
-| ECDSA P-256 sign | ring | 1.32× | 1.49× | 1.22× | 1.18× |
-| ECDSA P-256 verify | ring | 1.09× | 1.21× | 1.01× | 0.90× |
-| P-384 ECDH agree | ring | 1.33× | 1.11× | 1.24× | 1.23× |
-| ECDSA P-384 verify | ring | 0.55× | 0.47× | 0.52× | 0.48× |
-| modexp 2048, secret exponent (DH/SRP) | OpenSSL | 1.04× | 1.35× | 1.11× | 1.26× |
-| modexp 2048, e=65537 (RSA public) | OpenSSL | 0.84× | 1.12× | 0.94× | 0.92× |
+| AES-128-GCM seal, 16 KiB | ring | 0.78× | 0.93× | 0.87× | 1.06× |
+| AES-256-GCM seal, 16 KiB | ring | 0.76× | 0.95× | 0.91× | 0.90× |
+| AES-256-CTR, 16 KiB | `aes`, `ctr` | 0.90× | 0.62× | 0.61× | 0.62× |
+| AES-256-IGE decrypt, 16 KiB | `aes` | 0.30× | 0.76× | 0.58× | 0.60× |
+| AES-256-IGE encrypt, 16 KiB | `aes` | 0.30× | 0.76× | 0.58× | 0.58× |
+| SHA-256, 16 KiB | ring | 1.00× | 1.00× | 1.02× | 1.03× |
+| SHA-512, 16 KiB | ring | 1.36× | 1.51× | 1.02× | 1.00× |
+| ChaCha20-Poly1305 seal, 64 B | ring | 0.96× | 1.04× | 0.93× | 1.47× |
+| ChaCha20-Poly1305 seal, 16 KiB | ring | 0.95× | 1.00× | 0.75× | 0.85× |
+| AES-256-CTR, 16 KiB | OpenSSL | 1.23× | 1.45× | 0.96× | 1.25× |
+| AES-256-IGE decrypt, 16 KiB | OpenSSL | 0.06× | 0.09× | 0.14× | 0.21× |
+| AES-256-IGE encrypt, 16 KiB | OpenSSL | 0.10× | 0.13× | 0.13× | 0.20× |
+| X25519 agree | ring | 1.00× | 1.14× | 1.19× | 1.16× |
+| Ed25519 sign | ring | 0.96× | 1.00× | 0.90× | 0.89× |
+| Ed25519 verify | ring | 1.22× | 1.27× | 1.23× | 1.16× |
+| P-256 ECDH agree | ring | 1.05× | 1.32× | 1.05× | 1.04× |
+| P-256 public key | ring | 1.24× | 1.51× | 1.24× | 1.03× |
+| ECDSA P-256 sign | ring | 1.29× | 1.48× | 1.23× | 1.16× |
+| ECDSA P-256 verify | ring | 0.98× | 1.21× | 0.94× | 0.98× |
+| P-384 ECDH agree | ring | 1.36× | 1.11× | 1.20× | 1.19× |
+| ECDSA P-384 verify | ring | 0.59× | 0.47× | 0.51× | 0.49× |
+| modexp 2048, secret exponent (DH/SRP) | OpenSSL | 1.20× | 1.35× | 1.12× | 0.92× |
+| modexp 2048, e=65537 (RSA public) | OpenSSL | 0.96× | 1.11× | 0.99× | 0.85× |
 
 The highest of the passes was above the lowest by this much, in the order of the columns:
-typically 2%, 1%, 0%, 14%; at most 20%, 7%, 4%, 98%.
+typically 0%, 1%, 0%, 26%; at most 15%, 3%, 4%, 107%.
 
 The same in absolute numbers, 16 KiB:
 
 | Operation | x86_64 Linux, AVX-512 | x86_64 Linux, AVX2 | AArch64 Linux | Apple Silicon |
 | --- | ---: | ---: | ---: | ---: |
-| AES-128-GCM seal | 21.0 GB/s | 7.3 GB/s | 3.8 GB/s | 5.7 GB/s |
-| AES-256-GCM seal | 17.0 GB/s | 5.0 GB/s | 3.3 GB/s | 4.8 GB/s |
-| AES-256-IGE decrypt, then SHA-256 | 21.6 µs | 29.2 µs | 18.2 µs | 23.8 µs |
-| the same in one pass (`ige_decrypt_sha256`) | 14.4 µs | 22.5 µs | 9.9 µs | 18.6 µs |
+| AES-128-GCM seal | 15.6 GB/s | 8.5 GB/s | 4.0 GB/s | 4.9 GB/s |
+| AES-256-GCM seal | 13.4 GB/s | 7.4 GB/s | 3.4 GB/s | 4.7 GB/s |
+| AES-256-IGE decrypt, then SHA-256 | 21.3 µs | 29.3 µs | 17.2 µs | 23.7 µs |
+| the same in one pass (`ige_decrypt_sha256`) | 13.3 µs | 22.7 µs | 11.6 µs | 19.4 µs |
 <!-- end of benchmarks -->
 
 How to read it:
@@ -210,7 +210,7 @@ The largest |t| over these tests, and that of the control in brackets, 2026-12-2
 | Ed25519 sign | 5.1 (0.7) | 1.6 (1.0) | 4.4 (1.0) |
 | ML-KEM-768 decapsulate | 1.3 (1.6) | 0.8 (1.1) | 4.3 (1.8) |
 | HMAC-SHA-256 verify | 2.2 (1.1) | 1.9 (1.1) | 0.9 (0.7) |
-| ChaCha20-Poly1305 open | 0.7 (0.9) | 3.4 (2.8) | not yet |
+| ChaCha20-Poly1305 open | 0.7 (0.9) | 3.4 (2.8) | 0.3 (1.4) |
 
 Three of the values of 2026-12-23 reached 4.5: Ed25519 and X25519 on x86_64, the P-384 public key on AArch64. Each was
 measured again with other secrets and another order, in five rounds of twice as many samples, and did
@@ -299,8 +299,8 @@ Montgomery arithmetic and a fixed-window constant-time modexp; a separately
 named variable-time path exists only for public exponents. On top of it:
 `rsa_raw` (textbook RSA public operation for the MTProto handshake), `dh`
 (MTProto DH-2048 with the documented parameter and range checks) and `srp`
-(MTProto 2FA proof; hashes come from a pluggable `SrpHash` backend until rock
-has SHA-2). For 2048, 3072 and 4096 bits Montgomery multiplication and squaring run on small
+(MTProto 2FA proof; hashes come from a pluggable `SrpHash` backend that the
+caller supplies). For 2048, 3072 and 4096 bits Montgomery multiplication and squaring run on small
 assembly kernels on AArch64 and on x86_64 with BMI2; everything else, and all of it in `portable`
 builds, is safe Rust.
 

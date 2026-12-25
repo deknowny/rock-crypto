@@ -6,7 +6,8 @@
 //! `ROCK_BENCH_MIN_MS` (default 300) sets the time per row, `ROCK_BENCH_ONLY`
 //! limits the run to cases whose name contains it or one of several parts separated by
 //! commas, `ROCK_BENCH_SIZES` replaces the payload sizes of the AEADs. Run in release
-//! mode; compare against `--no-default-features` for the portable paths.
+//! mode; compare against `--no-default-features` for the portable paths. On x86_64,
+//! `RUSTFLAGS='--cfg rock_gcm_width="xmm"'` (or `"ymm"`) keeps AES-GCM to narrower kernels.
 
 use std::hint::black_box;
 use std::time::{Duration, Instant};

@@ -45,7 +45,7 @@ registers, and of the old place after the caller moves a value (`unwrap` and `?`
 | Field arithmetic at boundary values against `num-bigint` | unit tests | P-256, P-384, Curve25519 and its scalars; the ML-KEM reductions over their whole domains | a formal proof |
 | Jumps and addresses that depend on secrets | `ct-check/src/bin/memcheck.rs` | compiled code, 13 builds on Linux | the caller's own SRP hash backend, other systems, instructions that Valgrind does not know, variable-time instructions |
 | Timing | `ct-check/src/bin/timing.rs`, by hand | Linux x86_64 and AArch64, Apple Silicon | a proof: the machines are shared, Apple Silicon is very noisy |
-| Memory accesses: inaccessible pages, AddressSanitizer, Miri | `ct-check/src/bin/memory.rs` | the bulk code | Miri does not run the AArch64 assembly |
+| Memory accesses: inaccessible pages, AddressSanitizer, Miri | `ct-check/src/bin/memory.rs` | the bulk code | Miri does not run the assembly: none on AArch64, and intrinsics instead for the AES-GCM rounds on x86_64 |
 | Secrets left on the stack | `ct-check/src/bin/residue.rs` | keys and results of the main operations, up to 16 compiler settings on Linux x86_64 and AArch64 (`scripts/residue.py`) | registers, derived values such as nonces and round keys |
 | Fuzzing | `fuzz/` | parsing of keys, ciphertexts and signatures; AEADs, hashes, MACs and stream modes, cut at any places, against the portable backend | the AArch64 backends: it runs on x86_64 |
 

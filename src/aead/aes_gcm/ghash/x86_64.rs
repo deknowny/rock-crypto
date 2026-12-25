@@ -33,12 +33,13 @@ pub(crate) enum Width {
     Zmm,
 }
 
-/// Powers of the POLYVAL key, little-endian bytes, the highest first: `powers[j]` is
-/// `H^(16 - j)`, so any consecutive ones can be loaded together for consecutive blocks.
-/// `folds[j]` is that power XOR itself with the halves swapped, the middle operand of
-/// Karatsuba's method. The first eight are zero, and not used, without `VAES`. Wiped on drop.
+/// Powers of the POLYVAL key, little-endian bytes, the highest first: `powers[j]` is `H^(16 - j)`,
+/// so any consecutive ones can be loaded together for consecutive blocks. `folds[j]` is that power
+/// XOR itself with the halves swapped, the middle operand of Karatsuba's method. The first eight
+/// are zero, and not used, without `VAES`. Wiped on drop. The order of the fields is fixed, so that
+/// every power is aligned for SSE operands and no wider load crosses a cache line.
 #[derive(Clone)]
-#[repr(align(64))]
+#[repr(C, align(64))]
 pub(crate) struct Key {
     powers: [[u8; 16]; POWERS],
     folds: [[u8; 16]; POWERS],
@@ -52,7 +53,13 @@ impl Key {
         if !crate::cpu::aes_clmul() {
             return None;
         }
-        let width = if crate::cpu::vaes512() {
+        // `--cfg rock_gcm_width="xmm"` or `"ymm"` keeps the one-pass kernels narrower than the CPU
+        // allows, to check and measure them on a machine with wider registers. Nothing sets it
+        // otherwise. A misspelt value changes nothing and gives no error, so `scripts/kernels.py`
+        // compares the width with the one it expects.
+        let width = if cfg!(rock_gcm_width = "xmm") {
+            Width::Xmm
+        } else if crate::cpu::vaes512() && !cfg!(rock_gcm_width = "ymm") {
             Width::Zmm
         } else if crate::cpu::vaes() {
             Width::Ymm

@@ -74,8 +74,9 @@ key and the GHASH key are for hardware instructions. Two passes remain for the
 portable code, and the tests compare the two.
 
 - Group: the AES rounds of eight registers of counter blocks, with one register
-  of ciphertext multiplied in each of the rounds 1 to 8 and the reduction in
-  round 9. Both parts are written in turn, so also a CPU with a short
+  of ciphertext multiplied in each of the rounds 1 to 8 and then the reduction: in
+  round 9 on AArch64, before the last round in XMM and YMM registers, in round 5 and before
+  the last round in ZMM registers. Both parts are written in turn, so also a CPU with a short
   reordering window runs them at the same time.
 - Order: opening hashes the group it is about to decrypt, sealing the group
   before. The remaining blocks (at most seven and a partial one) share a batch
@@ -91,6 +92,27 @@ portable code, and the tests compare the two.
   widest one that `crate::cpu` found, including that the system saves the
   registers; this is the safety argument for the `unsafe` calls. A message goes
   through 32 blocks per group in ZMM, 16 in YMM, then eight in XMM registers.
+- Rounds on x86_64 (2026-12-25): each middle round of the eight registers of a group is one `asm!`
+  block, with the instructions of one GHASH product between the fourth and the fifth register. From
+  intrinsics the compiler took one register after the other through all rounds and kept the rest
+  on the stack: 46 to 106 stack accesses per group, against 2 to 4 now. The products are in the
+  rounds 1 to 8 for both key sizes; spreading them over the 13 rounds of AES-256 measured the same.
+  `--cfg rock_gcm_width="xmm"` or `"ymm"` keeps the kernels narrower than the CPU allows, for checks
+  and measurements; `scripts/kernels.py` tests that it does.
+- Cycle count of a group on Zen 3, with the figures of uops.info: an AES round is one operation on
+  pipe 0 or 1, two per cycle; `PCLMULQDQ`, also on YMM, is four operations, one instruction every
+  two cycles, and one of them on pipe 1. A group of AES-128 in XMM registers has 80 rounds, 40
+  cycles, and 26 carry-less multiplications, 52 cycles. All its operations on the four pipes take
+  at least 67 cycles; measured are about 87, and 96 for the group of twice the size in YMM
+  registers. With AES-256 it is 18 more in XMM registers, for 32 rounds more. The rest of the
+  distance to the bound is not explained.
+- The `asm!` blocks are for 64-bit pointers alone: with 32-bit ones (x32) the upper half of a
+  register with a pointer is undefined, and the addresses use all of it. There, and under Miri, which
+  does not run assembly, the rounds are intrinsics with the same accesses, so Miri checks those and
+  not the `asm!` blocks. The blocks are covered by the tests at every width
+  and by the inaccessible pages next to the message in `ct-check` (`memory`), which `deep.yml` runs
+  for each width. AddressSanitizer sees the code around the blocks, not the accesses inside; their
+  offsets into the round keys and the powers are constants below the length of the arrays.
 - Key powers: a table with the highest power first, `H^16..H^1`, of which the
   last eight are computed without `VAES`. Consecutive blocks take consecutive
   entries at any width. The Karatsuba middle operands are precomputed.
@@ -121,7 +143,14 @@ portable code, and the tests compare the two.
 - Speed against two passes on shared CI runners, AES-256-GCM seal of 16 KiB:
   4324 to 1281 ns on an EPYC 9V45 (ZMM), 5511 to 2931 ns on an EPYC 7763 (YMM),
   5047 to 4504 ns on a Neoverse N2; 1350 bytes: 424 to 184, 565 to 328 and
-  504 to 434 ns. Rough values; `bench.yml` with `compare` repeats them.
+  504 to 434 ns. Rough values; `bench.yml` with `compare` repeats them. With the rounds in
+  `asm!` blocks, 16 KiB on the EPYC 7763, AES-256: sealing 3211 to 2182 ns in YMM and 6171 to 4139
+  in XMM registers, opening 3702 to 2415 and 6481 to 4375; AES-128: sealing 2198 to 1902 and 4753
+  to 3426, opening 2639 to 2133 and 4168 to 3781 (run 51724650078 of `bench.yml`).
+- Sources for the schedule: the measurements of uops.info for `AESENC`, `VAESENC`, `PCLMULQDQ`,
+  `VPCLMULQDQ`, `PSHUFB`, `PXOR`, `VBROADCASTI128` and `VMOVDQU` on Zen 2 to 4, Skylake and Ice
+  Lake; AMD's Software Optimization Guide for Family 19h (56665, rev. 3.00), section 2.11, and for
+  Family 17h models 30h and later (56305, rev. 3.00), on the pipes of the floating-point unit.
 - Tests: all lengths to 1200 bytes and around larger groups, for both key sizes
   and each width the CPU has, against the portable code and ring, sealed and
   opened; a forged byte in every block; Wycheproof and random inputs against
