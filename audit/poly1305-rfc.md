@@ -39,6 +39,31 @@ Invariant between blocks: the lower words are arbitrary, the top word is at most
    at most 12.5 units, so it fits into a word as well.
 4. Adding `5 q` gives at most one carry into `t <= 3`: the top word is at most 4 again.
 
+`wide.rs` does steps 2 to 4 with one carry less in the chain. It splits the two products into halves,
+`d0 + X high0` and `d1 + X high1`, and adds the terms with `h2` and the high halves:
+
+- `e1 = high0 + h2 s1`, below 9.75 units of `2^60`, belongs to `X` like `d1`;
+- `d2 = high1 + h2 r0`, below 8 units, belongs to `X^2`. The carry out of `d1 + e1` would be part of it. It is left out, so `d2` and `5 q`,
+  at most 10 units, do not wait for that sum.
+
+Then `(d0 + d1 X) + (5 q + e1 X)` is one sum of two numbers below `2^128`. Its carry has the weight `X^2` and goes to `t`, which gives at
+most 4. The carry that was left out is in it.
+
+`5 q` is `(d2 >> 2) * 5` there, a shift and an addition with a shifted operand. From `(d2 & ~3) + (d2 >> 2)` LLVM made two separate
+additions to `d0` and lost the carry flag: 24 instructions per block after the message is added and not 20. On a Neoverse N2, where a
+fifth block of ChaCha20 runs on the same units, long messages took 5 % longer with that.
+
+By the latencies of a multiplication, 3 cycles for the low half and 4 for the high one, and one of everything else, the chain from
+`h0` to the next `h0` had 13 cycles, and it was 14 to 15 in the code that LLVM made; now it has 11. That is the time per block where nothing
+else limits it. Next to the rounds of ChaCha20 the gain is in the instructions that are saved.
+
+Two blocks per step with `r^2`, `(h + m) r^2 + m' r`, were tried and dropped. `r^2` is not clamped: the sums need more than 128 bits,
+and the code had 115 instructions for two blocks, no faster than the short chain on an EPYC 9V45.
+
+A rest of 1 to 15 bytes is loaded with two loads that overlap. Before, it was copied into a zeroed buffer: calls of `memset` and `memcpy`,
+and then loads of words that several stores had written, for which the CPU waits until these stores are done. With the same fault at the
+last row of the ChaCha20 state that took 20 to 23 ns of a message of the AEAD on an EPYC 9V74 and a 9V45.
+
 `scripts/poly1305_bounds.py` follows the same steps with exact integers and the largest inputs. It checks every
 value against its type, and then the formulas against the definition for random and extreme inputs. The unit tests
 do the same with the compiled code; debug builds also check each addition for overflow.

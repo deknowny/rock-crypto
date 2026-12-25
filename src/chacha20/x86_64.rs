@@ -6,7 +6,7 @@
 //! registers and a rotation instruction; registers of 512 bits would make more keystream than the
 //! integer units can authenticate in the same time.
 //!
-//! A short message does not need eight blocks. For it there is a second layout, [`Rows`], with a row
+//! A short message does not need eight blocks. For it there is a second layout, [`Few`], with a row
 //! of two blocks in a register.
 //!
 //! Between rounds the kernels run other work on the integer units. `audit/chacha20-rfc.md` has the
@@ -16,15 +16,15 @@
 //! and branches depend on lengths alone.
 
 use core::arch::x86_64::{
-    __m256i, _mm256_add_epi32, _mm256_loadu_si256, _mm256_or_si256, _mm256_permute2x128_si256,
-    _mm256_rol_epi32, _mm256_set1_epi32, _mm256_setr_epi32, _mm256_setzero_si256,
-    _mm256_shuffle_epi32, _mm256_slli_epi32, _mm256_srli_epi32, _mm256_storeu_si256,
-    _mm256_unpackhi_epi32, _mm256_unpackhi_epi64, _mm256_unpacklo_epi32, _mm256_unpacklo_epi64,
-    _mm256_xor_si256,
+    __m256i, _mm_set_epi64x, _mm256_add_epi32, _mm256_broadcastsi128_si256, _mm256_loadu_si256,
+    _mm256_or_si256, _mm256_permute2x128_si256, _mm256_rol_epi32, _mm256_set1_epi32,
+    _mm256_setr_epi32, _mm256_setzero_si256, _mm256_shuffle_epi32, _mm256_slli_epi32,
+    _mm256_srli_epi32, _mm256_storeu_si256, _mm256_unpackhi_epi32, _mm256_unpackhi_epi64,
+    _mm256_unpacklo_epi32, _mm256_unpacklo_epi64, _mm256_xor_si256,
 };
 
-use super::kernel::{Idle, Kernel, ROUNDS, ScalarBlock, Side};
-use super::{BLOCK_LEN, State};
+use super::kernel::{Few, Idle, Kernel, ROUNDS, ScalarBlock, Side};
+use super::{BLOCK_LEN, KEY_LEN, NONCE_LEN, State};
 use crate::poly1305::{self, Beside};
 
 /// Word `i` of eight blocks in register `i`.
@@ -214,15 +214,8 @@ fn round_avx512<const DIAGONAL: bool>(x: &mut Words) {
     }
 }
 
-/// Most blocks that [`Rows`] makes.
-pub(crate) const MAX_ROWS_BLOCKS: usize = 6;
-
-/// A few blocks with little around them.
-pub(crate) trait Rows: Copy {
-    /// Writes the first `blocks` blocks of keystream from the counter in `input` on, at most
-    /// [`MAX_ROWS_BLOCKS`]. The blocks after them may change.
-    fn rows(self, input: &State, blocks: usize, out: &mut [[u8; BLOCK_LEN]; MAX_ROWS_BLOCKS]);
-}
+/// Blocks of [`Few`], for which there is a layout with rows in the registers.
+pub(crate) const FEW_BLOCKS: usize = 6;
 
 /// Row `i` of two blocks in register `i`, one block in each lane.
 type TwoBlocks = [__m256i; 4];
@@ -262,35 +255,47 @@ fn rows_round_avx512<const PAIRS: usize>(x: &mut [TwoBlocks; PAIRS]) {
     rows_round!(x, rol::<16>, rol::<12>, rol::<8>, rol::<7>);
 }
 
-/// Moves the diagonals of the state into the columns.
+/// Moves the diagonals of the state into the columns: that of word 4 into the first one.
+///
+/// Row 1 stays. It is the last result of a round and the first operand of the next one, so a move
+/// of it would make the chain of every round longer. The other three rows are ready earlier.
 #[inline]
 #[target_feature(enable = "avx2")]
 fn diagonals_to_columns(x: &mut TwoBlocks) {
     // Each pair of bits, from the lowest, is the place that a word comes from.
-    x[1] = _mm256_shuffle_epi32::<0b00_11_10_01>(x[1]);
-    x[2] = _mm256_shuffle_epi32::<0b01_00_11_10>(x[2]);
-    x[3] = _mm256_shuffle_epi32::<0b10_01_00_11>(x[3]);
+    x[0] = _mm256_shuffle_epi32::<0b10_01_00_11>(x[0]);
+    x[2] = _mm256_shuffle_epi32::<0b00_11_10_01>(x[2]);
+    x[3] = _mm256_shuffle_epi32::<0b01_00_11_10>(x[3]);
 }
 
 /// The inverse of [`diagonals_to_columns`].
 #[inline]
 #[target_feature(enable = "avx2")]
 fn columns_to_diagonals(x: &mut TwoBlocks) {
-    x[1] = _mm256_shuffle_epi32::<0b10_01_00_11>(x[1]);
-    x[2] = _mm256_shuffle_epi32::<0b01_00_11_10>(x[2]);
-    x[3] = _mm256_shuffle_epi32::<0b00_11_10_01>(x[3]);
+    x[0] = _mm256_shuffle_epi32::<0b00_11_10_01>(x[0]);
+    x[2] = _mm256_shuffle_epi32::<0b10_01_00_11>(x[2]);
+    x[3] = _mm256_shuffle_epi32::<0b01_00_11_10>(x[3]);
 }
 
-/// The rows of the blocks `first` and `first + 1` after `input`, before the rounds.
+/// The rows of the blocks with these two counters, before the rounds.
+///
+/// Not from a [`State`](super::State): the last row would be written to it in pieces, and then the CPU can
+/// load the whole row only when these have left the store queue.
 #[inline]
 #[target_feature(enable = "avx2")]
-fn rows_input(input: &State, first: u32) -> TwoBlocks {
+fn rows_input(key: &[u8; KEY_LEN], nonce: &[u8; NONCE_LEN], counters: [u32; 2]) -> TwoBlocks {
+    let (halves, _) = key.as_chunks::<16>();
+    let mut last = [0; 16];
+    last[4..].copy_from_slice(nonce);
     let mut x = [_mm256_setzero_si256(); 4];
-    for (x, row) in x.iter_mut().zip(input.as_chunks::<4>().0) {
-        let [a, b, c, d] = row.map(u32::cast_signed);
-        *x = _mm256_setr_epi32(a, b, c, d, a, b, c, d);
+    for (x, row) in x
+        .iter_mut()
+        .zip([*b"expand 32-byte k", halves[0], halves[1], last])
+    {
+        let row = u128::from_le_bytes(row);
+        *x = _mm256_broadcastsi128_si256(_mm_set_epi64x((row >> 64) as i64, row as i64));
     }
-    let [first, second] = [first, first + 1].map(u32::cast_signed);
+    let [first, second] = counters.map(u32::cast_signed);
     x[3] = _mm256_add_epi32(x[3], _mm256_setr_epi32(first, 0, 0, 0, second, 0, 0, 0));
     x
 }
@@ -407,35 +412,43 @@ macro_rules! kernel {
                 }
             }
 
-            impl Rows for $permission {
+            impl Few<FEW_BLOCKS> for $permission {
                 #[inline]
-                fn rows(
+                fn few(
                     self,
-                    input: &State,
+                    key: &[u8; KEY_LEN],
+                    nonce: &[u8; NONCE_LEN],
+                    counter: u32,
                     blocks: usize,
-                    out: &mut [[u8; BLOCK_LEN]; MAX_ROWS_BLOCKS],
+                    out: &mut [[u8; BLOCK_LEN]; FEW_BLOCKS],
                 ) {
                     // SAFETY: the value of `self` exists only where these features do.
                     unsafe {
                         match blocks {
-                            0..=2 => rows::<1>(input, out),
-                            3..=4 => rows::<2>(input, out),
-                            _ => rows::<3>(input, out),
+                            0..=2 => rows::<1>(key, nonce, counter, out),
+                            3..=4 => rows::<2>(key, nonce, counter, out),
+                            _ => rows::<3>(key, nonce, counter, out),
                         }
                     }
                 }
             }
 
-            /// `PAIRS * 2` blocks.
+            /// [`Few::few`] for `PAIRS * 2` blocks.
             #[inline(never)]
             #[target_feature(enable = $features)]
             fn rows<const PAIRS: usize>(
-                input: &State,
-                out: &mut [[u8; BLOCK_LEN]; MAX_ROWS_BLOCKS],
+                key: &[u8; KEY_LEN],
+                nonce: &[u8; NONCE_LEN],
+                counter: u32,
+                out: &mut [[u8; BLOCK_LEN]; FEW_BLOCKS],
             ) {
                 let mut start = [[_mm256_setzero_si256(); 4]; PAIRS];
                 for (pair, start) in start.iter_mut().enumerate() {
-                    *start = rows_input(input, 2 * pair as u32);
+                    // Block 0 is before the one with `counter`. The blocks that nobody wants may be
+                    // beyond the last counter.
+                    let second = counter.wrapping_add(2 * pair as u32);
+                    let first = if pair == 0 { 0 } else { second.wrapping_sub(1) };
+                    *start = rows_input(key, nonce, [first, second]);
                 }
                 let mut x = start;
                 for _ in 0..ROUNDS / 2 {

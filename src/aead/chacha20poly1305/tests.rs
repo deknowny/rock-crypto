@@ -133,29 +133,35 @@ fn kernels() -> Vec<(&'static str, Crypt)> {
     )];
     #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
     {
-        use super::fused::message;
-        use crate::chacha20::aarch64::{Neon, Sve2};
+        use super::fused::{message, short};
+        use crate::chacha20::aarch64::{FEW_BLOCKS, Neon, Sve2};
         if Neon::detect().is_some() {
+            kernels.push(("two blocks", |open, key, nonce, aad, data, tag| {
+                if data.len() > fused::SHORT_LEN {
+                    return either!(open, two_passes[], key, nonce, aad, data, tag);
+                }
+                either!(open, short[, _], Neon::detect().unwrap(), key, nonce, aad, data, tag)
+            }));
             kernels.push(("neon4", |open, key, nonce, aad, data, tag| {
-                either!(open, message[, 4, _], Neon::detect().unwrap(), key, nonce, aad, data, tag)
+                either!(open, message[, 4, FEW_BLOCKS, _], Neon::detect().unwrap(), key, nonce, aad, data, tag)
             }));
             kernels.push(("neon5", |open, key, nonce, aad, data, tag| {
-                either!(open, message[, 5, _], Neon::detect().unwrap(), key, nonce, aad, data, tag)
+                either!(open, message[, 5, FEW_BLOCKS, _], Neon::detect().unwrap(), key, nonce, aad, data, tag)
             }));
             kernels.push(("neon8", |open, key, nonce, aad, data, tag| {
-                either!(open, message[, 8, _], Neon::detect().unwrap(), key, nonce, aad, data, tag)
+                either!(open, message[, 8, FEW_BLOCKS, _], Neon::detect().unwrap(), key, nonce, aad, data, tag)
             }));
         }
         if Sve2::detect().is_some() {
             kernels.push(("sve2", |open, key, nonce, aad, data, tag| {
-                either!(open, message[, 4, _], Sve2::detect().unwrap(), key, nonce, aad, data, tag)
+                either!(open, message[, 4, 0, _], Sve2::detect().unwrap(), key, nonce, aad, data, tag)
             }));
         }
     }
     #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
     {
         use super::fused::{message, short};
-        use crate::chacha20::x86_64::{Avx2, Avx512Vl};
+        use crate::chacha20::x86_64::{Avx2, Avx512Vl, FEW_BLOCKS};
         if Avx2::detect().is_some() {
             kernels.push(("avx2, rows", |open, key, nonce, aad, data, tag| {
                 if data.len() > fused::SHORT_LEN {
@@ -164,7 +170,7 @@ fn kernels() -> Vec<(&'static str, Crypt)> {
                 either!(open, short[, _], Avx2::detect().unwrap(), key, nonce, aad, data, tag)
             }));
             kernels.push(("avx2", |open, key, nonce, aad, data, tag| {
-                either!(open, message[, 8, _], Avx2::detect().unwrap(), key, nonce, aad, data, tag)
+                either!(open, message[, 8, FEW_BLOCKS, _], Avx2::detect().unwrap(), key, nonce, aad, data, tag)
             }));
         }
         if Avx512Vl::detect().is_some() {
@@ -175,7 +181,7 @@ fn kernels() -> Vec<(&'static str, Crypt)> {
                 either!(open, short[, _], Avx512Vl::detect().unwrap(), key, nonce, aad, data, tag)
             }));
             kernels.push(("avx512vl", |open, key, nonce, aad, data, tag| {
-                either!(open, message[, 8, _], Avx512Vl::detect().unwrap(), key, nonce, aad, data, tag)
+                either!(open, message[, 8, FEW_BLOCKS, _], Avx512Vl::detect().unwrap(), key, nonce, aad, data, tag)
             }));
         }
     }

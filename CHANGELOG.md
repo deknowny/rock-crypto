@@ -6,6 +6,9 @@ before 1.0 a new minor version may change the interface.
 
 ## Unreleased
 
+- ChaCha20-Poly1305 takes less time on x86_64, most of all for short messages, and with NEON for messages of up to 64 bytes.
+  Opening is faster for some longer sizes too, because it makes the keystream for the end of a message first.
+
 ## 0.1.0 (2026-12-25)
 
 The first version. **Not audited: do not use it in production, or for money or keys of value.** It is a

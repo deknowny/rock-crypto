@@ -93,3 +93,4 @@ processors in both.
 | 16 KiB, new | 0.90 | 1.00 | 0.58 | 0.85 |
 
 On the M1 64 B did not get faster. The passes there spread widely (1.36 to 1.51 for the new code).
+The later changes for short messages did that: 1.28 before and 0.89 after in one run (51792333294).

@@ -30,8 +30,8 @@ const REGISTERS: usize = 32 * 16;
 
 static FAILED: AtomicBool = AtomicBool::new(false);
 
-const LENGTHS: [usize; 18] = [
-    0, 16, 65, 100, 127, 128, 200, 255, 256, 300, 320, 321, 511, 512, 577, 1100, 1350, 3001,
+const LENGTHS: [usize; 20] = [
+    0, 16, 40, 64, 65, 100, 127, 128, 200, 255, 256, 300, 320, 321, 511, 512, 577, 1100, 1350, 3001,
 ];
 /// The length for the operation, which cannot capture it.
 static LEN: AtomicUsize = AtomicUsize::new(0);
@@ -365,12 +365,10 @@ fn keystream(key: &[u8], nonce: [u8; 12], len: usize) -> Vec<u8> {
 /// Poly1305 clears only 768 bytes.
 const CHACHA_CLEARED: usize = 3072;
 const POLY_CLEARED: usize = 512;
-/// The same for the AEADs, up to 320 bytes and above.
-const SHORT_CLEARED: usize = if cfg!(target_arch = "x86_64") {
-    2048
-} else {
-    LONG_CLEARED
-};
+/// The same for the AEADs, up to `SHORT_LEN` bytes and above. An AArch64 CPU with SVE2 clears more.
+const X86_64: bool = cfg!(target_arch = "x86_64");
+const SHORT_LEN: usize = if X86_64 { 320 } else { 64 };
+const SHORT_CLEARED: usize = if X86_64 { 2048 } else { 1024 };
 const LONG_CLEARED: usize = 3584;
 
 type Operation = fn(&[u8], &mut Vec<u8>);
@@ -416,7 +414,7 @@ const AEAD: [(&str, Operation); 4] = [
 fn chacha_depths() {
     for len in LENGTHS.into_iter().filter(|&len| len >= 32) {
         let message = secret(len);
-        let cleared = if len <= 320 {
+        let cleared = if len <= SHORT_LEN {
             SHORT_CLEARED
         } else {
             LONG_CLEARED

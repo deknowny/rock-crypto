@@ -21,8 +21,8 @@ use core::arch::aarch64::{
     vsriq_n_u32, vst1q_u8, vzip1q_u32, vzip1q_u64, vzip2q_u32, vzip2q_u64,
 };
 
-use super::kernel::{Both, Idle, Kernel, ROUNDS, ScalarBlock, Side};
-use super::{BLOCK_LEN, State};
+use super::kernel::{Both, Few, Idle, Kernel, ROUNDS, ScalarBlock, Side};
+use super::{BLOCK_LEN, KEY_LEN, NONCE_LEN, State, initial_state, portable};
 use crate::poly1305::{self, Beside};
 
 /// Word `i` of four blocks in register `i`.
@@ -90,6 +90,40 @@ impl Best {
             Self::Neon(_) if NEON_BLOCKS == 8 => "neon8",
             Self::Neon(_) => "neon5",
         }
+    }
+}
+
+/// Blocks of [`Few`] for [`Neon`].
+pub(crate) const FEW_BLOCKS: usize = 2;
+
+/// On the integer units, because a round of four blocks has a chain of 28 cycles here, and one of a
+/// single block 12.
+impl Few<FEW_BLOCKS> for Neon {
+    #[inline]
+    fn few(
+        self,
+        key: &[u8; KEY_LEN],
+        nonce: &[u8; NONCE_LEN],
+        counter: u32,
+        _: usize,
+        out: &mut [[u8; BLOCK_LEN]; FEW_BLOCKS],
+    ) {
+        let inputs = [0, counter].map(|counter| initial_state(key, counter, nonce));
+        portable::two_blocks(&inputs, out);
+    }
+}
+
+/// None: with `XAR` the chain of four blocks has 16 cycles, and two blocks on the integer units take as long.
+impl Few<0> for Sve2 {
+    #[inline]
+    fn few(
+        self,
+        _: &[u8; KEY_LEN],
+        _: &[u8; NONCE_LEN],
+        _: u32,
+        _: usize,
+        _: &mut [[u8; BLOCK_LEN]; 0],
+    ) {
     }
 }
 

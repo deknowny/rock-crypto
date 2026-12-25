@@ -4,31 +4,30 @@
 //! authenticates the group that it is about to decrypt. Sealing authenticates the group before,
 //! because the ciphertext of the current one does not exist yet.
 //!
+//! What has no group of keystream beside it takes time of its own: the ciphertext of the last blocks when
+//! sealing, that of the first ones when opening, because only they bring the key. Therefore opening makes
+//! the keystream for the end of the message first. A rest of a group is less to authenticate than a whole
+//! one, and the groups before it are all authenticated beside their own keystream.
+//!
 //! The reference for the tests is `two_passes`.
 
 use super::{Key, Nonce, TAG_LEN, give_or_compare, length_block};
-use crate::chacha20::kernel::{Kernel, xor_bytes};
+use crate::chacha20::kernel::{Few, Kernel, xor_bytes};
 use crate::chacha20::{self, BLOCK_LEN};
 use crate::poly1305;
 
 #[cfg(target_arch = "aarch64")]
-use crate::chacha20::aarch64::{Best, NEON_BLOCKS};
+pub(super) use crate::chacha20::aarch64::Best;
+#[cfg(target_arch = "aarch64")]
+use crate::chacha20::aarch64::{FEW_BLOCKS, NEON_BLOCKS};
 #[cfg(target_arch = "x86_64")]
-use crate::chacha20::x86_64::Best;
+pub(super) use crate::chacha20::x86_64::Best;
+#[cfg(target_arch = "x86_64")]
+use crate::chacha20::x86_64::FEW_BLOCKS;
 
-/// The kernel for a message of `len` bytes, if this CPU has one that takes less time than
-/// [`super::two_passes`].
-#[inline]
-pub(super) fn best(len: usize) -> Option<Best> {
-    let best = Best::detect()?;
-    // Two blocks one after the other on the integer units take less time than a group.
-    #[cfg(target_arch = "aarch64")]
-    if matches!(best, Best::Neon(_)) && len <= BLOCK_LEN {
-        return None;
-    }
-    let _ = len;
-    Some(best)
-}
+/// Longest message for [`short`]. One of the blocks has the one-time key. `little_stack` has the same
+/// number.
+pub(super) const SHORT_LEN: usize = (FEW_BLOCKS - 1) * BLOCK_LEN;
 
 /// [`super::crypt`] on the vector units.
 #[inline]
@@ -40,20 +39,21 @@ pub(super) fn crypt<const OPEN: bool>(
     in_out: &mut [u8],
     tag: &mut [u8; TAG_LEN],
 ) -> bool {
+    let is_short = in_out.len() <= SHORT_LEN;
     #[cfg(target_arch = "aarch64")]
     match best {
-        Best::Sve2(k) => message::<OPEN, 4, _>(k, key, nonce, aad, in_out, tag),
-        Best::Neon(k) => message::<OPEN, NEON_BLOCKS, _>(k, key, nonce, aad, in_out, tag),
+        Best::Sve2(k) => message::<OPEN, 4, 0, _>(k, key, nonce, aad, in_out, tag),
+        Best::Neon(k) if is_short => short::<OPEN, _>(k, key, nonce, aad, in_out, tag),
+        Best::Neon(k) => {
+            message::<OPEN, NEON_BLOCKS, FEW_BLOCKS, _>(k, key, nonce, aad, in_out, tag)
+        }
     }
     #[cfg(target_arch = "x86_64")]
-    {
-        let is_short = in_out.len() <= SHORT_LEN;
-        match best {
-            Best::Avx512Vl(k) if is_short => short::<OPEN, _>(k, key, nonce, aad, in_out, tag),
-            Best::Avx512Vl(k) => message::<OPEN, 8, _>(k, key, nonce, aad, in_out, tag),
-            Best::Avx2(k) if is_short => short::<OPEN, _>(k, key, nonce, aad, in_out, tag),
-            Best::Avx2(k) => message::<OPEN, 8, _>(k, key, nonce, aad, in_out, tag),
-        }
+    match best {
+        Best::Avx512Vl(k) if is_short => short::<OPEN, _>(k, key, nonce, aad, in_out, tag),
+        Best::Avx512Vl(k) => message::<OPEN, 8, FEW_BLOCKS, _>(k, key, nonce, aad, in_out, tag),
+        Best::Avx2(k) if is_short => short::<OPEN, _>(k, key, nonce, aad, in_out, tag),
+        Best::Avx2(k) => message::<OPEN, 8, FEW_BLOCKS, _>(k, key, nonce, aad, in_out, tag),
     }
 }
 
@@ -65,18 +65,18 @@ fn decrypt(in_out: &mut [u8], stream: &[[u8; BLOCK_LEN]]) {
     xor_bytes(in_out, stream.as_flattened());
 }
 
-/// Longest message for [`short`]. One of the blocks has the one-time key.
-#[cfg(target_arch = "x86_64")]
-pub(super) const SHORT_LEN: usize = (chacha20::x86_64::MAX_ROWS_BLOCKS - 1) * BLOCK_LEN;
-/// The front end clears less stack for these.
-#[cfg(target_arch = "x86_64")]
-const _: () = assert!(super::SHORT_LEN == SHORT_LEN);
+/// The authenticator with the one-time key from the start of block 0.
+#[inline(always)]
+fn authenticator(block_0: &[u8; BLOCK_LEN]) -> poly1305::State {
+    let mut key = [0; poly1305::KEY_LEN];
+    key.copy_from_slice(&block_0[..poly1305::KEY_LEN]);
+    poly1305::State::new(&key)
+}
 
 /// The same as [`message`] for at most [`SHORT_LEN`] bytes: all of the keystream first. Opening
 /// decrypts only what has the right tag.
-#[cfg(target_arch = "x86_64")]
 #[inline(never)]
-pub(super) fn short<const OPEN: bool, K: chacha20::x86_64::Rows>(
+pub(super) fn short<const OPEN: bool, K: Few<FEW_BLOCKS>>(
     kernel: K,
     key: &Key,
     nonce: &Nonce,
@@ -85,13 +85,11 @@ pub(super) fn short<const OPEN: bool, K: chacha20::x86_64::Rows>(
     tag: &mut [u8; TAG_LEN],
 ) -> bool {
     debug_assert!(in_out.len() <= SHORT_LEN);
-    let block_0 = chacha20::initial_state(&key.0, 0, nonce.as_bytes());
-    let mut stream = [[0; BLOCK_LEN]; chacha20::x86_64::MAX_ROWS_BLOCKS];
-    kernel.rows(&block_0, 1 + in_out.len().div_ceil(BLOCK_LEN), &mut stream);
-    let [first, stream @ ..] = &stream;
-    let mut one_time_key = [0; poly1305::KEY_LEN];
-    one_time_key.copy_from_slice(&first[..poly1305::KEY_LEN]);
-    let mut mac = poly1305::State::new(&one_time_key);
+    let mut blocks = [[0; BLOCK_LEN]; FEW_BLOCKS];
+    let count = 1 + in_out.len().div_ceil(BLOCK_LEN);
+    kernel.few(&key.0, nonce.as_bytes(), 1, count, &mut blocks);
+    let [block_0, stream @ ..] = &blocks;
+    let mut mac = authenticator(block_0);
     mac.padded(aad);
     if !OPEN {
         xor_bytes(in_out, stream.as_flattened());
@@ -105,66 +103,135 @@ pub(super) fn short<const OPEN: bool, K: chacha20::x86_64::Rows>(
     done
 }
 
-/// Any message in one pass. Opening decrypts a message that is not longer than the first blocks,
-/// [`Kernel::START`], only after the comparison, and any other one before.
-#[inline(never)]
-pub(super) fn message<const OPEN: bool, const N: usize, K: Kernel<N>>(
+/// Any message in one pass, in groups of `N` blocks. Opening decrypts a message that is not longer than a
+/// group only after the comparison, and of any other one the end.
+#[inline(always)]
+pub(super) fn message<const OPEN: bool, const N: usize, const M: usize, K>(
     kernel: K,
     key: &Key,
     nonce: &Nonce,
     aad: &[u8],
     in_out: &mut [u8],
     tag: &mut [u8; TAG_LEN],
-) -> bool {
+) -> bool
+where
+    K: Kernel<N> + Few<M>,
+{
+    if OPEN {
+        return open(kernel, key, nonce, aad, in_out, tag);
+    }
+    seal(kernel, key, nonce, aad, in_out, tag);
+    true
+}
+
+/// The one-time key and the `blocks` blocks of keystream from `counter` on, at most `N`.
+#[inline(always)]
+fn first_blocks<const N: usize, const M: usize, K: Kernel<N> + Few<M>>(
+    kernel: K,
+    key: &Key,
+    nonce: &Nonce,
+    counter: u32,
+    blocks: usize,
+    stream: &mut [[u8; BLOCK_LEN]; N],
+) -> poly1305::State {
+    if blocks < M {
+        let mut few = [[0; BLOCK_LEN]; M];
+        kernel.few(&key.0, nonce.as_bytes(), counter, 1 + blocks, &mut few);
+        for (to, from) in stream.iter_mut().zip(&few[1..]) {
+            *to = *from;
+        }
+        return authenticator(&few[0]);
+    }
     let block_0 = chacha20::initial_state(&key.0, 0, nonce.as_bytes());
     let mut state = block_0;
-    state[12] = 1;
-    let mut stream = [[0; BLOCK_LEN]; N];
-    let mut mac = poly1305::State::new(&kernel.start(&mut state, &block_0, &mut stream));
-    mac.padded(aad);
-    let lengths = length_block(aad, in_out);
-
-    let (first, later) = in_out.split_at_mut(in_out.len().min(K::START * BLOCK_LEN));
-    if OPEN {
-        mac.padded(first);
-        if later.is_empty() {
-            mac.blocks(&[lengths]);
-            let done = give_or_compare::<OPEN>(&mac.tag(), tag);
-            if done {
-                decrypt(first, &stream);
-            }
-            return done;
-        }
+    state[12] = counter;
+    let one_time_key = kernel.start(&mut state, &block_0, stream);
+    // The block that the kernel makes less than usual, because it makes block 0.
+    if let Some(block) = stream.get_mut(K::START)
+        && blocks > K::START
+    {
+        chacha20::portable::block(&state, block);
     }
+    poly1305::State::new(&one_time_key)
+}
+
+/// Encrypts `in_out` and writes the tag.
+#[inline(never)]
+fn seal<const N: usize, const M: usize, K: Kernel<N> + Few<M>>(
+    kernel: K,
+    key: &Key,
+    nonce: &Nonce,
+    aad: &[u8],
+    in_out: &mut [u8],
+    tag: &mut [u8; TAG_LEN],
+) {
+    let lengths = length_block(aad, in_out);
+    // A few blocks if there are whole groups after them, else as many as the kernel starts with.
+    let rest = in_out.len().div_ceil(BLOCK_LEN) % N;
+    let blocks = if (1..M).contains(&rest) {
+        rest
+    } else {
+        K::START
+    };
+
+    let mut stream = [[0; BLOCK_LEN]; N];
+    let mut mac = first_blocks(kernel, key, nonce, 1, blocks, &mut stream);
+    mac.padded(aad);
+    let mut state = chacha20::initial_state(&key.0, 1 + blocks as u32, nonce.as_bytes());
+
+    let (first, later) = in_out.split_at_mut(in_out.len().min(blocks * BLOCK_LEN));
     xor_bytes(first, stream.as_flattened());
     // The ciphertext that is not authenticated yet.
-    let mut waiting: &[u8] = if OPEN { &[] } else { first };
+    let mut waiting: &[u8] = first;
     if !later.is_empty() {
         let (groups, rest) = later.split_at_mut(later.len() - later.len() % (N * BLOCK_LEN));
         let groups = groups.as_chunks_mut().0.as_chunks_mut().0;
-        if OPEN {
-            kernel.open(&mut state, &mut mac, groups);
-        } else {
-            kernel.seal(&mut state, &mut mac, waiting.as_chunks().0, groups);
-            waiting = groups.last().map_or(waiting, |last| last.as_flattened());
-        }
+        kernel.seal(&mut state, &mut mac, waiting.as_chunks().0, groups);
+        waiting = groups.last().map_or(waiting, |last| last.as_flattened());
         if !rest.is_empty() {
-            if OPEN && rest.len() <= BLOCK_LEN {
-                // One block takes less time than a group, and there is little to do beside it.
-                mac.padded(rest);
-                chacha20::portable::block(&state, &mut stream[0]);
-            } else if OPEN {
-                let (blocks, end) = rest.as_chunks();
-                kernel.stream(&mut state, &mut mac, blocks, &mut stream);
-                mac.padded(end);
-            } else {
-                kernel.stream(&mut state, &mut mac, waiting.as_chunks().0, &mut stream);
-            }
+            kernel.stream(&mut state, &mut mac, waiting.as_chunks().0, &mut stream);
             xor_bytes(rest, stream.as_flattened());
-            waiting = if OPEN { &[] } else { rest };
+            waiting = rest;
         }
     }
     mac.padded(waiting);
     mac.blocks(&[lengths]);
-    give_or_compare::<OPEN>(&mac.tag(), tag)
+    *tag = mac.tag();
+}
+
+/// Decrypts `in_out` and returns whether `tag` was right. The end of the message comes first, see above,
+/// and is decrypted last, after the comparison.
+#[inline(never)]
+fn open<const N: usize, const M: usize, K: Kernel<N> + Few<M>>(
+    kernel: K,
+    key: &Key,
+    nonce: &Nonce,
+    aad: &[u8],
+    in_out: &mut [u8],
+    tag: &[u8; TAG_LEN],
+) -> bool {
+    let lengths = length_block(aad, in_out);
+    // Whole groups, and an end that is empty only if the message is.
+    let group = N * BLOCK_LEN;
+    let (groups, end) = in_out.split_at_mut(in_out.len().saturating_sub(1) / group * group);
+    // `check_len` has made sure that the number of blocks fits.
+    let counter = 1 + (groups.len() / BLOCK_LEN) as u32;
+
+    let mut stream = [[0; BLOCK_LEN]; N];
+    let blocks = end.len().div_ceil(BLOCK_LEN);
+    let mut mac = first_blocks(kernel, key, nonce, counter, blocks, &mut stream);
+    mac.padded(aad);
+    let mut state = chacha20::initial_state(&key.0, 1, nonce.as_bytes());
+    kernel.open(
+        &mut state,
+        &mut mac,
+        groups.as_chunks_mut().0.as_chunks_mut().0,
+    );
+    mac.padded(end);
+    mac.blocks(&[lengths]);
+    let done = crate::constant_time_eq(&mac.tag(), tag);
+    if done {
+        decrypt(end, &stream);
+    }
+    done
 }
