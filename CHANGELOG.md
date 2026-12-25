@@ -33,6 +33,8 @@ Not audited; not published. Licensed under MIT OR Apache-2.0.
 - ChaCha20-Poly1305 in one pass on AArch64 (NEON) and x86_64 (AVX2); a faster
   AVX2 ChaCha20. Opening a long message now decrypts while it authenticates and
   still zeroes the buffer when the tag does not match.
+- AES-GCM on x86_64 without AVX-512: every round of a group in one `asm!` block, which keeps the
+  registers out of the stack; 16 KiB in 0.65 to 0.91 of the time before, in YMM and XMM registers.
 - AES-GCM in one pass on AArch64 and x86_64, and in registers of 256 and 512 bits on x86_64
   CPUs with `VAES` and `VPCLMULQDQ`. Opening now decrypts while it authenticates and still
   zeroes the buffer when the tag does not match. The MSRV is 1.89 for these intrinsics.
