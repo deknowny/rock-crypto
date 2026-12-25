@@ -68,6 +68,9 @@ fn decrypt(in_out: &mut [u8], stream: &[[u8; BLOCK_LEN]]) {
 /// Longest message for [`short`]. One of the blocks has the one-time key.
 #[cfg(target_arch = "x86_64")]
 pub(super) const SHORT_LEN: usize = (chacha20::x86_64::MAX_ROWS_BLOCKS - 1) * BLOCK_LEN;
+/// The front end clears less stack for these.
+#[cfg(target_arch = "x86_64")]
+const _: () = assert!(super::SHORT_LEN == SHORT_LEN);
 
 /// The same as [`message`] for at most [`SHORT_LEN`] bytes: all of the keystream first. Opening
 /// decrypts only what has the right tag.

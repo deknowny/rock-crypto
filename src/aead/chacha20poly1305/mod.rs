@@ -82,6 +82,11 @@ impl Key {
     ) -> Result<Tag, Error> {
         check_len(in_out.len() as u64)?;
         let mut tag = Tag([0; TAG_LEN]);
+        if in_out.len() <= SHORT_LEN {
+            let _clear = zeroize::ClearStack::<SHORT_STACK>;
+            crypt::<false>(self, &nonce, aad, in_out, &mut tag.0);
+            return Ok(tag);
+        }
         let _clear = zeroize::ClearStack::<WORK_STACK>;
         crypt::<false>(self, &nonce, aad, in_out, &mut tag.0);
         Ok(tag)
@@ -106,6 +111,10 @@ impl Key {
         tag: &Tag,
     ) -> Result<(), Error> {
         check_len(in_out.len() as u64)?;
+        if in_out.len() <= SHORT_LEN {
+            let _clear = zeroize::ClearStack::<SHORT_STACK>;
+            return self.open_checked(&nonce, aad, in_out, *tag);
+        }
         let _clear = zeroize::ClearStack::<WORK_STACK>;
         self.open_checked(&nonce, aad, in_out, *tag)
     }
@@ -126,12 +135,22 @@ impl Key {
     }
 }
 
-/// Stack that sealing and opening use, overwritten afterwards.
+/// Stack that sealing and opening use, overwritten afterwards. The most that `ct-check` has seen at the
+/// optimization levels 1, 3, s and z is in `audit/chacha20-rfc.md`; it depends on the compiler.
 const WORK_STACK: usize = if cfg!(rock_check_only_stack_use) {
     128
 } else {
     4096
 };
+
+/// The same for messages of up to [`SHORT_LEN`] bytes. x86_64 has a kernel with less stack for them,
+/// and the last KiB takes some 5 % of the time there.
+const SHORT_STACK: usize = if cfg!(target_arch = "x86_64") && !cfg!(rock_check_only_stack_use) {
+    3072
+} else {
+    WORK_STACK
+};
+const SHORT_LEN: usize = 5 * chacha20::BLOCK_LEN;
 
 /// Whether the block counter suffices for `len` bytes.
 fn check_len(len: u64) -> Result<(), Error> {

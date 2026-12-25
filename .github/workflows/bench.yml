@@ -119,6 +119,10 @@ jobs:
       - name: unit tests with every kernel of this CPU
         if: runner.os == 'Linux'
         run: python3 -I scripts/kernels.py
+      - name: secrets left on the stack by every kernel of this CPU
+        if: runner.os == 'Linux'
+        run: python3 -I scripts/residue.py kernels | grep -vE 'below the cleared ones|0/[0-9]+ on the stack'
+        shell: bash
       # Valgrind can run neither the AVX-512 nor the SVE2 kernel.
       - run: cargo run --release --manifest-path ct-check/Cargo.toml --bin timing -- chacha
       - name: stack that the operations use

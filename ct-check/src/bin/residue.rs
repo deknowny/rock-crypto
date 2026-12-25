@@ -345,8 +345,14 @@ fn keystream(key: &[u8], nonce: [u8; 12], len: usize) -> Vec<u8> {
     out
 }
 
-/// What ChaCha20 and Poly1305 clear, less the KiB of [`check_depth`]; Poly1305 clears only 512 bytes.
+/// What ChaCha20 and Poly1305 clear, less the KiB of [`check_depth`]; Poly1305 clears only 512 bytes. On
+/// x86_64 the AEAD clears a KiB less after short messages.
 const CHACHA_CLEARED: usize = 3072;
+const SHORT_CLEARED: usize = if cfg!(target_arch = "x86_64") {
+    2048
+} else {
+    3072
+};
 const POLY_CLEARED: usize = 256;
 
 type Operation = fn(&[u8], &mut Vec<u8>);
@@ -392,13 +398,13 @@ const AEAD: [(&str, Operation); 4] = [
 fn chacha_depths() {
     for len in LENGTHS.into_iter().filter(|&len| len >= 32) {
         let message = secret(len);
+        let cleared = if len <= 320 {
+            SHORT_CLEARED
+        } else {
+            CHACHA_CLEARED
+        };
         for (name, operation) in AEAD {
-            check_depth(
-                &format!("{name} {len}"),
-                &message,
-                CHACHA_CLEARED,
-                operation,
-            );
+            check_depth(&format!("{name} {len}"), &message, cleared, operation);
         }
         check_depth(
             &format!("chacha20 {len}"),
