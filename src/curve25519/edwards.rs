@@ -19,7 +19,9 @@
 //! (Ed25519 verification).
 
 use super::field::{Fe, Mask};
-use super::tables::{BASE_ODD_MULTIPLES, BASE_T, BASE_TABLE, BASE_X, BASE_Y, D, D2};
+use super::tables::{BASE_ODD_MULTIPLES, BASE_TABLE, D, D2};
+#[cfg(test)]
+use super::tables::{BASE_T, BASE_X, BASE_Y};
 
 /// A point in extended coordinates.
 #[derive(Clone, Copy, Debug)]
@@ -163,7 +165,8 @@ impl Point {
         t: Fe::ZERO,
     };
 
-    /// The RFC 8032 base point `B`.
+    /// The RFC 8032 base point `B`; for tests.
+    #[cfg(test)]
     pub(crate) const BASE: Self = Self {
         x: BASE_X,
         y: BASE_Y,

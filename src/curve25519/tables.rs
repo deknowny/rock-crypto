@@ -33,6 +33,7 @@ pub(crate) const SQRT_M1: Fe = Fe([
 ]);
 
 /// Base point affine x coordinate (even, RFC 8032 §5.1).
+#[cfg(test)]
 pub(crate) const BASE_X: Fe = Fe([
     0x62d608f25d51a,
     0x412a4b4f6592a,
@@ -42,6 +43,7 @@ pub(crate) const BASE_X: Fe = Fe([
 ]);
 
 /// Base point affine y coordinate `4 / 5 mod p`.
+#[cfg(test)]
 pub(crate) const BASE_Y: Fe = Fe([
     0x6666666666658,
     0x4cccccccccccc,
@@ -51,6 +53,7 @@ pub(crate) const BASE_Y: Fe = Fe([
 ]);
 
 /// Base point `x * y` (extended coordinate T with Z = 1).
+#[cfg(test)]
 pub(crate) const BASE_T: Fe = Fe([
     0x68ab3a5b7dda3,
     0x00eea2a5eadbb,
