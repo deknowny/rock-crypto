@@ -36,9 +36,10 @@ pub(crate) enum Width {
 /// Powers of the POLYVAL key, little-endian bytes, the highest first: `powers[j]` is
 /// `H^(16 - j)`, so any consecutive ones can be loaded together for consecutive blocks.
 /// `folds[j]` is that power XOR itself with the halves swapped, the middle operand of
-/// Karatsuba's method. The first eight are zero, and not used, without `VAES`. Wiped on drop.
+/// Karatsuba's method. The first eight are zero, and not used, without `VAES`. Wiped on drop. The order of the fields is fixed, so that every power is
+/// aligned for SSE operands and no wider load crosses a cache line.
 #[derive(Clone)]
-#[repr(align(64))]
+#[repr(C, align(64))]
 pub(crate) struct Key {
     powers: [[u8; 16]; POWERS],
     folds: [[u8; 16]; POWERS],
