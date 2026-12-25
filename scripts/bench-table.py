@@ -8,7 +8,7 @@
 The numbers are kept in audit/benchmarks.json with a fingerprint of the sources they belong to.
 After a change of the measured code `check` fails until the table is measured again.
 """
-import hashlib, json, os, pathlib, platform, re, statistics, subprocess, sys
+import hashlib, json, os, pathlib, platform, re, statistics, subprocess, sys, tomllib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DATA = ROOT / "audit/benchmarks.json"
@@ -21,8 +21,10 @@ MACHINES = {
     "macos-latest": "Apple Silicon",
 }
 # What the measured operations are made of. Primitives without a row are not here.
-MEASURED = """aead aes backend bignum chacha20 cpu.rs curve25519 ecdh ecdsa ed25519 hash.rs nist poly1305
+MEASURED = """aead aes bignum chacha20 cpu.rs curve25519 ecdh ecdsa ed25519 hash.rs hmac nist poly1305
     sha2 x25519 zeroize""".split()
+
+REFERENCES = "aes cipher cpufeatures ctr openssl openssl-sys ring".split()
 
 # Every program with the environment that leaves only the cases of the table.
 PROGRAMS = {
@@ -70,14 +72,24 @@ TIMES = [
 ]
 
 
+def settings():
+    """What else decides the numbers: the compiler, features, profiles and versions of the references."""
+    toolchain, cargo, lock = (
+        tomllib.loads((ROOT / name).read_text()) for name in ("rust-toolchain.toml", "Cargo.toml", "Cargo.lock")
+    )
+    versions = sorted((p["name"], p["version"]) for p in lock["package"] if p["name"] in REFERENCES)
+    return json.dumps([toolchain, cargo["features"], cargo.get("profile"), versions], sort_keys=True)
+
+
 def fingerprint():
-    """Of the measured code and the compiler, without tests, blank lines and whole-line comments."""
-    files = [ROOT / "rust-toolchain.toml"]
+    """Of the measured code, the programs and the settings. Files of tests, blank lines and comments
+    on lines of their own do not count."""
+    files = [ROOT / "examples" / f"{name}.rs" for name in PROGRAMS]
     for name in MEASURED:
         path = ROOT / "src" / name
         assert path.exists(), f"src/{name} is gone: correct MEASURED"
         files += [path] if path.is_file() else [file for file in path.rglob("*") if file.is_file()]
-    digest = hashlib.sha256()
+    digest = hashlib.sha256(settings().encode())
     for file in sorted(files):
         if file.name == "tests.rs":
             continue
@@ -128,7 +140,7 @@ def measure():
     result = {
         "cpu": cpu(),
         "date": output("date", "-u", "+%Y-%m-%d"),
-        "commit": output("git", "log", "-1", "--format=%h", "--abbrev=7", "--", "src", "rust-toolchain.toml", cwd=ROOT),
+        "commit": output("git", "log", "-1", "--format=%h", "--abbrev=7", "--", "src", cwd=ROOT),
         "rustc": output("rustc", "--version", cwd=ROOT).split()[1],
         "sources": fingerprint(),
         # The two sides of a ratio come from one pass, a moment apart.
@@ -204,7 +216,7 @@ def check():
         sys.exit("The table in README.md is not the one of audit/benchmarks.json: do not edit it by hand.")
     if json.loads(DATA.read_text())["sources"] != fingerprint():
         sys.exit(
-            "The measured code has changed since the benchmark table was made. Measure it again:\n"
+            "The measured code, a benchmark or its settings have changed since the table was made. Measure again:\n"
             "  gh workflow run bench.yml --ref BRANCH -f what=table\n"
             "  python3 -I scripts/bench-table.py write RUN\n"
             "and commit README.md and audit/benchmarks.json."

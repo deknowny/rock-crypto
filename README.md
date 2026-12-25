@@ -114,7 +114,7 @@ Each number is **rock time / reference time**: below 1 rock is faster, above 1 i
 reference is `ring` 0.17.14 where it has the primitive. For AES-CTR and AES-IGE, which `ring` lacks, it
 is the `aes` crate 0.9.3, with CTR from the `ctr` crate 0.10.1 and IGE written over the block API of
 `aes`, and OpenSSL (the `openssl` crate); for modexp it is OpenSSL. HMAC is not measured separately:
-it costs what SHA-256 over the same length costs.
+it is SHA-256 of the message and of up to three blocks more.
 
 <!-- benchmarks: written by scripts/bench-table.py -->
 Measured on 2026-12-25: the library as of commit `b87034f`, Rust 1.100.1, median of 3 passes,
@@ -165,15 +165,17 @@ How to read it:
   few percent mean nothing. The Apple machine is a virtual one and much noisier than the others: take
   that column as approximate. The three passes of every number are in `audit/benchmarks.json`; earlier
   figures are in `audit/benchmarks.md`.
-- Clearing the stack after an operation is part of the time of rock.
+- Clearing the stack after an operation is part of the time of rock. AES keys are set up before the
+  measured time, on both sides.
 - The keys of `ring` for ECDH serve one agreement, so its times for the P-256 and P-384 agreement, the
   P-256 public key and X25519 include making a key.
 - The large gap to `aes` in IGE is a matter of its version: 0.9.3 is slower than 0.9.1 when it gets one
   block at a time, as IGE must. Against 0.9.1, on one machine of each kind (Xeon 6975P-C, AArch64
   Linux; 2026-12-25), IGE of 16 KiB took 0.84× and 0.70× its time, and CTR 0.64× and 0.94×.
 - OpenSSL's IGE does not use the AES instructions, so that gap says more about OpenSSL than about rock.
-- For modexp OpenSSL uses a constant-time exponent in the first row and a prepared modulus in the
-  second, as rock does.
+- For modexp OpenSSL uses a constant-time exponent in the first row, as rock does, and a prepared
+  modulus in the second; the modulus of rock is prepared in both.
+- Rock signs ECDSA with a deterministic nonce (RFC 6979), `ring` with a random one.
 
 ### Constant time
 

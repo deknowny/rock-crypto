@@ -6,7 +6,9 @@ the measured code has changed since.
 
 What follows is the section of `README.md` as it was until 2026-12-25. Its columns come from
 different days, versions and processors, so they show the course of the work and are not a
-comparison with the current table.
+comparison with the current table. The leak it mentions is described in `README.md`, under constant
+time. Its ratios for AES-CTR are too good: every call of OpenSSL was timed with a new context and
+copies of the data.
 
 Measured by the `bench.yml` workflow on GitHub runners (Rust 1.100.1, `--release`): x86_64 — `ubuntu-latest`,
 AArch64 Linux — `ubuntu-24.04-arm`, Apple Silicon — `macos-latest` (macos-26-arm64). The Linux columns

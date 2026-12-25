@@ -65,11 +65,7 @@ fn main() {
                 "aes",
                 Box::new(|data: &mut [u8]| rc_ige(&rustcrypto, data, true)),
             ),
-            (
-                "ige-enc",
-                "openssl",
-                Box::new(|data: &mut [u8]| openssl_ige(data, true)),
-            ),
+            ("ige-enc", "openssl", Box::new(openssl_ige(true, size))),
             (
                 "ige-dec",
                 "rock",
@@ -80,11 +76,7 @@ fn main() {
                 "aes",
                 Box::new(|data: &mut [u8]| rc_ige(&rustcrypto, data, false)),
             ),
-            (
-                "ige-dec",
-                "openssl",
-                Box::new(|data: &mut [u8]| openssl_ige(data, false)),
-            ),
+            ("ige-dec", "openssl", Box::new(openssl_ige(false, size))),
             (
                 "ctr",
                 "rock",
@@ -95,13 +87,7 @@ fn main() {
                 "aes",
                 Box::new(|data: &mut [u8]| rc_ctr.apply_keystream(data)),
             ),
-            (
-                "ctr",
-                "openssl",
-                Box::new(|data: &mut [u8]| {
-                    openssl_symm(openssl::symm::Cipher::aes_256_ctr(), true, data)
-                }),
-            ),
+            ("ctr", "openssl", Box::new(openssl_ctr())),
             (
                 "cbc-enc",
                 "rock",
@@ -251,20 +237,37 @@ fn rc_cbc_decrypt(cipher: &aes::Aes256, data: &mut [u8]) {
     }
 }
 
-fn openssl_ige(data: &mut [u8], encrypt: bool) {
+/// OpenSSL's IGE with its key and its second buffer ready: the binding wants two.
+fn openssl_ige(encrypt: bool, size: usize) -> impl FnMut(&mut [u8]) {
     use openssl::aes::{AesKey, aes_ige};
     use openssl::symm::Mode;
-    let input = data.to_vec();
-    let mut iv = IV32;
-    if encrypt {
-        let key = AesKey::new_encrypt(&KEY).unwrap();
-        aes_ige(&input, data, &key, &mut iv, Mode::Encrypt);
+    let (key, mode) = if encrypt {
+        (AesKey::new_encrypt(&KEY).unwrap(), Mode::Encrypt)
     } else {
-        let key = AesKey::new_decrypt(&KEY).unwrap();
-        aes_ige(&input, data, &key, &mut iv, Mode::Decrypt);
+        (AesKey::new_decrypt(&KEY).unwrap(), Mode::Decrypt)
+    };
+    let mut out = vec![0u8; size];
+    move |data| {
+        aes_ige(data, &mut out, &key, &mut { IV32 }, mode);
+        black_box(&mut out);
     }
 }
 
+/// OpenSSL's CTR in place, one long stream with its key ready.
+fn openssl_ctr() -> impl FnMut(&mut [u8]) {
+    let mut context = openssl::cipher_ctx::CipherCtx::new().unwrap();
+    let cipher = openssl::cipher::Cipher::aes_256_ctr();
+    context
+        .encrypt_init(Some(cipher), Some(&KEY), Some(&IV16))
+        .unwrap();
+    move |data| {
+        let len = data.len();
+        assert_eq!(context.cipher_update_inplace(data, len).unwrap(), len);
+    }
+}
+
+/// OpenSSL's CBC with a new context and copies of the data in every call, unlike the other rows:
+/// good for a rough comparison of long messages only.
 fn openssl_symm(cipher: openssl::symm::Cipher, encrypt: bool, data: &mut [u8]) {
     use openssl::symm::{Crypter, Mode};
     let mode = if encrypt {

@@ -156,7 +156,7 @@ fn main() {
                 let nonce = Nonce::assume_unique_for_key(nonce);
                 let data = black_box(&mut buffer);
                 let tag = key.seal_in_place_separate_tag(nonce, Aad::from(&aad), data);
-                black_box(tag.expect("seal"));
+                black_box(tag.expect("seal").as_ref()[0]);
             });
         }
     }

@@ -109,7 +109,7 @@ Primary goals:
   infrastructure.
 - A change of the code measured in the benchmark table of `README.md` needs the
   table measured again in the same pull request: `scripts/bench-table.py` tells
-  how, and CI fails until then. Its numbers may be worse; they must be current.
+  how, and CI fails until then; for a fork a maintainer measures. Its numbers may be worse; they must be current.
 - For constant-time-sensitive changes, run the relevant dudect-style harnesses
   such as `cargo run --release --example poly1305_dudect` on an idle machine and
   inspect the generated assembly for the target architecture.
