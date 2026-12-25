@@ -76,7 +76,7 @@ fn fixed_base_matches_naive_and_double_scalar() {
         s[31] &= 0x7f;
         let fixed = mul_base(&s);
         assert!(fixed.ct_eq(&mul_naive(&s, &Point::BASE)));
-        assert!(fixed.ct_eq(&double_scalar_mul_vartime(&[0u8; 32], &Point::BASE, &s)));
+        assert!(double_scalar_mul_vartime(&[0u8; 32], &Point::BASE, &s).ct_eq(&fixed));
     }
 }
 
@@ -105,26 +105,57 @@ fn double_scalar_matches_naive() {
 }
 
 #[test]
+fn odd_multiples_of_the_base_point() {
+    // Every digit of the width-8 NAF by itself, and negated by the borrow of a higher one:
+    // 2^8 - d recodes to the digits -d and 1.
+    for d in (1..128).step_by(2) {
+        for s in [d, 256 - d] {
+            let s = scalar_from_u64(s);
+            let expected = mul_naive(&s, &Point::BASE);
+            assert!(double_scalar_mul_vartime(&[0; 32], &Point::BASE, &s).ct_eq(&expected));
+            // The same digits of the other scalar, with small tables of their own.
+            assert!(double_scalar_mul_vartime(&s, &Point::BASE, &[0; 32]).ct_eq(&expected));
+        }
+    }
+}
+
+/// The digits of a width-`W` NAF are 0 or odd and below `2^(W-1)`, any two that are not 0 are at
+/// least `W` positions apart, and `sum(naf[i] 2^i) == s`.
+fn check_naf<const W: usize>(s: &[u8; 32]) {
+    let naf = naf::<W>(s);
+    let mut last = None;
+    for (i, &d) in naf.iter().enumerate() {
+        if d != 0 {
+            assert!(d % 2 != 0 && (d.unsigned_abs() as usize) < 1 << (W - 1));
+            if let Some(j) = last {
+                assert!(i - j >= W);
+            }
+            last = Some(i);
+        }
+    }
+    // Checked with a signed accumulator.
+    assert_eq!(reconstruct(&naf, 1), *s);
+}
+
+#[test]
 fn recodings_reconstruct_the_scalar() {
+    // Runs of ones, which carry, that begin and end at every bit, the end of the scalar included.
+    for from in 0..256 {
+        for to in from..256 {
+            let mut s = [0u8; 32];
+            for bit in from..=to {
+                s[bit / 8] |= 1 << (bit % 8);
+            }
+            check_naf::<5>(&s);
+            check_naf::<8>(&s);
+        }
+    }
     let mut rng = TestRng::new(0x7ec0de);
     for _ in 0..200 {
         let mut s = [0u8; 32];
         rng.fill(&mut s);
-        let naf = naf5(&s);
-        // Width-5 NAF: nonzero digits are odd, |d| <= 15, and any two
-        // nonzero digits are at least five positions apart.
-        let mut last = None;
-        for (i, &d) in naf.iter().enumerate() {
-            if d != 0 {
-                assert!(d % 2 != 0 && (-15..=15).contains(&d));
-                if let Some(j) = last {
-                    assert!(i - j >= 5);
-                }
-                last = Some(i);
-            }
-        }
-        // sum(naf[i] 2^i) == s, checked with a signed byte accumulator.
-        assert_eq!(reconstruct(&naf, 1), s);
+        check_naf::<5>(&s);
+        check_naf::<8>(&s);
 
         s[31] &= 0x7f;
         let radix = signed_radix16(&s);

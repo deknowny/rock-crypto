@@ -8,7 +8,9 @@ y = 4/5 and even x). Nothing is copied from another implementation.
 Output: field constants (d, 2d, sqrt(-1)), the base point in extended
 coordinates, and the fixed-base table used by `edwards::mul_base`:
 BASE_TABLE[i][j] = (j + 1) * 16^(2i) * B for i in 0..32, j in 0..8, stored as
-affine Niels triples (y + x, y - x, 2 d x y) in 5x51-bit limbs.
+affine Niels triples (y + x, y - x, 2 d x y) in 5x51-bit limbs. The odd
+multiples B, 3 B, ..., 127 B for `edwards::double_scalar_mul_vartime` have the
+same form.
 
 Usage: python3 -I scripts/gen_curve25519_tables.py > src/curve25519/tables.rs
        rustfmt --edition 2024 src/curve25519/tables.rs
@@ -102,6 +104,19 @@ def main():
         for _ in range(8):
             nxt = add(nxt, nxt)
         row_base = nxt
+    out.append("];")
+    out.append("")
+    out.append("/// `BASE_ODD_MULTIPLES[i] = (2 i + 1) * B` as affine Niels points, for verification.")
+    out.append("pub(crate) static BASE_ODD_MULTIPLES: [AffineNiels; 64] = [")
+    acc, twice = (BX, BY), add((BX, BY), (BX, BY))
+    for _ in range(64):
+        x, y = acc
+        out.append("    AffineNiels {")
+        out.append(f"        y_plus_x: {fe(y + x)},")
+        out.append(f"        y_minus_x: {fe(y - x)},")
+        out.append(f"        xy2d: {fe(2 * D * x * y)},")
+        out.append("    },")
+        acc = add(acc, twice)
     out.append("];")
     print("\n".join(out))
 
