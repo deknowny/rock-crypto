@@ -113,16 +113,57 @@ omit `asm` or enable `portable`.
 Each number is **rock time / reference time**: below 1 rock is faster, above 1 it is slower. The
 reference is `ring` 0.17.14 where it has the primitive. For AES-CTR and AES-IGE, which `ring` lacks, it
 is the `aes` crate 0.9.3, with CTR from the `ctr` crate 0.10.1 and IGE written over the block API of
-`aes`, and OpenSSL (the `openssl` crate); for modexp it is OpenSSL. HMAC is not measured separately: it costs what
-SHA-256 over the same length costs.
+`aes`, and OpenSSL (the `openssl` crate); for modexp it is OpenSSL. HMAC is not measured separately:
+it costs what SHA-256 over the same length costs.
 
 <!-- benchmarks: written by scripts/bench-table.py -->
+Measured on 2026-12-25: the library as of commit `b87034f`, Rust 1.100.1, median of 3 passes,
+[run 51692644316](https://github.com/deknowny/rock-crypto/actions/runs/51692644316).
+
+| Primitive | vs | x86_64 Linux (AMD EPYC 9V45 96-Core Processor) | AArch64 Linux (Neoverse-N2) | Apple Silicon (Apple M1 (Virtual)) |
+| --- | --- | ---: | ---: | ---: |
+| AES-128-GCM seal, 16 KiB | ring | 0.65× | 0.87× | 1.04× |
+| AES-256-GCM seal, 16 KiB | ring | 0.69× | 0.90× | 0.94× |
+| AES-256-CTR, 16 KiB | `aes`, `ctr` | 0.88× | 0.60× | 0.64× |
+| AES-256-IGE decrypt, 16 KiB | `aes` | 0.38× | 0.58× | 0.60× |
+| AES-256-IGE encrypt, 16 KiB | `aes` | 0.38× | 0.57× | 0.62× |
+| SHA-256, 16 KiB | ring | 1.00× | 1.02× | 1.02× |
+| SHA-512, 16 KiB | ring | 1.45× | 1.02× | 1.13× |
+| ChaCha20-Poly1305 seal, 64 B | ring | 1.32× | 1.42× | 1.60× |
+| ChaCha20-Poly1305 seal, 16 KiB | ring | 1.36× | 1.08× | 1.26× |
+| AES-256-CTR, 16 KiB | OpenSSL | 0.86× | 0.66× | 0.79× |
+| AES-256-IGE decrypt, 16 KiB | OpenSSL | 0.11× | 0.13× | 0.20× |
+| AES-256-IGE encrypt, 16 KiB | OpenSSL | 0.17× | 0.13× | 0.19× |
+| X25519 agree | ring | 1.18× | 1.19× | 1.09× |
+| Ed25519 sign | ring | 1.01× | 0.90× | 1.25× |
+| Ed25519 verify | ring | 1.32× | 1.23× | 1.18× |
+| P-256 ECDH agree | ring | 1.20× | 1.05× | 1.02× |
+| P-256 public key | ring | 1.30× | 1.23× | 1.15× |
+| ECDSA P-256 sign | ring | 1.31× | 1.23× | 1.25× |
+| ECDSA P-256 verify | ring | 1.12× | 0.94× | 0.94× |
+| P-384 ECDH agree | ring | 1.32× | 1.21× | 1.16× |
+| ECDSA P-384 verify | ring | 0.56× | 0.51× | 0.52× |
+| modexp 2048, secret exponent (DH/SRP) | OpenSSL | 1.04× | 1.12× | 1.04× |
+| modexp 2048, e=65537 (RSA public) | OpenSSL | 0.87× | 0.99× | 0.89× |
+
+The highest of the passes was above the lowest by this much, in the order of the columns:
+typically 3%, 0%, 23%; at most 19%, 2%, 84%.
+
+The same run in absolute numbers, 16 KiB:
+
+| Operation | x86_64 Linux | AArch64 Linux | Apple Silicon |
+| --- | ---: | ---: | ---: |
+| AES-128-GCM seal | 17.8 GB/s | 4.0 GB/s | 3.9 GB/s |
+| AES-256-GCM seal | 14.5 GB/s | 3.5 GB/s | 3.4 GB/s |
+| AES-256-IGE decrypt, then SHA-256 | 23.4 µs | 17.2 µs | 26.5 µs |
+| the same in one pass (`ige_decrypt_sha256`) | 15.6 µs | 11.7 µs | 21.1 µs |
 <!-- end of benchmarks -->
 
 How to read it:
 
 - These are shared GitHub runners, and `ubuntu-latest` gets different processors from day to day, so a
-  few percent mean nothing. The three passes of every number are in `audit/benchmarks.json`; earlier
+  few percent mean nothing. The Apple machine is a virtual one and much noisier than the others: take
+  that column as approximate. The three passes of every number are in `audit/benchmarks.json`; earlier
   figures are in `audit/benchmarks.md`.
 - Clearing the stack after an operation is part of the time of rock.
 - The keys of `ring` for ECDH serve one agreement, so its times for the P-256 and P-384 agreement, the

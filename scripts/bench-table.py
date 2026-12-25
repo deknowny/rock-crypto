@@ -182,6 +182,14 @@ def render():
     for name, reference, *_ in RATIOS:
         cells = [f"{statistics.median(machine['ratios'][f'{name} / {reference}']):.2f}×" for machine in machines]
         lines.append(f"| {name} | {reference} | {' | '.join(cells)} |")
+    spreads = [[max(ratios) / min(ratios) for ratios in machine["ratios"].values()] for machine in machines]
+    typical = [f"{100 * (statistics.median(spread) - 1):.0f}%" for spread in spreads]
+    largest = [f"{100 * (max(spread) - 1):.0f}%" for spread in spreads]
+    lines += [
+        "",
+        "The highest of the passes was above the lowest by this much, in the order of the columns:",
+        f"typically {', '.join(typical)}; at most {', '.join(largest)}.",
+    ]
     lines += ["", "The same run in absolute numbers, 16 KiB:", "", f"| Operation | {' | '.join(MACHINES.values())} |"]
     lines.append("| --- | ---: | ---: | ---: |")
     for name, _ in TIMES:
