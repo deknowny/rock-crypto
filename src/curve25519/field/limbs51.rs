@@ -25,7 +25,7 @@ const LOW_51: u64 = (1 << 51) - 1;
 /// An element of GF(2^255 - 19) in 5x51-bit limbs (see the module docs for the
 /// limb bounds each operation accepts).
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Fe(pub(in crate::curve25519) [u64; 5]);
+pub(crate) struct Fe(pub(super) [u64; 5]);
 
 impl Fe {
     /// The additive identity.
@@ -98,7 +98,7 @@ impl Fe {
     /// Carries every limb into the next (top carry folded back times 19).
     /// Accepts any limbs; returns limbs `< 2^51 + 2^18`.
     #[inline(always)]
-    pub(in crate::curve25519) fn reduce(&self) -> Self {
+    pub(super) fn reduce(&self) -> Self {
         let l = self.0;
         // All carries are taken from the inputs in parallel, so each output
         // limb is (input & LOW_51) + carry with carry < 2^13 (limb 0:
@@ -114,7 +114,7 @@ impl Fe {
         ])
     }
 
-    /// `self + rhs`, limb by limb without a carry.
+    /// `self + rhs`, limb by limb without a carry; loose.
     #[inline(always)]
     pub(crate) fn add(&self, rhs: &Self) -> Self {
         let (a, b) = (&self.0, &rhs.0);
@@ -127,7 +127,7 @@ impl Fe {
         ])
     }
 
-    /// `self - rhs + 2 p`, limb by limb without a carry. The limbs of `rhs` must not exceed those
+    /// `self - rhs + 2 p`, limb by limb without a carry; loose. The limbs of `rhs` must not exceed those
     /// of `2 p`: `2^52 - 38` and four times `2^52 - 2`, which is true for tight ones.
     #[inline(always)]
     pub(crate) fn sub(&self, rhs: &Self) -> Self {

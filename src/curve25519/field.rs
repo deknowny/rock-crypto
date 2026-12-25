@@ -1,10 +1,20 @@
 //! Arithmetic in GF(2^255 - 19).
 //!
-//! Elements are five unsigned 51-bit limbs, `value = sum(limb[i] * 2^(51 i))`,
-//! multiplied with `u64 x u64 -> u128` products. Representations are not
-//! unique: a value may carry limbs slightly above 2^51 and the integer may be
-//! `p` or more; only [`Fe::to_bytes`] produces the canonical
-//! (fully reduced) encoding.
+//! There are two representations with the same functions: `limbs51`, five limbs in
+//! portable Rust, and `limbs64`, four words on assembly kernels, which AArch64 uses.
+//! AArch64 has no instruction for a whole 128-bit product, and four words take 16
+//! products instead of 25. Neither representation is unique; only
+//! [`Fe::to_bytes`] produces the canonical (fully reduced) encoding.
+//!
+//! # Bounds
+//!
+//! Sums and differences are only brought in range by the next multiplication. The callers
+//! distinguish *tight* values, which multiplications return, and *loose* ones, which every
+//! function accepts with these exceptions:
+//!
+//! - both representations: the second operand of [`Fe::sub`] is tight;
+//! - `limbs64`: so is the second one of [`Fe::add`];
+//! - `limbs51`: a value that is multiplied is a sum of few terms, see there.
 //!
 //! # Constant time
 //!
@@ -15,28 +25,29 @@
 
 use core::hint::black_box;
 
+// Miri does not run assembly.
 #[cfg(all(
     feature = "asm",
     not(any(feature = "portable", miri)),
-    any(target_arch = "aarch64", target_feature = "bmi2")
+    target_arch = "aarch64"
 ))]
 mod limbs64;
 #[cfg(all(
     feature = "asm",
     not(any(feature = "portable", miri)),
-    any(target_arch = "aarch64", target_feature = "bmi2")
+    target_arch = "aarch64"
 ))]
 pub(crate) use limbs64::Fe;
 #[cfg(not(all(
     feature = "asm",
     not(any(feature = "portable", miri)),
-    any(target_arch = "aarch64", target_feature = "bmi2")
+    target_arch = "aarch64"
 )))]
 mod limbs51;
 #[cfg(not(all(
     feature = "asm",
     not(any(feature = "portable", miri)),
-    any(target_arch = "aarch64", target_feature = "bmi2")
+    target_arch = "aarch64"
 )))]
 pub(crate) use limbs51::Fe;
 
@@ -128,7 +139,7 @@ impl Fe {
         Mask::eq_u64(acc, 0)
     }
 
-    /// Mask that is true iff `self == rhs` (mod p), for loose limbs.
+    /// Mask that is true iff `self == rhs` (mod p), for loose values.
     pub(crate) fn ct_eq(&self, rhs: &Self) -> Mask {
         self.sub(&rhs.reduce()).is_zero()
     }
@@ -154,7 +165,7 @@ impl Fe {
         }
     }
 
-    /// Negates a tight `self` if `choice` is true; the result is at most `2 p` limb by limb.
+    /// Negates a tight `self` if `choice` is true; the result is loose.
     #[inline(always)]
     pub(crate) fn neg_if(&self, choice: Mask) -> Self {
         self.select(&Self::ZERO.sub(self), choice)

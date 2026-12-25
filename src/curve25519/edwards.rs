@@ -8,8 +8,8 @@
 //! The `a = -1` formulas used here are complete for this curve (no
 //! exceptional inputs), so they never branch on point values.
 //!
-//! Sums and differences are not carried (see "Limb bounds" in [`super::field`]). In terms of a
-//! tight limb `T`: coordinates are tight, `y - x`, `e = b - a` and `g = a - b` are at most
+//! Sums and differences are not carried (see "Bounds" in [`super::field`]). In terms of a
+//! tight limb `T` of the portable representation: coordinates are tight, `y - x`, `e = b - a` and `g = a - b` are at most
 //! `3 T`, `e` of a doubling and `f = d - c` at most `4 T` and `f` of a doubling at most `5 T`.
 //! The entries of tables are at most `3 T`.
 //!

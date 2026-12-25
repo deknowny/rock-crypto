@@ -90,7 +90,8 @@ fn clamp(bytes: &[u8; KEY_LEN]) -> [u8; KEY_LEN] {
 /// - The lowest three bits of a clamped scalar are 0. Their steps only double `(x2 : z2)`, and
 ///   nothing reads the other point afterwards.
 ///
-/// In terms of a tight limb `T` of [`Fe`], sums are at most `2 T` and differences `3 T`.
+/// In terms of a tight limb `T` of the portable [`Fe`], sums are at most `2 T` and differences
+/// `3 T`: loose values, and only results of multiplications are added or subtracted.
 pub(crate) fn scalar_mult(k: &[u8; KEY_LEN], u: &[u8; KEY_LEN]) -> [u8; KEY_LEN] {
     debug_assert!(k[0] & 7 == 0 && k[31] >> 6 == 1);
     let x1 = Fe::from_bytes(u);

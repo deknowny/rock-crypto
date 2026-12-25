@@ -1,4 +1,5 @@
-//! Elements as four words, `value = sum(word[i] * 2^(64 i))`, on assembly kernels.
+//! Elements as four words, `value = sum(word[i] * 2^(64 i))`, on assembly
+//! kernels for AArch64.
 //!
 //! Every value of four words is allowed and stands for its residue mod `p`. Since
 //! `2^256 = 38 (mod p)`, what goes over the words comes back 38 times.
@@ -14,20 +15,13 @@
 
 use super::Mask;
 
-#[cfg(target_arch = "aarch64")]
 #[rustfmt::skip]
 mod aarch64;
-#[cfg(target_arch = "aarch64")]
 use aarch64 as kernels;
-#[cfg(target_arch = "x86_64")]
-#[rustfmt::skip]
-mod x86_64;
-#[cfg(target_arch = "x86_64")]
-use x86_64 as kernels;
 
 /// An element of GF(2^255 - 19) in four words (see the module docs for the bounds).
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Fe(pub(in crate::curve25519) [u64; 4]);
+pub(crate) struct Fe(pub(super) [u64; 4]);
 
 impl Fe {
     /// The additive identity.
@@ -100,7 +94,7 @@ impl Fe {
 
     /// `self` with a tight value.
     #[inline(always)]
-    pub(in crate::curve25519) fn reduce(&self) -> Self {
+    pub(super) fn reduce(&self) -> Self {
         self.mul_small(1)
     }
 
