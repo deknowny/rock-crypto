@@ -128,9 +128,8 @@ portable code, and the tests compare the two.
   intrinsics the compiler took one register after the other through all rounds and kept the rest
   on the stack: 70 to 100 stack accesses per group, against 2 or 3 now. The products are in the
   rounds 1 to 8 for both key sizes; spreading them over the 13 rounds of AES-256 measured the same.
-  The reduction adds the Karatsuba middle part in one place instead of shifting it into both
-  halves (proof at `Acc::reduce`). `--cfg rock_gcm_width="xmm"` or `"ymm"` keeps the kernels
-  narrower than the CPU allows, for measurements.
+  `--cfg rock_gcm_width="xmm"` or `"ymm"` keeps the kernels narrower than the CPU allows, for checks
+  and measurements.
 - Cycle count of a group on Zen 3, with the figures of uops.info: an AES round is one operation on
   pipe 0 or 1, two per cycle; `PCLMULQDQ`, also on YMM, is four operations, one instruction every
   two cycles, and one of them on pipe 1. A group of AES-128 in XMM registers has 80 rounds, 40
@@ -174,8 +173,9 @@ portable code, and the tests compare the two.
   4324 to 1281 ns on an EPYC 9V45 (ZMM), 5511 to 2931 ns on an EPYC 7763 (YMM),
   5047 to 4504 ns on a Neoverse N2; 1350 bytes: 424 to 184, 565 to 328 and
   504 to 434 ns. Rough values; `bench.yml` with `compare` repeats them. With the rounds in
-  `asm!` blocks, 16 KiB on the EPYC 7763, AES-256: sealing 3211 to 2182 ns in YMM and 6171 to 4139 in XMM
-  registers, opening 3702 to 2415 and 6481 to 4375; AES-128 sealing 2198 to 1902 and 4753 to 3426.
+  `asm!` blocks, 16 KiB on the EPYC 7763, AES-256: sealing 3211 to 2182 ns in YMM and 6171 to 4139
+  in XMM registers, opening 3702 to 2415 and 6481 to 4375; AES-128: sealing 2198 to 1902 and 4753
+  to 3426, opening 2639 to 2133 and 4168 to 3781.
 - Sources for the schedule: the measurements of uops.info for `AESENC`, `VAESENC`, `PCLMULQDQ`,
   `VPCLMULQDQ`, `PSHUFB`, `PXOR`, `VBROADCASTI128` and `VMOVDQU` on Zen 2 to 4, Skylake and Ice
   Lake; AMD's Software Optimization Guide for Family 19h (56665, rev. 3.00), section 2.11, and for

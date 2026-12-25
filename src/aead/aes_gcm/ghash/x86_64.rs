@@ -11,7 +11,8 @@
 
 use core::arch::x86_64::{
     __m128i, _mm_clmulepi64_si128, _mm_loadu_si128, _mm_set_epi8, _mm_set_epi64x,
-    _mm_setzero_si128, _mm_shuffle_epi8, _mm_shuffle_epi32, _mm_storeu_si128, _mm_xor_si128,
+    _mm_setzero_si128, _mm_shuffle_epi8, _mm_shuffle_epi32, _mm_slli_si128, _mm_srli_si128,
+    _mm_storeu_si128, _mm_xor_si128,
 };
 
 use crate::zeroize;
@@ -185,22 +186,16 @@ impl Acc {
         );
     }
 
-    /// The product is `hi x^128 + m x^64 + lo` with the Karatsuba middle part `m`. Each fold
-    /// multiplies the lower half of its input by `FOLD` and adds the input with its halves swapped.
-    /// The lower half of `lo + (m << 64)` is that of `lo`, so `m` changes only the swapped part of
-    /// the first fold: `m_lo` in its lower half. Adding all of `m` there instead also puts `m_hi`
-    /// in the upper half, which the second fold moves to the lower half of the result without
-    /// multiplying it, where the `m_hi` of `hi + (m >> 64)` was. The tests compare this with the
-    /// portable code.
     #[inline]
     #[target_feature(enable = "pclmulqdq,ssse3")]
     pub(crate) fn reduce(self) -> __m128i {
         let mid = _mm_xor_si128(self.mid, _mm_xor_si128(self.lo, self.hi));
+        let low = _mm_xor_si128(self.lo, _mm_slli_si128::<8>(mid));
+        let high = _mm_xor_si128(self.hi, _mm_srli_si128::<8>(mid));
         let fold = _mm_set_epi64x(0, FOLD);
-        let u = _mm_xor_si128(swap(self.lo), _mm_clmulepi64_si128::<0x00>(self.lo, fold));
-        let u = _mm_xor_si128(u, mid);
+        let u = _mm_xor_si128(swap(low), _mm_clmulepi64_si128::<0x00>(low, fold));
         let v = _mm_xor_si128(swap(u), _mm_clmulepi64_si128::<0x00>(u, fold));
-        _mm_xor_si128(v, self.hi)
+        _mm_xor_si128(v, high)
     }
 }
 
