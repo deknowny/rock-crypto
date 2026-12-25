@@ -65,19 +65,38 @@ fn errors() -> u64 {
 static FAILED: AtomicBool = AtomicBool::new(false);
 
 /// Runs one operation on `N` secret bytes; `public` is its number of jumps on public outcomes.
-fn check<const N: usize, T>(name: &str, public: u64, operation: impl Fn(&[u8; N]) -> T) {
+fn check<const N: usize, T>(name: &str, public: u64, operation: impl FnMut(&[u8; N]) -> T) {
+    check_between(name, public..=public, operation);
+}
+
+/// [`check`] when the number of public jumps depends on the compiler.
+fn check_between<const N: usize, T>(
+    name: &str,
+    public: std::ops::RangeInclusive<u64>,
+    mut operation: impl FnMut(&[u8; N]) -> T,
+) {
     let secret = black_box([0x42; N]);
     let before = errors();
     hide(&secret);
     let result = operation(&secret);
     reveal(&result);
-    judge(name, public, errors() - before);
+    judge_between(name, public, errors() - before);
 }
 
 fn judge(name: &str, public: u64, found: u64) {
-    let verdict = if found == public { "ok" } else { "FAILED" };
-    println!("{name}: {found} reported, {public} expected: {verdict}");
-    if found != public {
+    judge_between(name, public..=public, found);
+}
+
+fn judge_between(name: &str, public: std::ops::RangeInclusive<u64>, found: u64) {
+    let good = public.contains(&found);
+    let verdict = if good { "ok" } else { "FAILED" };
+    let (least, most) = (public.start(), public.end());
+    if least == most {
+        println!("{name}: {found} reported, {least} expected: {verdict}");
+    } else {
+        println!("{name}: {found} reported, {least} to {most} expected: {verdict}");
+    }
+    if !good {
         FAILED.store(true, Ordering::Relaxed);
     }
 }
@@ -315,18 +334,35 @@ fn main() -> ExitCode {
     // Every way through the kernels: one block, the rows of x86_64 and the length after them, whole
     // groups, and what is left of one. The message is secret as well.
     for len in [0, 16, 64, 65, 200, 256, 257, 320, 321, 577, 1100, 1500] {
-        check(&format!("chacha20poly1305 {len}"), 1, |s: &[u8; 1532]| {
-            let (key, message) = s.split_first_chunk::<32>().unwrap();
-            let key = aead::Key::new(*key);
-            let nonce = aead::Nonce::new([1; 12]);
-            let mut data: [u8; 1500] = message.try_into().unwrap();
-            let tag = key.seal_in_place_detached(nonce, b"aad", &mut data[..len]);
-            // The ciphertext and the tag are public.
-            reveal(&data[..len]);
-            reveal(&tag);
-            let opened = key.open_in_place_detached(nonce, b"aad", &mut data[..len], &tag.unwrap());
-            (data, opened)
-        });
+        let nonce = aead::Nonce::new([1; 12]);
+        let mut tag = aead::Tag::new([0; 16]);
+        let mut sealed = [0; 1500];
+        check(
+            &format!("chacha20poly1305 seal {len}"),
+            0,
+            |s: &[u8; 1532]| {
+                let (key, message) = s.split_first_chunk::<32>().unwrap();
+                sealed = message.try_into().unwrap();
+                let done =
+                    aead::Key::new(*key).seal_in_place_detached(nonce, b"aad", &mut sealed[..len]);
+                reveal(&done);
+                tag = done.unwrap();
+            },
+        );
+        // The ciphertext and the tag are public. So is whether the tag is right, and a short message
+        // needs it twice: to decrypt, and for the result. A compiler can join the two.
+        reveal(&sealed);
+        reveal(&tag);
+        let public = if len <= 320 { 1..=2 } else { 1..=1 };
+        for (name, tag) in [("open", tag), ("refuse", aead::Tag::new([0; 16]))] {
+            let name = format!("chacha20poly1305 {name} {len}");
+            check_between(&name, public.clone(), |s: &[u8; 32]| {
+                let mut data = sealed;
+                let key = aead::Key::new(*s);
+                let opened = key.open_in_place_detached(nonce, b"aad", &mut data[..len], &tag);
+                (data, opened)
+            });
+        }
         check(&format!("chacha20 {len}"), 0, |s: &[u8; 1532]| {
             let (key, message) = s.split_first_chunk::<32>().unwrap();
             let mut data: [u8; 1500] = message.try_into().unwrap();
@@ -350,7 +386,7 @@ fn main() -> ExitCode {
             chacha20::hchacha20(s, &[1; 16]),
         )
     });
-    check("xchacha20poly1305", 1, |s| {
+    check_between("xchacha20poly1305", 1..=2, |s: &[u8; 32]| {
         let key = xaead::Key::new(*s);
         let mut data = [7u8; 200];
         let tag = key.seal_in_place_detached(&[1; 24], b"aad", &mut data);

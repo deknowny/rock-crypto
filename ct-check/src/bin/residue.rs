@@ -615,7 +615,8 @@ fn main() {
     });
     let key = secret(32);
     chacha_depths();
-    for len in [0, 16, 100, 1000] {
+    // The tag of an empty message is the second half of the key, so it would be found as a result.
+    for len in [1, 16, 100, 1000] {
         LEN.store(len, Ordering::Relaxed);
         let name = format!("poly1305 sign {len}");
         check_part(&name, &key, &with_limbs(&key), |s, _| {

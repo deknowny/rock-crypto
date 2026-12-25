@@ -107,6 +107,12 @@ jobs:
             CARGO_PROFILE_RELEASE_OPT_LEVEL=$level RESIDUE_STACK_USE=1 \
               cargo run --quiet --release --manifest-path ct-check/Cargo.toml --bin residue
           done
+          # Without the clearing the check has to find keys and keystream at every length.
+          cargo run --quiet --release --manifest-path ct-check/Cargo.toml --bin residue > found.txt || true
+          grep -E '^x?chacha20poly1305 (seal|open) [0-9]+: secret' found.txt
+          for len in 16 65 200 256 321 1350; do
+            grep -qE "^chacha20poly1305 seal $len: secret [1-9]" found.txt
+          done
         env:
           RUSTFLAGS: --cfg rock_check_only_stack_use
 
