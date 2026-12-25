@@ -9,6 +9,7 @@ that a small machine has enough memory. The programs then run one after the othe
 reported, also when one fails.
 
 The kernels of ChaCha20 have settings of their own: a machine would only run the best that it has.
+They check ChaCha20 and Poly1305 alone.
 """
 import concurrent.futures, os, pathlib, platform, subprocess, sys
 
@@ -65,13 +66,14 @@ def main():
     with concurrent.futures.ThreadPoolExecutor(BUILDS) as pool:
         builds = list(pool.map(build, settings))
     failed = []
-    for (name, *_), built in zip(settings, builds):
+    for (name, *_, options), built in zip(settings, builds):
         print(f"== {name}", flush=True)
         if built.returncode != 0:
             print(built.stderr)
             failed.append(name)
             continue
-        code = subprocess.run([target(name) / "release" / "residue"], stderr=subprocess.STDOUT).returncode
+        only = ["chacha"] if options[:1] == ["--cfg"] else []
+        code = subprocess.run([target(name) / "release" / "residue", *only], stderr=subprocess.STDOUT).returncode
         print(f"exit code {code}")
         if code != 0:
             failed.append(name)

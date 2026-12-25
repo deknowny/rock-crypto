@@ -8,6 +8,8 @@
 //! valgrind --suppressions=public-values.supp target/release/memcheck
 //! ```
 //!
+//! With the argument `chacha` only ChaCha20 and Poly1305 are checked.
+//!
 //! Some outcomes are public by design: a key is out of range, a tag is wrong, a shared secret is
 //! zero. Each operation states how many such jumps it makes, and any other number is a failure: a
 //! tag comparison that is one jump must not become a chain of them.
@@ -75,12 +77,20 @@ fn check_between<const N: usize, T>(
     public: std::ops::RangeInclusive<u64>,
     mut operation: impl FnMut(&[u8; N]) -> T,
 ) {
+    if skipped(name) {
+        return;
+    }
     let secret = black_box([0x42; N]);
     let before = errors();
     hide(&secret);
     let result = operation(&secret);
     reveal(&result);
     judge_between(name, public, errors() - before);
+}
+
+fn skipped(name: &str) -> bool {
+    let only_chacha = std::env::args().nth(1).is_some_and(|only| only == "chacha");
+    only_chacha && !name.contains("chacha") && !name.contains("poly1305")
 }
 
 fn judge(name: &str, public: u64, found: u64) {
@@ -350,13 +360,13 @@ fn main() -> ExitCode {
             },
         );
         // The ciphertext and the tag are public. So is whether the tag is right, and a short message
-        // needs it twice: to decrypt, and for the result. A compiler can join the two.
+        // needs it twice: to decrypt, and for the result. A compiler can join the two. The portable
+        // code does this at every length.
         reveal(&sealed);
         reveal(&tag);
-        let public = if len <= 320 { 1..=2 } else { 1..=1 };
         for (name, tag) in [("open", tag), ("refuse", aead::Tag::new([0; 16]))] {
             let name = format!("chacha20poly1305 {name} {len}");
-            check_between(&name, public.clone(), |s: &[u8; 32]| {
+            check_between(&name, 1..=2, |s: &[u8; 32]| {
                 let mut data = sealed;
                 let key = aead::Key::new(*s);
                 let opened = key.open_in_place_detached(nonce, b"aad", &mut data[..len], &tag);

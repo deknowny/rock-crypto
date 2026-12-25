@@ -11,39 +11,58 @@ use crate::chacha20::kernel::{Kernel, xor_bytes};
 use crate::chacha20::{self, BLOCK_LEN};
 use crate::poly1305;
 
-/// [`super::crypt`] on the vector units. `None`, with nothing done, if the CPU has no kernel or the
-/// message is too short for it.
+#[cfg(target_arch = "aarch64")]
+use crate::chacha20::aarch64::{Best, NEON_BLOCKS};
+#[cfg(target_arch = "x86_64")]
+use crate::chacha20::x86_64::Best;
+
+/// The kernel for a message of `len` bytes, if this CPU has one that takes less time than
+/// [`super::two_passes`].
+#[inline]
+pub(super) fn best(len: usize) -> Option<Best> {
+    let best = Best::detect()?;
+    // Two blocks one after the other on the integer units take less time than a group.
+    #[cfg(target_arch = "aarch64")]
+    if matches!(best, Best::Neon(_)) && len <= BLOCK_LEN {
+        return None;
+    }
+    let _ = len;
+    Some(best)
+}
+
+/// [`super::crypt`] on the vector units.
 #[inline]
 pub(super) fn crypt<const OPEN: bool>(
+    best: Best,
     key: &Key,
     nonce: &Nonce,
     aad: &[u8],
     in_out: &mut [u8],
     tag: &mut [u8; TAG_LEN],
-) -> Option<bool> {
+) -> bool {
     #[cfg(target_arch = "aarch64")]
-    {
-        use crate::chacha20::aarch64::{Best, NEON_BLOCKS};
-        match Best::detect()? {
-            Best::Sve2(sve2) => Some(message::<OPEN, 4, _>(sve2, key, nonce, aad, in_out, tag)),
-            // Two blocks one after the other on the integer units take less time than a group.
-            Best::Neon(_) if in_out.len() <= BLOCK_LEN => None,
-            Best::Neon(neon) => Some(message::<OPEN, NEON_BLOCKS, _>(
-                neon, key, nonce, aad, in_out, tag,
-            )),
-        }
+    match best {
+        Best::Sve2(k) => message::<OPEN, 4, _>(k, key, nonce, aad, in_out, tag),
+        Best::Neon(k) => message::<OPEN, NEON_BLOCKS, _>(k, key, nonce, aad, in_out, tag),
     }
     #[cfg(target_arch = "x86_64")]
     {
-        use crate::chacha20::x86_64::Best;
         let is_short = in_out.len() <= SHORT_LEN;
-        Some(match Best::detect()? {
+        match best {
             Best::Avx512Vl(k) if is_short => short::<OPEN, _>(k, key, nonce, aad, in_out, tag),
             Best::Avx512Vl(k) => message::<OPEN, 8, _>(k, key, nonce, aad, in_out, tag),
             Best::Avx2(k) if is_short => short::<OPEN, _>(k, key, nonce, aad, in_out, tag),
             Best::Avx2(k) => message::<OPEN, 8, _>(k, key, nonce, aad, in_out, tag),
-        })
+        }
     }
+}
+
+/// Decrypts what was found to have the right tag. This is a call because a compiler turned "if the
+/// tag is right" into a length of zero otherwise, on which every step of the loop then depended.
+/// The outcome is public, but in `ct-check` that looks like jumps on secrets.
+#[inline(never)]
+fn decrypt(in_out: &mut [u8], stream: &[[u8; BLOCK_LEN]]) {
+    xor_bytes(in_out, stream.as_flattened());
 }
 
 /// Longest message for [`short`]. One of the blocks has the one-time key.
@@ -78,7 +97,7 @@ pub(super) fn short<const OPEN: bool, K: chacha20::x86_64::Rows>(
     mac.blocks(&[length_block(aad, in_out)]);
     let done = give_or_compare::<OPEN>(&mac.tag(), tag);
     if OPEN && done {
-        xor_bytes(in_out, stream.as_flattened());
+        decrypt(in_out, stream);
     }
     done
 }
@@ -109,7 +128,7 @@ pub(super) fn message<const OPEN: bool, const N: usize, K: Kernel<N>>(
             mac.blocks(&[lengths]);
             let done = give_or_compare::<OPEN>(&mac.tag(), tag);
             if done {
-                xor_bytes(first, stream.as_flattened());
+                decrypt(first, &stream);
             }
             return done;
         }

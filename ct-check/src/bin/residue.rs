@@ -127,6 +127,12 @@ fn run(operation: fn(&[u8], &mut Vec<u8>), input: &[u8], result: &mut Vec<u8>) {
     black_box(&mut gap);
 }
 
+/// With the argument `chacha` only ChaCha20 and Poly1305 are checked.
+fn skipped(name: &str) -> bool {
+    let only_chacha = std::env::args().nth(1).is_some_and(|only| only == "chacha");
+    only_chacha && !name.contains("chacha") && !name.contains("poly1305")
+}
+
 /// `operation` gets the secret and the place for its result, both on the heap.
 fn check(name: &str, secret: &[u8], operation: fn(&[u8], &mut Vec<u8>)) {
     check_part(name, secret, secret, operation);
@@ -134,6 +140,9 @@ fn check(name: &str, secret: &[u8], operation: fn(&[u8], &mut Vec<u8>)) {
 
 /// The same when only `part` of the operation's input is secret.
 fn check_part(name: &str, input: &[u8], part: &[u8], operation: fn(&[u8], &mut Vec<u8>)) {
+    if skipped(name) {
+        return;
+    }
     let operation = black_box(operation);
     let mut stack = vec![0u8; DEPTH];
     let mut registers = Box::new([0u8; REGISTERS]);
@@ -169,6 +178,9 @@ fn check_part(name: &str, input: &[u8], part: &[u8], operation: fn(&[u8], &mut V
 ///   than what the crate clears. A constant in the crate could shrink by that much unnoticed, as long
 ///   as it still covers what this build uses.
 fn check_depth(name: &str, input: &[u8], cleared: usize, operation: fn(&[u8], &mut Vec<u8>)) {
+    if skipped(name) {
+        return;
+    }
     let operation = black_box(operation);
     let mut stack = vec![0u8; DEPTH];
     // The input is also the message of the operations that work in place.

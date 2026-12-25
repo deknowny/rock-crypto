@@ -49,6 +49,7 @@ jobs:
       - name: every compiler setting
         run: |
           failed=
+          only=
           check() {
             name=$1 level=$2 units=$3 lto=$4 flags=$5
             shift 5
@@ -57,7 +58,7 @@ jobs:
             export CARGO_PROFILE_RELEASE_LTO=$lto RUSTFLAGS=$flags
             cargo build --quiet --release --bin memcheck "$@" &&
               valgrind --quiet --error-limit=no --suppressions=public-values.supp \
-                target/release/memcheck 2>/dev/null || failed="$failed $name"
+                target/release/memcheck $only 2>/dev/null || failed="$failed $name"
           }
           check speed 3 16 false ""
           check size s 16 false ""
@@ -72,6 +73,7 @@ jobs:
             kernels="neon5 neon8"
           fi
           # Valgrind has neither AVX-512 nor SVE2, so these are the ChaCha20 kernels that it can run.
+          only=chacha
           for kernel in $kernels; do
             for level in 1 3 s z; do
               check "$kernel-level-$level" $level 16 false "--cfg rock_check_only_kernel=\"$kernel\""
