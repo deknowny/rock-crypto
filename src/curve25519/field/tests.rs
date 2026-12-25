@@ -1,7 +1,7 @@
 use std::string::ToString;
 
 use super::*;
-use crate::test_util::{TestRng, read_data, records};
+use crate::test_util::{read_data, records};
 
 fn fe(bytes: &[u8]) -> Fe {
     Fe::from_bytes(bytes.try_into().expect("32 bytes"))

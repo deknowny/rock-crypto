@@ -15,13 +15,29 @@
 
 use core::hint::black_box;
 
-#[cfg(any(target_arch = "aarch64", target_feature = "bmi2"))]
+#[cfg(all(
+    feature = "asm",
+    not(any(feature = "portable", miri)),
+    any(target_arch = "aarch64", target_feature = "bmi2")
+))]
 mod limbs64;
-#[cfg(any(target_arch = "aarch64", target_feature = "bmi2"))]
+#[cfg(all(
+    feature = "asm",
+    not(any(feature = "portable", miri)),
+    any(target_arch = "aarch64", target_feature = "bmi2")
+))]
 pub(crate) use limbs64::Fe;
-#[cfg(not(any(target_arch = "aarch64", target_feature = "bmi2")))]
+#[cfg(not(all(
+    feature = "asm",
+    not(any(feature = "portable", miri)),
+    any(target_arch = "aarch64", target_feature = "bmi2")
+)))]
 mod limbs51;
-#[cfg(not(any(target_arch = "aarch64", target_feature = "bmi2")))]
+#[cfg(not(all(
+    feature = "asm",
+    not(any(feature = "portable", miri)),
+    any(target_arch = "aarch64", target_feature = "bmi2")
+)))]
 pub(crate) use limbs51::Fe;
 
 /// A selection mask: either `0` (false) or `u64::MAX` (true).
