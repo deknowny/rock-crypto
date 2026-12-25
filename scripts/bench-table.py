@@ -19,14 +19,12 @@ DATA = ROOT / "audit/benchmarks.json"
 README = ROOT / "README.md"
 BEGIN, END = "<!-- benchmarks: written by scripts/bench-table.py -->", "<!-- end of benchmarks -->"
 PASSES = 3
-# The processor without AVX-512 that GitHub has; all its other x86_64 machines have it.
-OLDER = "AMD EPYC 7763"
-# Column, runner, whether a processor belongs there.
+# Column, runner, whether its processor has AVX-512.
 MACHINES = [
-    ("x86_64 Linux, AVX-512", "ubuntu-latest", lambda cpu: not cpu.startswith(OLDER)),
-    ("x86_64 Linux, AVX2", "ubuntu-latest", lambda cpu: cpu.startswith(OLDER)),
-    ("AArch64 Linux", "ubuntu-24.04-arm", lambda cpu: True),
-    ("Apple Silicon", "macos-latest", lambda cpu: True),
+    ("x86_64 Linux, AVX-512", "ubuntu-latest", True),
+    ("x86_64 Linux, AVX2", "ubuntu-latest", False),
+    ("AArch64 Linux", "ubuntu-24.04-arm", False),
+    ("Apple Silicon", "macos-latest", False),
 ]
 # What the measured operations are made of. Primitives without a row are not here.
 MEASURED = """aead aes bignum chacha20 cpu.rs curve25519 ecdh ecdsa ed25519 hash.rs hmac nist poly1305
@@ -147,6 +145,7 @@ def measure():
             passes[-1].update(times(program, environment))
     result = {
         "cpu": cpu(),
+        "avx512": platform.system() == "Linux" and "avx512f" in pathlib.Path("/proc/cpuinfo").read_text().split(),
         "date": output("date", "-u", "+%Y-%m-%d"),
         "commit": output("git", "log", "-1", "--format=%h", "--abbrev=7", "--", "src", cwd=ROOT),
         "rustc": output("rustc", "--version", cwd=ROOT).split()[1],
@@ -172,9 +171,9 @@ def write(*runs):
                 result = json.loads(re.findall(r"TABLE (\{.*\})", log)[-1])
                 measured.append((job["name"].split()[2], {"run": int(run), **result}))
     machines = {}
-    for title, runner, belongs in MACHINES:
+    for title, runner, avx512 in MACHINES:
         # The first one that fits, not the best one.
-        fitting = [result for name, result in measured if name == runner and belongs(result["cpu"])]
+        fitting = [result for name, result in measured if name == runner and result["avx512"] == avx512]
         if not fitting:
             found = "; ".join(result["cpu"] for _, result in measured) or "nothing"
             sys.exit(f"no result for {title}, only {found}: run bench.yml again and name both runs")

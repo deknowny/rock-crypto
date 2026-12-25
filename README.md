@@ -162,7 +162,8 @@ The same in absolute numbers, 16 KiB:
 How to read it:
 
 - On x86_64 much depends on the processor, so there are two columns: one with AVX-512, whose model changes from
-  run to run, and one with AVX2 only. Processors older than the second one lack the 256-bit AES instructions too.
+  run to run, and one without. Many older ones
+  also lack the 256-bit AES instructions that the second one has.
 - These are shared GitHub runners, so a few percent mean nothing. The Apple machine is a virtual one and much noisier than the others: take
   that column as approximate. The three passes of every number are in `audit/benchmarks.json`; earlier
   figures are in `audit/benchmarks.md`.
