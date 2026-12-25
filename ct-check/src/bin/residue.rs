@@ -118,7 +118,9 @@ fn offsets(what: &str, stack: &[u8], secret: &[u8]) {
 }
 
 /// Runs the operation below 512 unused bytes. [`copy_stack`] saves registers where the frame of the
-/// operation would start otherwise, and a copy of a secret there would not be found.
+/// operation would start otherwise, and a copy of a secret there would not be found: with a direct call
+/// the search in `main` misses its own probe on x86_64 at `opt-level` 1, `s` and `z`. The saved registers
+/// take up to 56 bytes there and 160 on AArch64; the rest is a margin.
 #[inline(never)]
 fn run(operation: fn(&[u8], &mut Vec<u8>), input: &[u8], result: &mut Vec<u8>) {
     let mut gap = [0u8; 512];
@@ -165,18 +167,22 @@ fn check_part(name: &str, input: &[u8], part: &[u8], operation: fn(&[u8], &mut V
     offsets("result", &stack, &result);
 }
 
+/// What the clearing itself needs below its area: at most the return address of its call of `memset`.
+const RETURN_ADDRESS: usize = 8;
+
 /// Whether the stack that `operation` leaves overwritten reaches as deep as what it used: below a run
 /// of `cleared` zeros there may only be what the clearing itself needs. Unlike the search for secrets
 /// this does not depend on what the frames of one build happen to hold.
 ///
 /// What it does not see:
-/// - Up to 128 bytes directly below the zeros pass, whatever they hold: that is the allowance for the
-///   clearing itself.
+/// - The [`RETURN_ADDRESS`] directly below the zeros passes, whatever it holds.
 /// - Stack counts as used only from 16 consecutive bytes without the paint, 0xa5. Shorter writes
 ///   below that are missed.
-/// - Dropping a key writes to the upper end of the cleared stack again, so `cleared` is 1 KiB less
-///   than what the crate clears. A constant in the crate could shrink by that much unnoticed, as long
-///   as it still covers what this build uses.
+/// - `cleared` is less than what the crate clears, because dropping a key writes to the upper end of
+///   the area again: by 1 KiB for ML-KEM, key setups and P-256 and P-384, by 512 bytes for loading a
+///   P-256 or P-384 key. Sealing and opening have areas of 1 to 3 KiB, of which 512 bytes are asked
+///   for. A constant in the crate could shrink by the difference unnoticed, as long as it still covers
+///   what this build uses.
 fn check_depth(name: &str, input: &[u8], cleared: usize, operation: fn(&[u8], &mut Vec<u8>)) {
     if skipped(name) {
         return;
@@ -208,7 +214,7 @@ fn check_depth(name: &str, input: &[u8], cleared: usize, operation: fn(&[u8], &m
         Some(below) => println!("{name}: {total} bytes of stack, {below} below the cleared ones"),
         None => println!("{name}: {total} bytes of stack, no cleared run of {cleared} bytes"),
     }
-    if below.is_none_or(|below| below > 128) {
+    if below.is_none_or(|below| below > RETURN_ADDRESS) {
         FAILED.store(true, Ordering::Relaxed);
     }
 }
@@ -228,6 +234,19 @@ fn print_cpu() {
         is_x86_feature_detected!("avx512vl"),
         is_x86_feature_detected!("avx512bw"),
         is_x86_feature_detected!("avx512ifma"),
+    );
+    #[cfg(target_arch = "x86_64")]
+    println!(
+        "AES-GCM kernels: {}",
+        if cfg!(feature = "portable") {
+            "portable"
+        } else if !is_x86_feature_detected!("vaes") || !is_x86_feature_detected!("vpclmulqdq") {
+            "128 bits"
+        } else if is_x86_feature_detected!("avx512f") && is_x86_feature_detected!("avx512bw") {
+            "512, 256 and 128 bits"
+        } else {
+            "256 and 128 bits"
+        }
     );
 }
 
@@ -345,15 +364,13 @@ fn keystream(key: &[u8], nonce: [u8; 12], len: usize) -> Vec<u8> {
     out
 }
 
-/// What ChaCha20 and Poly1305 clear, less the KiB of [`check_depth`]; Poly1305 clears only 512 bytes. On
-/// x86_64 the AEAD clears a KiB less after short messages.
+/// What ChaCha20 and Poly1305 clear, less a KiB for what comes after the clearing, see [`check_depth`].
+/// Poly1305 clears only 512 bytes.
 const CHACHA_CLEARED: usize = 3072;
-const SHORT_CLEARED: usize = if cfg!(target_arch = "x86_64") {
-    2048
-} else {
-    3072
-};
 const POLY_CLEARED: usize = 256;
+/// The same for the AEADs, up to 320 bytes and above.
+const SHORT_CLEARED: usize = 2048;
+const LONG_CLEARED: usize = 3584;
 
 type Operation = fn(&[u8], &mut Vec<u8>);
 
@@ -401,7 +418,7 @@ fn chacha_depths() {
         let cleared = if len <= 320 {
             SHORT_CLEARED
         } else {
-            CHACHA_CLEARED
+            LONG_CLEARED
         };
         for (name, operation) in AEAD {
             check_depth(&format!("{name} {len}"), &message, cleared, operation);

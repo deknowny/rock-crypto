@@ -4,6 +4,8 @@ depends on what the compiler inlines and copies.
 
     python3 -I scripts/residue.py [SETTING...]
 
+`kernels` stands for all settings with a kernel of ChaCha20.
+
 The builds run side by side, each in a target directory of its own and at most `BUILDS` at once, so
 that a small machine has enough memory. The programs then run one after the other. All settings are
 reported, also when one fails.
@@ -16,6 +18,10 @@ import concurrent.futures, os, pathlib, platform, subprocess, sys
 CRATE = pathlib.Path(__file__).resolve().parent.parent / "ct-check"
 BUILDS = 3
 PORTABLE = ["--no-default-features", "--features", "portable"]
+# For processors with AVX-512: the compiler uses it everywhere.
+V4 = ["--config", 'build.rustflags=["-Ctarget-cpu=x86-64-v4"]']
+V4_FLAGS = {"avx512f", "avx512bw", "avx512cd", "avx512dq", "avx512vl"}
+KERNEL_FLAGS = {"avx512f", "avx512bw", "vaes", "vpclmulqdq"}
 # Name, optimization level, codegen units, link-time optimization, options (or `--cfg` and a kernel).
 SETTINGS = [
     ("default", "3", "16", "false", []),
@@ -25,6 +31,15 @@ SETTINGS = [
     ("size", "s", "16", "false", []),
     ("portable", "3", "16", "false", PORTABLE),
     ("portable, fat LTO", "3", "1", "fat", PORTABLE),
+    ("level 1", "1", "16", "false", []),
+    ("level 2", "2", "16", "false", []),
+    ("level z", "z", "16", "false", []),
+    ("level z, fat LTO", "z", "1", "fat", []),
+    ("v4", "3", "16", "false", V4),
+    ("v4, size", "s", "16", "false", V4),
+    ("portable, level 1", "1", "16", "false", PORTABLE),
+    ("portable, size", "s", "16", "false", PORTABLE),
+    ("portable, level z", "z", "16", "false", PORTABLE),
 ]
 # The values of `rock_check_only_kernel` (src/cpu.rs) and what the CPU needs for them.
 if platform.machine() == "x86_64":
@@ -57,12 +72,28 @@ def build(setting):
     return subprocess.run(command, cwd=CRATE, env=env, capture_output=True, text=True)
 
 
+def cpu_flags():
+    """The features of an x86_64 processor on Linux, else an empty set."""
+    info = pathlib.Path("/proc/cpuinfo")
+    lines = info.read_text().splitlines() if info.exists() else []
+    return next((set(line.split()) for line in lines if line.startswith("flags")), set())
+
+
 def main():
+    names = [name for name, *_ in SETTINGS]
+    if unknown := [name for name in sys.argv[1:] if name not in [*names, "kernels"]]:
+        sys.exit(f"unknown: {'; '.join(unknown)}\nsettings: {'; '.join(names)}")
     settings = [setting for setting in SETTINGS if setting[0] in sys.argv[1:] or len(sys.argv) == 1]
-    if sys.argv[1:] == ["kernels"]:
-        settings = [setting for setting in SETTINGS if setting[4][:1] == ["--cfg"]]
-    if not settings:
-        sys.exit(f"settings: {'; '.join(name for name, *_ in SETTINGS)}")
+    if "kernels" in sys.argv[1:]:
+        settings += [setting for setting in SETTINGS if setting[4][:1] == ["--cfg"] and setting not in settings]
+    flags = cpu_flags()
+    if flags and not KERNEL_FLAGS <= flags:
+        # The first word makes it an annotation of the run on GitHub.
+        print("::warning title=residue::This processor has no AVX-512: its kernels were not checked")
+    if not V4_FLAGS <= flags:
+        skipped = [name for name, *_, options in settings if options is V4]
+        settings = [setting for setting in settings if setting[4] is not V4]
+        print(f"skipped, the processor cannot run them: {'; '.join(skipped) or 'none'}")
     # Installs the toolchain where it is missing, which several builds must not do at once.
     subprocess.run(["cargo", "--version"], cwd=CRATE, check=True)
     with concurrent.futures.ThreadPoolExecutor(BUILDS) as pool:

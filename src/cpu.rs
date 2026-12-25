@@ -12,7 +12,7 @@
 //! - `neon5`, `neon8`: no SVE2, and that number of ChaCha20 blocks at a time;
 //! - `avx512vl`, `sve2`: hide nothing, but the tests fail if the kernel is not used.
 //!
-//! `--cfg rock_check_only_stack_use` makes ChaCha20-Poly1305 clear almost no stack, so that a check can
+//! `--cfg rock_check_only_stack_use` makes ChaCha20 and Poly1305 clear almost no stack, so that a check can
 //! see how much it uses.
 
 #[cfg(all(

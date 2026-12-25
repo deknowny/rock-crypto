@@ -143,7 +143,11 @@ impl core::error::Error for CounterOverflow {}
 pub(crate) type State = [u32; 16];
 
 /// Stack that the functions here use, overwritten afterwards: words of the state are spilled there.
-const WORK_STACK: usize = 4096;
+const WORK_STACK: usize = if cfg!(rock_check_only_stack_use) {
+    128
+} else {
+    4096
+};
 
 /// The state before the rounds. The last row is the counter with the nonce, or for HChaCha20 the
 /// input of 16 bytes.

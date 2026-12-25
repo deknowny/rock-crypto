@@ -80,15 +80,20 @@ impl Key {
         aad: &[u8],
         in_out: &mut [u8],
     ) -> Result<Tag, Error> {
+        clearing_stack(in_out.len(), || self.seal_uncleared(&nonce, aad, in_out))
+    }
+
+    /// [`Key::seal_in_place_detached`] for a caller that clears the stack.
+    #[inline(never)]
+    pub(super) fn seal_uncleared(
+        &self,
+        nonce: &Nonce,
+        aad: &[u8],
+        in_out: &mut [u8],
+    ) -> Result<Tag, Error> {
         check_len(in_out.len() as u64)?;
         let mut tag = Tag([0; TAG_LEN]);
-        if in_out.len() <= SHORT_LEN {
-            let _clear = zeroize::ClearStack::<SHORT_STACK>;
-            crypt::<false>(self, &nonce, aad, in_out, &mut tag.0);
-            return Ok(tag);
-        }
-        let _clear = zeroize::ClearStack::<WORK_STACK>;
-        crypt::<false>(self, &nonce, aad, in_out, &mut tag.0);
+        crypt::<false>(self, nonce, aad, in_out, &mut tag.0);
         Ok(tag)
     }
 
@@ -110,23 +115,21 @@ impl Key {
         in_out: &mut [u8],
         tag: &Tag,
     ) -> Result<(), Error> {
-        check_len(in_out.len() as u64)?;
-        if in_out.len() <= SHORT_LEN {
-            let _clear = zeroize::ClearStack::<SHORT_STACK>;
-            return self.open_checked(&nonce, aad, in_out, *tag);
-        }
-        let _clear = zeroize::ClearStack::<WORK_STACK>;
-        self.open_checked(&nonce, aad, in_out, *tag)
+        clearing_stack(in_out.len(), || {
+            self.open_uncleared(&nonce, aad, in_out, *tag)
+        })
     }
 
+    /// [`Key::open_in_place_detached`] for a caller that clears the stack.
     #[inline(never)]
-    fn open_checked(
+    pub(super) fn open_uncleared(
         &self,
         nonce: &Nonce,
         aad: &[u8],
         in_out: &mut [u8],
         mut tag: Tag,
     ) -> Result<(), Error> {
+        check_len(in_out.len() as u64)?;
         if !crypt::<true>(self, nonce, aad, in_out, &mut tag.0) {
             in_out.fill(0);
             return Err(Error::AuthenticationFailed);
@@ -135,22 +138,34 @@ impl Key {
     }
 }
 
-/// Stack that sealing and opening use, overwritten afterwards. The most that `ct-check` has seen at the
-/// optimization levels 1, 3, s and z is in `audit/chacha20-rfc.md`; it depends on the compiler.
+/// Stack that sealing and opening use, overwritten afterwards, here and for XChaCha20-Poly1305. The most
+/// that `ct-check` has seen at the optimization levels 1, 3, s and z is in `audit/chacha20-rfc.md`; it
+/// depends on the compiler.
 const WORK_STACK: usize = if cfg!(rock_check_only_stack_use) {
     128
 } else {
-    4096
+    4608
 };
 
-/// The same for messages of up to [`SHORT_LEN`] bytes. x86_64 has a kernel with less stack for them,
-/// and the last KiB takes some 5 % of the time there.
-const SHORT_STACK: usize = if cfg!(target_arch = "x86_64") && !cfg!(rock_check_only_stack_use) {
-    3072
+/// The same for messages of up to [`SHORT_LEN`] bytes, whose time is not much longer than that of clearing.
+const SHORT_STACK: usize = if cfg!(rock_check_only_stack_use) {
+    128
 } else {
-    WORK_STACK
+    3072
 };
 const SHORT_LEN: usize = 5 * chacha20::BLOCK_LEN;
+
+/// Runs an operation on a message of `len` bytes and overwrites the stack that it has used. The operation
+/// must be a call that is not inlined. One area for all of it: one inside another would end deeper.
+#[inline(always)]
+pub(super) fn clearing_stack<T>(len: usize, operation: impl FnOnce() -> T) -> T {
+    if len <= SHORT_LEN {
+        let _clear = zeroize::ClearStack::<SHORT_STACK>;
+        return operation();
+    }
+    let _clear = zeroize::ClearStack::<WORK_STACK>;
+    operation()
+}
 
 /// Whether the block counter suffices for `len` bytes.
 fn check_len(len: u64) -> Result<(), Error> {

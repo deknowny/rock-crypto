@@ -38,8 +38,7 @@ impl Key {
         aad: &[u8],
         in_out: &mut [u8],
     ) -> Result<Tag, Error> {
-        let _clear = zeroize::ClearStack::<1024>;
-        self.seal_core(nonce, aad, in_out)
+        inner::clearing_stack(in_out.len(), || self.seal_core(nonce, aad, in_out))
     }
 
     #[inline(never)]
@@ -50,7 +49,7 @@ impl Key {
         in_out: &mut [u8],
     ) -> Result<Tag, Error> {
         let (key, nonce) = self.message_key(nonce);
-        key.seal_in_place_detached(nonce, aad, in_out)
+        key.seal_uncleared(&nonce, aad, in_out)
     }
 
     /// Verifies `tag` and decrypts in place; a wrong tag zeroes `in_out`.
@@ -64,8 +63,7 @@ impl Key {
         in_out: &mut [u8],
         tag: &Tag,
     ) -> Result<(), Error> {
-        let _clear = zeroize::ClearStack::<1024>;
-        self.open_core(nonce, aad, in_out, tag)
+        inner::clearing_stack(in_out.len(), || self.open_core(nonce, aad, in_out, tag))
     }
 
     #[inline(never)]
@@ -77,7 +75,7 @@ impl Key {
         tag: &Tag,
     ) -> Result<(), Error> {
         let (key, nonce) = self.message_key(nonce);
-        key.open_in_place_detached(nonce, aad, in_out, tag)
+        key.open_uncleared(&nonce, aad, in_out, *tag)
     }
 
     fn message_key(&self, nonce: &[u8; NONCE_LEN]) -> (inner::Key, inner::Nonce) {
