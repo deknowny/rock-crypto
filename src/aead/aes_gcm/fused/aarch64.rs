@@ -73,22 +73,23 @@ fn short<const R: usize, const OPEN: bool>(
         *lane = vreinterpretq_u8_u32(advance(first, 1 + step as u32));
     }
     encrypt_first::<R>(round_keys, &mut x, 1 + total);
-    let [mask, mut stream @ ..] = x;
+    // By reference: a second array would double the largest part of the frame.
+    let [mask, stream @ ..] = &mut x;
 
     let ahead = if OPEN && total > LANES { LANES } else { 0 };
     let (start, blocks) = blocks.split_at_mut(ahead);
     if ahead > 0 {
-        for (block, &stream) in start.iter_mut().zip(&stream) {
+        for (block, &stream) in start.iter_mut().zip(stream.iter()) {
             xor_into(block, stream);
         }
         for (step, lane) in stream.iter_mut().enumerate() {
             let counter = advance(first, 2 + (LANES + step) as u32);
             *lane = vrev32q_u8(vreinterpretq_u8_u32(counter));
         }
-        encrypt::<R, LANES>(round_keys, &mut stream);
+        encrypt::<R, LANES>(round_keys, stream);
     }
 
-    for (block, &stream) in blocks.iter_mut().zip(&stream) {
+    for (block, &stream) in blocks.iter_mut().zip(stream.iter()) {
         xor_into(block, stream);
     }
     if !partial.is_empty() {
@@ -100,7 +101,7 @@ fn short<const R: usize, const OPEN: bool>(
     if !OPEN {
         y = finish(hash, y, blocks, &last, !partial.is_empty(), lengths);
     }
-    tag(y, mask)
+    tag(y, *mask)
 }
 
 /// The length block in the form of `reverse_halves`.

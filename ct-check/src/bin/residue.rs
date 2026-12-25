@@ -151,18 +151,22 @@ fn check_part(name: &str, input: &[u8], part: &[u8], operation: fn(&[u8], &mut V
     offsets("result", &stack, &result);
 }
 
+/// What the clearing itself needs below its area: at most the return address of its call of `memset`.
+const RETURN_ADDRESS: usize = 8;
+
 /// Whether the stack that `operation` leaves overwritten reaches as deep as what it used: below a run
 /// of `cleared` zeros there may only be what the clearing itself needs. Unlike the search for secrets
 /// this does not depend on what the frames of one build happen to hold.
 ///
 /// What it does not see:
-/// - Up to 128 bytes directly below the zeros pass, whatever they hold: that is the allowance for the
-///   clearing itself.
+/// - The [`RETURN_ADDRESS`] directly below the zeros passes, whatever it holds.
 /// - Stack counts as used only from 16 consecutive bytes without the paint, 0xa5. Shorter writes
 ///   below that are missed.
-/// - Dropping a key writes to the upper end of the cleared stack again, so `cleared` is 1 KiB less
-///   than what the crate clears. A constant in the crate could shrink by that much unnoticed, as long
-///   as it still covers what this build uses.
+/// - `cleared` is less than what the crate clears, because dropping a key writes to the upper end of
+///   the area again: by 1 KiB for ML-KEM, key setups and P-256 and P-384, by 512 bytes for loading a
+///   P-256 or P-384 key. Sealing and opening have areas of 1 to 3 KiB, of which 512 bytes are asked
+///   for. A constant in the crate could shrink by the difference unnoticed, as long as it still covers
+///   what this build uses.
 fn check_depth(name: &str, input: &[u8], cleared: usize, operation: fn(&[u8], &mut Vec<u8>)) {
     let operation = black_box(operation);
     let mut stack = vec![0u8; DEPTH];
@@ -191,7 +195,7 @@ fn check_depth(name: &str, input: &[u8], cleared: usize, operation: fn(&[u8], &m
         Some(below) => println!("{name}: {total} bytes of stack, {below} below the cleared ones"),
         None => println!("{name}: {total} bytes of stack, no cleared run of {cleared} bytes"),
     }
-    if below.is_none_or(|below| below > 128) {
+    if below.is_none_or(|below| below > RETURN_ADDRESS) {
         FAILED.store(true, Ordering::Relaxed);
     }
 }

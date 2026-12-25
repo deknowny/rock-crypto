@@ -289,65 +289,65 @@ fn clear_stack<const N: usize>() {
 
 /// Zeroes whole cache lines, or uses plain stores where that is not available: a call of the
 /// system's `memset` for one or two KiB took longer on an Apple M1 than sealing a short message.
-///
-/// The area has the alignment of the stack and not that of a line: the compiler would align a line
-/// by leaving up to 48 bytes above it, which nothing would overwrite.
 #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
-#[inline(never)]
+#[inline(always)]
 fn clear_stack<const N: usize>() {
-    #[repr(align(16))]
-    struct Area<const N: usize>([core::mem::MaybeUninit<u8>; N]);
+    const { assert!(N >= 128 && N.is_multiple_of(64) && N < 1 << 16) };
+    // SAFETY: the function writes only below the stack pointer, where nothing is in use, and
+    // `DC ZVA` only where it is permitted and zeroes 64 bytes.
+    unsafe { zero_below_stack_pointer::<N>(zeroes_lines_of_64_bytes()) }
+}
 
-    const { assert!(N >= 128 && N.is_multiple_of(64)) };
-    let mut area = Area([const { core::mem::MaybeUninit::<u8>::uninit() }; N]);
-    let start = area.0.as_mut_ptr();
-    if zeroes_lines_of_64_bytes() {
-        let to_line = (start as usize).wrapping_neg() % 64;
-        // SAFETY: plain stores write the first and the last 64 bytes of `area`. `DC ZVA` is
-        // permitted and zeroes the aligned 64 bytes around the address: `N - 64` bytes from the
-        // first line that starts in `area`, less than 64 bytes after its start, so they end inside.
-        // The bytes before and after them are among the first and the last 64.
-        unsafe {
-            core::arch::asm!(
-                "stp xzr, xzr, [{start}]",
-                "stp xzr, xzr, [{start}, #16]",
-                "stp xzr, xzr, [{start}, #32]",
-                "stp xzr, xzr, [{start}, #48]",
-                "stp xzr, xzr, [{last}]",
-                "stp xzr, xzr, [{last}, #16]",
-                "stp xzr, xzr, [{last}, #32]",
-                "stp xzr, xzr, [{last}, #48]",
-                "2:",
-                "dc zva, {at}",
-                "add {at}, {at}, #64",
-                "subs {left}, {left}, #64",
-                "b.ne 2b",
-                start = in(reg) start,
-                last = in(reg) start.add(N - 64),
-                at = inout(reg) start.add(to_line) => _,
-                left = inout(reg) N - 64 => _,
-                options(nostack),
-            );
-        }
-    } else {
-        // SAFETY: writes the `N` bytes of `area`, 64 at a time, and `N` is a multiple of that.
-        // Base AArch64 instructions and general registers only.
-        unsafe {
-            core::arch::asm!(
-                "2:",
-                "stp xzr, xzr, [{at}]",
-                "stp xzr, xzr, [{at}, #16]",
-                "stp xzr, xzr, [{at}, #32]",
-                "stp xzr, xzr, [{at}, #48]",
-                "add {at}, {at}, #64",
-                "subs {left}, {left}, #64",
-                "b.ne 2b",
-                at = inout(reg) start => _,
-                left = inout(reg) N => _,
-                options(nostack),
-            );
-        }
-    }
+/// Zeroes the `N` bytes below the stack pointer of the caller.
+///
+/// Naked, because the area has to start right there: a compiled function saves registers first, and
+/// with an odd number of them it skips 8 bytes, which would keep what an earlier frame left.
+///
+/// The stack pointer moves down with the stores and by 64 bytes at a time. So nothing is written below
+/// it, where a signal handler may run, and a guard page is not skipped.
+///
+/// # Safety
+///
+/// `lines` only where `DC ZVA` is permitted and zeroes 64 bytes. `N` is a multiple of 64, at least 128.
+#[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
+#[unsafe(naked)]
+unsafe extern "C" fn zero_below_stack_pointer<const N: usize>(lines: bool) {
+    core::arch::naked_asm!(
+        "mov x9, sp",
+        "mov w11, #{after_first}",
+        "sub sp, sp, #64",
+        "stp xzr, xzr, [sp]",
+        "stp xzr, xzr, [sp, #16]",
+        "stp xzr, xzr, [sp, #32]",
+        "stp xzr, xzr, [sp, #48]",
+        "tbz w0, #0, 3f",
+        // The aligned lines below the one that holds the old stack pointer. They reach at most 48
+        // bytes less deep than the area, and the stores after the loop cover those.
+        "and x10, x9, #0xffffffffffffffc0",
+        "2:",
+        "sub sp, sp, #64",
+        "sub x10, x10, #64",
+        "dc zva, x10",
+        "subs w11, w11, #64",
+        "b.ne 2b",
+        "stp xzr, xzr, [sp]",
+        "stp xzr, xzr, [sp, #16]",
+        "stp xzr, xzr, [sp, #32]",
+        "stp xzr, xzr, [sp, #48]",
+        "mov sp, x9",
+        "ret",
+        "3:",
+        "sub sp, sp, #64",
+        "stp xzr, xzr, [sp]",
+        "stp xzr, xzr, [sp, #16]",
+        "stp xzr, xzr, [sp, #32]",
+        "stp xzr, xzr, [sp, #48]",
+        "subs w11, w11, #64",
+        "b.ne 3b",
+        "mov sp, x9",
+        "ret",
+        after_first = const N - 64,
+    )
 }
 
 /// `DCZID_EL0`: bits 0 to 3 are the logarithm of the block size in words of four bytes, bit 4
