@@ -3,17 +3,22 @@
 //! Elements are five unsigned 51-bit limbs, `value = sum(limb[i] * 2^(51 i))`,
 //! multiplied with `u64 x u64 -> u128` products. Representations are not
 //! unique: a value may carry limbs slightly above 2^51 and the integer may be
-//! anywhere in `[0, 2^256)`; only [`Fe::to_bytes`] produces the canonical
+//! `p` or more; only [`Fe::to_bytes`] produces the canonical
 //! (fully reduced) encoding.
 //!
 //! # Limb bounds
 //!
-//! Additions and subtractions return limbs `< 2^51 + 2^18`, products limbs
-//! `< 2^51 + 2^31` (all are "reduced": `< 2^52`). Inputs to
-//! [`Fe::mul`] and [`Fe::square`] may be as large as `2^59` per limb: the
-//! largest column sum is `5 * 19 * 2^59 * 2^59 < 2^125`, well inside `u128`.
-//! [`Fe::sub`] adds `16 p` before subtracting, so its subtrahend must have
-//! limbs of at most `16 (2^51 - 19) = 2^55 - 304`; every function output satisfies that.
+//! Two bounds are enough for every formula of this crate:
+//!
+//! - *tight*: limbs below `2^51 + 2^18`. [`Fe::from_bytes`], [`Fe::mul`], [`Fe::square`],
+//!   [`Fe::mul_small`], [`Fe::invert`] and [`Fe::neg`] return such limbs;
+//! - *loose*: limbs of at most `2^54`. Every function accepts them, except that the
+//!   subtrahend of [`Fe::sub`] has to be at most `2 p` limb by limb.
+//!
+//! [`Fe::add`] and [`Fe::sub`] do not carry: the next multiplication does. With `T` for a tight
+//! limb, a sum is at most the sum of its terms and a difference `x - y` at most `x + 2 T`, so the
+//! callers have to show that what they multiply stays below `8 T - 2^21 < 2^54`. The group
+//! formulas and the ladder reach `5 T`. Debug builds check the bounds of every multiplication.
 //!
 //! # Constant time
 //!
@@ -148,7 +153,7 @@ impl Fe {
         ])
     }
 
-    /// `self + rhs`, reduced.
+    /// `self + rhs`, limb by limb without a carry.
     #[inline(always)]
     pub(crate) fn add(&self, rhs: &Self) -> Self {
         let (a, b) = (&self.0, &rhs.0);
@@ -159,61 +164,70 @@ impl Fe {
             a[3] + b[3],
             a[4] + b[4],
         ])
-        .reduce()
     }
 
-    /// `self - rhs`, reduced. `rhs` limbs must be at most `2^55 - 304`.
+    /// `self - rhs + 2 p`, limb by limb without a carry. The limbs of `rhs` must not exceed those
+    /// of `2 p`: `2^52 - 38` and four times `2^52 - 2`, which is true for tight ones.
     #[inline(always)]
     pub(crate) fn sub(&self, rhs: &Self) -> Self {
-        // 16 p in 51-bit limbs: limb 0 = 16 (2^51 - 19), others 16 (2^51 - 1).
-        const P16_0: u64 = 16 * ((1 << 51) - 19);
-        const P16_N: u64 = 16 * ((1 << 51) - 1);
+        const P2_0: u64 = 2 * ((1 << 51) - 19);
+        const P2_N: u64 = 2 * ((1 << 51) - 1);
         let (a, b) = (&self.0, &rhs.0);
         Self([
-            (a[0] + P16_0) - b[0],
-            (a[1] + P16_N) - b[1],
-            (a[2] + P16_N) - b[2],
-            (a[3] + P16_N) - b[3],
-            (a[4] + P16_N) - b[4],
+            (a[0] + P2_0) - b[0],
+            (a[1] + P2_N) - b[1],
+            (a[2] + P2_N) - b[2],
+            (a[3] + P2_N) - b[3],
+            (a[4] + P2_N) - b[4],
         ])
-        .reduce()
     }
 
-    /// `-self`, reduced.
+    /// `-self`, tight. Accepts loose limbs.
     #[inline(always)]
     pub(crate) fn neg(&self) -> Self {
-        Self::ZERO.sub(self)
+        Self::ZERO.sub(&self.reduce()).reduce()
     }
 
-    /// Carries a 5-column `u128` product into reduced limbs.
+    /// Whether the limbs are at most `2^54`, for the assertions of debug builds.
+    #[inline(always)]
+    fn is_loose(&self) -> bool {
+        self.0.iter().all(|&limb| limb <= 1 << 54)
+    }
+
+    /// Carries the five columns of a product of loose factors; returns tight limbs.
+    ///
+    /// The columns are at most `77, 59, 41, 23` and `5` times `2^108`: column
+    /// `k` has `k + 1` products and `4 - k` that count 19 times. So
+    ///
+    /// - the carry out of column 0 is at most `77 * 2^57 < 2^64`, and later ones are smaller,
+    ///   also with the carry that came in: they fit a word;
+    /// - the last one is below `5 * 2^57 + 2^12`, and 19 times that with the lowest limb below
+    ///   `95 * 2^57 + 2^17 + 2^51 < 2^64`: this fits a word too, and its carry into limb 1 is
+    ///   below `2^13`.
     #[inline(always)]
     fn carry_wide(r: [u128; 5]) -> Self {
-        let low = LOW_51 as u128;
-        let mut r1 = r[1] + (r[0] >> 51);
-        let r0 = r[0] & low;
-        let mut r2 = r[2] + (r1 >> 51);
-        r1 &= low;
-        let mut r3 = r[3] + (r2 >> 51);
-        r2 &= low;
-        let mut r4 = r[4] + (r3 >> 51);
-        r3 &= low;
-        let top = r4 >> 51;
-        r4 &= low;
-        // top < 2^77, so r0 + 19 top < 2^82 fits u128, and its carry into
-        // limb 1 is < 2^31.
-        let wide0 = r0 + top * 19;
-        let l0 = (wide0 as u64) & LOW_51;
-        let l1 = (r1 as u64) + ((wide0 >> 51) as u64);
-        Self([l0, l1, r2 as u64, r3 as u64, r4 as u64])
+        let r1 = r[1] + (r[0] >> 51) as u64 as u128;
+        let r2 = r[2] + (r1 >> 51) as u64 as u128;
+        let r3 = r[3] + (r2 >> 51) as u64 as u128;
+        let r4 = r[4] + (r3 >> 51) as u64 as u128;
+        let l0 = (r[0] as u64 & LOW_51) + (r4 >> 51) as u64 * 19;
+        Self([
+            l0 & LOW_51,
+            (r1 as u64 & LOW_51) + (l0 >> 51),
+            r2 as u64 & LOW_51,
+            r3 as u64 & LOW_51,
+            r4 as u64 & LOW_51,
+        ])
     }
 
-    /// `self * rhs`, reduced. Inputs may have limbs up to `2^59`.
+    /// `self * rhs`, tight, for loose factors.
     #[inline(always)]
     pub(crate) fn mul(&self, rhs: &Self) -> Self {
         #[inline(always)]
         fn m(a: u64, b: u64) -> u128 {
             (a as u128) * (b as u128)
         }
+        debug_assert!(self.is_loose() && rhs.is_loose());
         let a = &self.0;
         let b = &rhs.0;
         // 2^255 = 19 (mod p): columns >= 5 wrap around multiplied by 19.
@@ -227,13 +241,14 @@ impl Fe {
         ])
     }
 
-    /// `self^2`, reduced. Inputs may have limbs up to `2^59`.
+    /// `self^2`, tight, for a loose `self`.
     #[inline(always)]
     pub(crate) fn square(&self) -> Self {
         #[inline(always)]
         fn m(a: u64, b: u64) -> u128 {
             (a as u128) * (b as u128)
         }
+        debug_assert!(self.is_loose());
         let a = &self.0;
         let (d0, d1, d2) = (a[0] * 2, a[1] * 2, a[2] * 2);
         let (a3_19, a4_19) = (a[3] * 19, a[4] * 19);
@@ -256,9 +271,10 @@ impl Fe {
         out
     }
 
-    /// `self * c` for a small public constant `c < 2^20`, reduced.
+    /// `self * c` for a small public constant `c < 2^20`, tight, for a loose `self`.
     #[inline(always)]
     pub(crate) fn mul_small(&self, c: u32) -> Self {
+        debug_assert!(self.is_loose() && c < 1 << 20);
         let c = c as u128;
         let a = &self.0;
         Self::carry_wide([
@@ -313,9 +329,9 @@ impl Fe {
         Mask::eq_u64(acc, 0)
     }
 
-    /// Mask that is true iff `self == rhs` (mod p).
+    /// Mask that is true iff `self == rhs` (mod p), for loose limbs.
     pub(crate) fn ct_eq(&self, rhs: &Self) -> Mask {
-        self.sub(rhs).is_zero()
+        self.sub(&rhs.reduce()).is_zero()
     }
 
     /// The low bit of the canonical encoding ("negative" in RFC 8032 terms).
@@ -349,10 +365,10 @@ impl Fe {
         }
     }
 
-    /// Negates `self` if `choice` is true.
+    /// Negates a tight `self` if `choice` is true; the result is at most `2 p` limb by limb.
     #[inline(always)]
     pub(crate) fn neg_if(&self, choice: Mask) -> Self {
-        self.select(&self.neg(), choice)
+        self.select(&Self::ZERO.sub(self), choice)
     }
 
     /// Square root of `u / v` (RFC 8032 §5.1.3 decoding step).
