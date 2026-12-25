@@ -9,7 +9,7 @@ repository = "https://github.com/deknowny/rock-crypto"
 readme = "README.md"
 keywords = ["cryptography", "crypto", "aead", "ecdsa", "x25519"]
 categories = ["cryptography", "no-std", "no-std::no-alloc"]
-# Not audited yet: no crates.io release.
+# Not audited yet: versions are tags in the repository, not on crates.io.
 publish = false
 exclude = ["/target", "/.github"]
 
