@@ -113,6 +113,7 @@ fn by_shifts<const N: i32, const REST: i32>(x: __m256i) -> __m256i {
 macro_rules! move_bytes {
     ($x:expr, $from:expr) => {{
         #[repr(align(32))]
+        #[cfg_attr(not(miri), allow(dead_code, reason = "only the assembly reads it"))]
         struct Aligned([[u8; 16]; 2]);
         static FROM: Aligned = Aligned([$from; 2]);
         let x: __m256i = $x;
