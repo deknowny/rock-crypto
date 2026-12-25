@@ -132,8 +132,8 @@ portable code, and the tests compare the two.
   code; Valgrind does not know `VAES` and AVX-512, so for the wide kernels it
   rests on the source, which has the same structure.
 - Memory: secrets that the compiler keeps on the stack are overwritten by
-  `ClearStack` after the call. The frames of the wide kernels add up to about
-  2 KiB, so 3 KiB are cleared, and 1.5 KiB below 256 bytes, where those kernels
+  `ClearStack` after the call. The wide kernels use up to
+  2.6 KiB, so 3 KiB are cleared, and 1.5 KiB below 256 bytes, where those kernels
   do not run. On AArch64 short messages, below 128 bytes to seal and up to 256
   to open, have a kernel of their own with a small frame, for which 768 bytes
   are enough; longer ones clear 1 KiB. For a short message clearing costs as much

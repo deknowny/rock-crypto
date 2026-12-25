@@ -84,12 +84,12 @@ fn counter_block(nonce: &[u8; NONCE_LEN], counter: u32) -> [u8; BLOCK_LEN] {
 const AARCH64: bool = cfg!(target_arch = "aarch64");
 
 /// Stack that sealing and opening use, overwritten afterwards: the kernels keep round keys, key
-/// powers and the keystream there. The frames of the wide kernels, which only x86_64 has, add up to
-/// about 2 KiB.
+/// powers and the keystream there. Measured in the builds of `scripts/residue.py`: up to 832 bytes
+/// on AArch64, and 2.6 KiB with the wide kernels, which only x86_64 has.
 const WORK_STACK: usize = if AARCH64 { 1024 } else { 3072 };
 
 /// Payloads up to this length take the kernel for short messages on AArch64 and stay below the wide
-/// kernels on x86_64. They need less stack.
+/// kernels on x86_64. They need less stack: up to 592 bytes on AArch64 and 1.2 KiB on x86_64.
 const fn short_most(open: bool) -> usize {
     match (AARCH64, open) {
         (true, true) => 256,
