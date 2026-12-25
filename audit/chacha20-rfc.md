@@ -98,7 +98,7 @@ chosen with the lengths above.
 | Neoverse V3, NEON only (draft) | 0.70 / 0.73 | 0.95 / 0.79 | 0.94 / 0.87 | 0.93 / 0.91 |
 | Neoverse N2, SVE2 | 0.94 / 0.96 | 0.78 / 0.65 | 0.74 / 0.72 | 0.74 / 0.74 |
 | Neoverse N2, NEON only | 0.92 / 0.94 | 0.98 / 0.81 | 0.98 / 0.94 | 0.98 / 0.96 |
-| Apple M1 (virtual), NEON and `XAR` | 0.83 / 0.93 | 1.04 / 0.83 | 0.92 / 0.81 | 0.80 / 0.80 |
+| Apple M1 (virtual), NEON and `XAR` | 0.83 to 0.89 / 0.93 | 1.04 / 0.83 | 0.92 / 0.81 | 0.80 / 0.80 |
 | Xeon 8370C, AVX-512VL | 0.81 / 0.83 | 0.90 / 0.91 | 0.95 / 1.00 | 0.95 / 0.95 |
 | EPYC 9V45, AVX-512VL | 0.83 / 0.82 | 0.88 / 0.85 | 0.81 / 0.77 | 0.83 / 0.82 |
 | EPYC 7763, AVX2 | 0.98 / 0.98 | 1.01 / 1.02 | 0.97 / 1.02 | 0.97 / 0.96 |
@@ -134,7 +134,8 @@ is that up to 320 bytes the authenticator runs after the keystream and not besid
 The changes for up to 64 bytes let messages of 16 and 64 bytes on a virtual Apple M1 take 25 to 33 % less time.
 
 The kernel with `XAR` on a virtual Apple M1 (run [51843943457](https://github.com/deknowny/rock-crypto/actions/runs/51843943457)), time divided by that of the code
-before it, sealing / opening. The other sizes measured, 16 bytes to 16 KiB, are within 0.4 %.
+before it, sealing / opening. The other sizes measured, 16 bytes to 16 KiB, are within 0.4 %. That includes 64 bytes, which this kernel does not
+change: the two values against ring in the table above are both from this run, 0.89 for the code before.
 
 | | 65 B | 128 B | 192 B | 256 B | 576 B | 640 B | 704 B | 768 B | 1088 B |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -173,7 +174,7 @@ included, so the crate itself uses less. "X" is XChaCha20-Poly1305, which has th
 | ChaCha20, AVX2, the most of all kernels | 2984 | 1608 | 2900 | 3160 | 4096 |
 | Poly1305, x86_64 or AArch64, the greater | 360 | 288 | 360 | 432 | 768 |
 
-The other rows for NEON, `XAR` and SVE2 are from Linux on a Neoverse N2 (run [51843946729](https://github.com/deknowny/rock-crypto/actions/runs/51843946729)),
+The other rows for NEON, `XAR` and SVE2 are from Linux on a Neoverse V3 (run [51843946729](https://github.com/deknowny/rock-crypto/actions/runs/51843946729)),
 those of the Apple M1 from macOS (run [51843943457](https://github.com/deknowny/rock-crypto/actions/runs/51843943457)).
 
 With fat LTO or Rust 1.89 the longer messages take up to 4600 bytes (Apple; 4424 on Linux), those of up to 64 bytes with NEON up to 1576 (1552), and those of up to 256
@@ -198,7 +199,8 @@ from a build of the checks. What proves what:
 
 Valgrind can run neither AVX-512 nor SVE2 nor `XAR` of the SHA-3 extension (3.22 stops at it). For Memcheck the kernel with the latter is built with an
 XOR and two shifts in place of each `XAR`, and without the extension, so that the compiler cannot put it back
-(`--cfg rock_check_only_no_xar`). That covers everything but the instruction itself: with a jump on a word of the key put into
+(`--cfg rock_check_only_no_xar`). That checks the same source code but for this instruction. It is not the same machine code: without `XAR` the compiler
+assigns the registers and the stack in another way. With a jump on a word of the key put into
 `few_xar`, Memcheck reported it at every level. For all three there is the statistical timing test `timing -- chacha` in the manual
 workflow: random keys and messages against fixed ones, at 64, 200, 320, 1350 and 4096 bytes. On 2026-12-25, over all but the slowest 5 % of the samples:
 
@@ -206,10 +208,11 @@ workflow: random keys and messages against fixed ones, at 64, 200, 320, 1350 and
 | --- | --- | --- | --- |
 | AVX-512VL, EPYC 9V45, run [51756025596](https://github.com/deknowny/rock-crypto/actions/runs/51756025596) | 0.41 ns (opening 4096 bytes, \|t\| 2.36) | 3.24 (sealing 64, 0.04 ns), 3.13 (sealing 1350, 0.22 ns) | 1.98 |
 | SVE2, Neoverse N2, run [51757016062](https://github.com/deknowny/rock-crypto/actions/runs/51757016062) | 0.08 ns (opening 320) | 2.14 (sealing 4096, 0.07 ns) | 2.09 |
-| NEON with `XAR`, Neoverse N2, run [51829331871](https://github.com/deknowny/rock-crypto/actions/runs/51829331871) | 0.11 ns (sealing 4096) | 2.36 (sealing 4096), at 200 bytes 1.75 (0.04 ns) | 3.16 (sealing 200, 0.06 ns) |
+| NEON with `XAR`, Neoverse V3, run [51829331871](https://github.com/deknowny/rock-crypto/actions/runs/51829331871) | 0.11 ns (sealing 4096) | 2.36 (sealing 4096), at 200 bytes 1.75 (0.04 ns) | 3.16 (sealing 200, 0.06 ns) |
 
 The first two runs were without 200 bytes. On an Apple M1 (run [51843943457](https://github.com/deknowny/rock-crypto/actions/runs/51843943457)) the largest |t| was 3.33 (sealing 200 bytes, 0.72 ns)
-and 2.16 for two equal inputs, over the faster half of the samples 4.15 (sealing 320 bytes) and 2.26. Both came from comparing two
+and 2.16 for two equal inputs, over the faster half of the samples 4.15 (sealing 320 bytes) and 2.26. The largest difference of
+the means was 24.64 ns (sealing 4096 bytes, |t| 2.99), and up to 16.30 ns for two equal inputs (opening 4096). The two values of |t| came from comparing two
 fixed inputs in one order, and with the other order there was nothing (0.94 and 0.31).
 Over the faster half of the samples the largest |t| was 3.81 with AVX-512VL (opening 64 bytes, 0.04 ns) and 3.13 for two equal inputs in
 these runs; on a Xeon 8370C two equal inputs reached 4.24 (run 51794340116).
