@@ -74,15 +74,24 @@ jobs:
           ROCK_BENCH_SIZES: ${{ inputs.sizes }}
 
   table:
-    # The numbers of README.md: `scripts/bench-table.py write` takes them from the log of this run.
+    # The numbers of README.md: `scripts/bench-table.py write` takes them from the log of this run. Several
+    # x86_64 machines, because the table wants two kinds of processor and GitHub gives any.
     if: inputs.what == 'table'
-    name: table on ${{ matrix.os }}
+    name: table on ${{ matrix.os }} (${{ matrix.machine }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+        machine: [1, 2, 3, 4]
+        exclude:
+          - { os: ubuntu-24.04-arm, machine: 2 }
+          - { os: ubuntu-24.04-arm, machine: 3 }
+          - { os: ubuntu-24.04-arm, machine: 4 }
+          - { os: macos-latest, machine: 2 }
+          - { os: macos-latest, machine: 3 }
+          - { os: macos-latest, machine: 4 }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
