@@ -220,7 +220,8 @@ gone (1 or less). An earlier signal in X25519 and Ed25519 on AArch64 came from t
 prepared the two classes with different memory operations.
 
 The row for ChaCha20-Poly1305 compares wrong tags, on the code before the changes for short messages of that day. The present code was tested with
-classes of keys and messages, sealing and opening 64 to 4096 bytes: 3.8 (4.2) on x86_64, 2.4 (2.1) on AArch64 Linux and 3.7 (2.2) on Apple Silicon.
+classes of keys and messages, sealing and opening 64 to 4096 bytes: 3.8 (4.2) on x86_64, 2.4 (2.1) on AArch64 Linux and 3.6 (2.2) on Apple Silicon
+(runs 51794340116, 51794343109 and 51792333294).
 
 The 6.9 of the P-256 agreement on x86_64 came with one order of two fixed values and did not repeat in
 two more runs (2.2 or less with the same values). With five other seeds and four times as many

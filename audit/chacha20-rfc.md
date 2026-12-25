@@ -102,11 +102,11 @@ The sizes that are weakest against ring:
 | | 128 B | 576 B |
 | --- | --- | --- |
 | Neoverse N2, NEON only | 1.20 / 1.23 | 0.99 / 0.86 |
-| Apple M1 (virtual), NEON | 1.46 / 1.50 | not measured |
+| Apple M1 (virtual), NEON | 1.45 / 1.49 | not measured |
 | EPYC 7763, AVX2 | 1.04 / 1.04 | 1.22 / 1.09 |
 
 The draft had four instructions more per block in the authenticator. The rows marked "before" are from the code before the changes of that
-day for short messages. The Xeon 6975P-C was not measured after them. The changes are:
+day for short messages. Of the Xeon 6975P-C only sealing was measured after them: 0.79 for 64 bytes and 0.91 for 16 KiB (run 51791871004). The changes are:
 
 - Rows of the state that a kernel loads whole are no longer written word by word before, and neither is a partial block of the
   authenticator: the CPU cannot forward several stores to one load and waits until they are done. On an EPYC 9V74 this was 10 to
@@ -119,8 +119,9 @@ day for short messages. The Xeon 6975P-C was not measured after them. The change
 Clearing 3072 bytes takes 25 ns and 5120 bytes 40 ns on an EPYC 9V74, about 32 bytes per cycle, of 150 to 400 ns for messages of
 16 to 512 bytes. Only a smaller area would be faster. The other known reason why some sizes are still slower than ring on x86_64
 is that up to 320 bytes the authenticator runs after the keystream and not beside it. The comparison before the decryption costs opening 64 to 256 bytes 4 to 6 % on a Neoverse V3 and about 2 % on a Xeon.
-On a virtual Apple M1 messages of 16 and 64 bytes take 25 to 33 % less than before the changes. From 128 to 320 bytes this crate
-is still slower than ring there, most of all when sealing 128 to 256 bytes (1.41 to 1.46).
+On a virtual Apple M1 messages of 16 and 64 bytes take 25 to 33 % less than before the changes. This crate is
+still slower than ring there from 128 to 320 bytes, most of all at 128 bytes (1.45 / 1.49) and when sealing 192 and 256 bytes (1.44 and
+1.41). Sealing 512 bytes takes 1.06 and opening 16 bytes 1.03.
 
 ## Constant time and memory
 
@@ -137,14 +138,14 @@ included, so the crate itself uses less. "X" is XChaCha20-Poly1305, which has th
 | Optimization level | 1 | 3 | s | z | cleared |
 | --- | --- | --- | --- | --- | --- |
 | X, up to 320 bytes, x86_64, AVX2 or AVX-512VL | 2288 | 1144 | 2368 | 2480 | 3072 |
-| X, longer, AVX2 | 3912 | 3216 | 4144 | 4216 | 5120 |
+| X, longer, AVX2 | 3928 | 3216 | 4160 | 4216 | 5120 |
 | X, longer, AVX-512VL | 3608 | 2472 | 3952 | 4200 | 5120 |
 | X, any length, portable on x86_64 | 964 | 932 | 1092 | 1128 | 3072 or 5120 |
 | X, up to 64 bytes, NEON | 1424 | 992 | 1256 | 1528 | 2048 |
 | X, NEON, 5 blocks | 2588 | 2616 | 3008 | 3368 | 5120 |
 | X, NEON, 8 blocks | 3720 | 3112 | 4168 | 4248 | 5120 |
 | X, any length, SVE2 | 1688 | 1752 | 2600 | 2888 | 5120 |
-| ChaCha20, AVX2, the most of all kernels | 2984 | 1608 | 2884 | 3160 | 4096 |
+| ChaCha20, AVX2, the most of all kernels | 2984 | 1608 | 2900 | 3160 | 4096 |
 | Poly1305, x86_64 or AArch64, the greater | 360 | 288 | 360 | 432 | 768 |
 
 With fat LTO and Rust 1.89 the longer messages take up to 4408 bytes, those of up to 64 bytes with NEON up to 1536. The
@@ -173,7 +174,8 @@ workflow: random keys and messages against fixed ones, at 64, 320, 1350 and 4096
 | AVX-512VL, EPYC 9V45, run [51756025596](https://github.com/deknowny/rock-crypto/actions/runs/51756025596) | 0.41 ns (opening 4096 bytes, \|t\| 2.36) | 3.24 (sealing 64, 0.04 ns), 3.13 (sealing 1350, 0.22 ns) | 1.98 |
 | SVE2, Neoverse N2, run [51757016062](https://github.com/deknowny/rock-crypto/actions/runs/51757016062) | 0.08 ns (opening 320) | 2.14 (sealing 4096, 0.07 ns) | 2.09 |
 
-Over the faster half of the samples the largest |t| was 3.81 with AVX-512VL (opening 64 bytes, 0.04 ns) and 3.13 for two equal inputs.
+Over the faster half of the samples the largest |t| was 3.81 with AVX-512VL (opening 64 bytes, 0.04 ns) and 3.13 for two equal inputs in
+these runs; on a Xeon 8370C two equal inputs reached 4.24 (run 51794340116).
 That is weaker than Memcheck. What
 supports it: both kernels are the same Rust code as their neighbours, `keystream` and the loops around it, and differ only in
 the rotation, `VPROLD` or `XAR`, by a constant.

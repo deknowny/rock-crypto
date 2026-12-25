@@ -6,8 +6,8 @@ before 1.0 a new minor version may change the interface.
 
 ## Unreleased
 
-- ChaCha20-Poly1305 takes less time for messages of up to about 1.5 KB, most of all with AVX2, for one block with NEON, and for
-  opening. Opening makes the keystream for the end of a message first.
+- ChaCha20-Poly1305 takes less time on x86_64, most of all for short messages, and with NEON for messages of up to 64 bytes.
+  Opening is faster for some longer sizes too, because it makes the keystream for the end of a message first.
 
 ## 0.1.0 (2026-12-25)
 
