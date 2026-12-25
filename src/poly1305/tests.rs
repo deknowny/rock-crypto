@@ -45,6 +45,26 @@ fn rfc8439_vectors() {
     }
 }
 
+/// A message of whole blocks and one of two bytes.
+#[test]
+fn regression_vectors_of_boringssl_and_openssl() {
+    let text = read_data("poly1305_regression_tests.txt");
+    let cases = records(&text);
+    assert_eq!(cases.len(), 2);
+    for case in cases {
+        let key: [u8; 32] = case.bytes("KEY").try_into().unwrap();
+        let (message, tag) = (case.bytes("IN"), case.bytes("TAG"));
+        assert_eq!(sign(key, &message).as_bytes()[..], tag, "{message:02x?}");
+        let mut context = Context::new(key);
+        for byte in &message {
+            context.update(core::slice::from_ref(byte));
+        }
+        assert_eq!(context.finish().as_bytes()[..], tag, "{message:02x?}");
+        let tag = Tag(tag.try_into().unwrap());
+        assert_eq!(verify(key, &message, &tag), Ok(()));
+    }
+}
+
 /// Bytes that are often 0x00 or 0xff, which gives long carries.
 fn edgy(rng: &mut TestRng, out: &mut [u8]) {
     for chunk in out.chunks_mut(4) {
