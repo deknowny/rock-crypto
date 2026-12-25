@@ -158,7 +158,7 @@ fn kernels() -> Vec<(&'static str, Crypt)> {
         use crate::chacha20::x86_64::{Avx2, Avx512Vl};
         if Avx2::detect().is_some() {
             kernels.push(("avx2, rows", |open, key, nonce, aad, data, tag| {
-                if data.len() > SHORT_LEN {
+                if data.len() > fused::SHORT_LEN {
                     return either!(open, two_passes[], key, nonce, aad, data, tag);
                 }
                 either!(open, short[, _], Avx2::detect().unwrap(), key, nonce, aad, data, tag)
@@ -169,7 +169,7 @@ fn kernels() -> Vec<(&'static str, Crypt)> {
         }
         if Avx512Vl::detect().is_some() {
             kernels.push(("avx512vl, rows", |open, key, nonce, aad, data, tag| {
-                if data.len() > SHORT_LEN {
+                if data.len() > fused::SHORT_LEN {
                     return either!(open, two_passes[], key, nonce, aad, data, tag);
                 }
                 either!(open, short[, _], Avx512Vl::detect().unwrap(), key, nonce, aad, data, tag)
