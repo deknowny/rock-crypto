@@ -53,7 +53,7 @@ impl fmt::Display for Error {
 
 impl core::error::Error for Error {}
 
-/// Stack that the checks of a new private key use, overwritten afterwards: up to 536 bytes in the
+/// Stack that the checks of a new private key use, overwritten afterwards: up to 576 bytes in the
 /// builds of `scripts/residue.py`.
 const LOAD_STACK: usize = 1024;
 

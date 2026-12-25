@@ -113,7 +113,9 @@ fn offsets(what: &str, stack: &[u8], secret: &[u8]) {
 }
 
 /// Runs the operation below 512 unused bytes. [`copy_stack`] saves registers where the frame of the
-/// operation would start otherwise, and a copy of a secret there would not be found.
+/// operation would start otherwise, and a copy of a secret there would not be found: with a direct call
+/// the search in `main` misses its own probe on x86_64 at `opt-level` 1, `s` and `z`. The saved registers
+/// take up to 56 bytes there and 160 on AArch64; the rest is a margin.
 #[inline(never)]
 fn run(operation: fn(&[u8], &mut Vec<u8>), input: &[u8], result: &mut Vec<u8>) {
     let mut gap = [0u8; 512];
