@@ -27,29 +27,16 @@ use crate::aes::RoundKeys;
 /// Registers of blocks that go through the AES rounds together, of any width.
 const LANES: usize = 8;
 
-/// Constants of the `asm!` blocks, aligned for the operands of SSE instructions.
-#[repr(C, align(32))]
-struct Constants {
-    /// The order of [`reverse`], for each half of a register.
-    reverse: [[u8; 16]; 2],
-    /// The factor of the reduction.
-    fold: [[u64; 2]; 2],
-}
+/// The byte order of [`reverse`] for both halves of a register, aligned for the operand of `PSHUFB`.
+#[repr(align(32))]
+struct Order([[u8; 16]; 2]);
 
-static CONSTANTS: Constants = Constants {
-    reverse: [[15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0]; 2],
-    fold: [[0xc200_0000_0000_0000, 0]; 2],
-};
+static REVERSE: Order = Order([[15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0]; 2]);
 
-/// The register of ciphertext that is multiplied in a middle round, or `LANES` for none: eight spread
-/// over nine or 13 rounds. The reduction follows in the last of them.
-const fn product(rounds: usize, round: usize) -> usize {
-    match (rounds, round) {
-        (10, 9) => LANES,
-        (10, _) => round - 1,
-        (_, 3 | 6 | 9 | 12 | 13) => LANES,
-        _ => round - 1 - round / 3,
-    }
+/// The register of ciphertext that is multiplied in a middle round, or `LANES` for none: one in each of
+/// the rounds 1 to 8, also for AES-256, where spreading them over 13 rounds measured the same.
+const fn product(round: usize) -> usize {
+    if round <= LANES { round - 1 } else { LANES }
 }
 
 /// One round for eight registers in an `asm!` block, with instructions for GHASH in the middle. From
@@ -351,10 +338,11 @@ fn groups128<const R: usize, const OPEN: bool>(
             _mm_setzero_si128(),
         );
         middle_rounds!(R, ROUND, {
-            if const { product(R, ROUND) == 0 } {
+            if const { product(ROUND) == 0 } {
                 let first = y;
-                // SAFETY: reads the round key and the register with the number `product` of `source`, `powers`
-                // and `folds`, arrays of eight, the last two aligned as `Key` is. The caller has the features.
+                // SAFETY: reads the round key, the register with the number `product` of `source`, `powers`
+                // and `folds`, arrays of eight, the last two aligned as `Key` is, and 16 bytes of
+                // `REVERSE`. The caller has the features.
                 unsafe {
                     round128!(x, round_keys, ROUND, [
                         "movdqu {a}, [{source} + {at}]",
@@ -368,11 +356,11 @@ fn groups128<const R: usize, const OPEN: bool>(
                         "pclmulqdq {mid}, [{folds} + {at}], 0x00",
                         "movdqa {lo}, {a}",
                     ], [
-                    at = const 16 * (product(R, ROUND) % LANES),
+                    at = const 16 * (product(ROUND) % LANES),
                     source = in(reg) source.as_ptr(),
                     powers = in(reg) powers.as_ptr(),
                     folds = in(reg) folds.as_ptr(),
-                    constants = in(reg) &raw const CONSTANTS.reverse,
+                    constants = in(reg) &raw const REVERSE,
                     y = in(xmm_reg) first,
                     a = out(xmm_reg) _,
                     lo = out(xmm_reg) lo,
@@ -380,7 +368,7 @@ fn groups128<const R: usize, const OPEN: bool>(
                     hi = out(xmm_reg) hi,
                     ]);
                 }
-            } else if const { product(R, ROUND) < LANES } {
+            } else if const { product(ROUND) < LANES } {
                 // SAFETY: as above.
                 unsafe {
                     round128!(x, round_keys, ROUND, [
@@ -396,11 +384,11 @@ fn groups128<const R: usize, const OPEN: bool>(
                         "pxor {hi}, {a}",
                         "pxor {mid}, {b}",
                     ], [
-                    at = const 16 * (product(R, ROUND) % LANES),
+                    at = const 16 * (product(ROUND) % LANES),
                     source = in(reg) source.as_ptr(),
                     powers = in(reg) powers.as_ptr(),
                     folds = in(reg) folds.as_ptr(),
-                    constants = in(reg) &raw const CONSTANTS.reverse,
+                    constants = in(reg) &raw const REVERSE,
                     a = out(xmm_reg) _,
                     b = out(xmm_reg) _,
                     c = out(xmm_reg) _,
@@ -483,10 +471,10 @@ fn groups256<const R: usize, const OPEN: bool>(
             _mm256_setzero_si256(),
         );
         middle_rounds!(R, ROUND, {
-            if const { product(R, ROUND) == 0 } {
+            if const { product(ROUND) == 0 } {
                 let first = _mm256_zextsi128_si256(y);
-                // SAFETY: reads the round key and the register with the number `product` of `source`, `powers`
-                // and `folds`, arrays of eight. The caller has the features.
+                // SAFETY: reads the round key, the register with the number `product` of `source`, `powers`
+                // and `folds`, arrays of eight, and 32 bytes of `REVERSE`. The caller has the features.
                 unsafe {
                     round256!(x, round_keys, ROUND, [
                         "vmovdqu {a}, [{source} + {at}]",
@@ -498,11 +486,11 @@ fn groups256<const R: usize, const OPEN: bool>(
                         "vpclmulqdq {hi}, {a}, [{powers} + {at}], 0x11",
                         "vpclmulqdq {mid}, {b}, [{folds} + {at}], 0x00",
                     ], [
-                    at = const 32 * (product(R, ROUND) % LANES),
+                    at = const 32 * (product(ROUND) % LANES),
                     source = in(reg) source.as_ptr(),
                     powers = in(reg) powers.as_ptr(),
                     folds = in(reg) folds.as_ptr(),
-                    constants = in(reg) &raw const CONSTANTS.reverse,
+                    constants = in(reg) &raw const REVERSE,
                     y = in(ymm_reg) first,
                     a = out(ymm_reg) _,
                     b = out(ymm_reg) _,
@@ -511,7 +499,7 @@ fn groups256<const R: usize, const OPEN: bool>(
                     hi = out(ymm_reg) hi,
                     ]);
                 }
-            } else if const { product(R, ROUND) < LANES } {
+            } else if const { product(ROUND) < LANES } {
                 // SAFETY: as above.
                 unsafe {
                     round256!(x, round_keys, ROUND, [
@@ -526,11 +514,11 @@ fn groups256<const R: usize, const OPEN: bool>(
                         "vpxor {hi}, {hi}, {a}",
                         "vpxor {mid}, {mid}, {b}",
                     ], [
-                    at = const 32 * (product(R, ROUND) % LANES),
+                    at = const 32 * (product(ROUND) % LANES),
                     source = in(reg) source.as_ptr(),
                     powers = in(reg) powers.as_ptr(),
                     folds = in(reg) folds.as_ptr(),
-                    constants = in(reg) &raw const CONSTANTS.reverse,
+                    constants = in(reg) &raw const REVERSE,
                     a = out(ymm_reg) _,
                     b = out(ymm_reg) _,
                     c = out(ymm_reg) _,

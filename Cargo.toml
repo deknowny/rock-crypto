@@ -45,6 +45,10 @@ pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 ring = "=0.17.14"
 sha2 = "0.10"
 
+[lints.rust]
+# Narrower AES-GCM kernels for measurements: see `src/aead/aes_gcm/ghash/x86_64.rs`.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(rock_gcm_width, values("xmm", "ymm"))'] }
+
 [[bench]]
 name = "aes128_cbc_bindings"
 required-features = ["nightly-bench"]
