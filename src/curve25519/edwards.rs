@@ -103,11 +103,10 @@ impl Projective {
         let a = self.x.square();
         let b = self.y.square();
         let zz = self.z.square();
-        let c = zz.add(&zz);
         let h = a.add(&b);
         let e = h.sub(&self.x.add(&self.y).square());
         let g = a.sub(&b);
-        let f = c.add(&g);
+        let f = g.add(&zz).add(&zz);
         Completed { e, f, g, h }
     }
 

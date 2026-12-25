@@ -53,7 +53,7 @@ def limbs(value):
 
 
 def fe(value):
-    return "Fe([" + ", ".join(f"0x{limb:013x}" for limb in limbs(value)) + "])"
+    return "Fe::from_limbs51([" + ", ".join(f"0x{limb:013x}" for limb in limbs(value)) + "])"
 
 
 def main():
