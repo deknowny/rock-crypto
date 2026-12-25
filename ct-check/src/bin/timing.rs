@@ -16,7 +16,7 @@
 //! For the tag checks the classes are the position of the wrong byte: first or last, then `swapped`.
 //! A dependence on the position has opposite signs in the two.
 //!
-//! `cargo run --release --bin timing -- [GROUP]`, where GROUP is `p256`, `p384`, `other` or
+//! `cargo run --release --bin timing -- [GROUP]`, where GROUP is `p256`, `p384`, `other`, `chacha` or
 //! absent for all. `ROCK_DUDECT_SAMPLES` scales the number of samples in percent (default 100).
 //! `ROCK_DUDECT_SEED` changes the values and the order of the classes: repeat a suspicious result
 //! with other seeds. `ROCK_DUDECT_ONLY` limits the run to the operations whose name contains it.
@@ -114,6 +114,42 @@ fn main() {
             let key = ecdh::p384::PrivateKey::from_slice(bytes).unwrap();
             timed!(key.public_key())
         });
+    }
+    if wanted("chacha") {
+        // The kernels that Valgrind cannot run (AVX-512, SVE2) have only this. The secret is the key,
+        // the message and with them everything that is computed.
+        for len in [64, 320, 1350, 4096] {
+            let nonce = aead::Nonce::new([7; 12]);
+            secret(
+                &format!("chacha20poly1305-seal-{len}"),
+                scaled(100_000),
+                32 + len,
+                |bytes| {
+                    let key = aead::Key::copy_from_slice(&bytes[..32]).unwrap();
+                    let mut data = bytes[32..].to_vec();
+                    timed!(
+                        key.seal_in_place_detached(nonce, b"aad", black_box(&mut data))
+                            .is_ok()
+                    )
+                },
+            );
+            secret(
+                &format!("chacha20poly1305-open-{len}"),
+                scaled(100_000),
+                32 + len,
+                |bytes| {
+                    let key = aead::Key::copy_from_slice(&bytes[..32]).unwrap();
+                    let mut data = bytes[32..].to_vec();
+                    let tag = key
+                        .seal_in_place_detached(nonce, b"aad", &mut data)
+                        .unwrap();
+                    timed!(
+                        key.open_in_place_detached(nonce, b"aad", black_box(&mut data), &tag)
+                            .is_ok()
+                    )
+                },
+            );
+        }
     }
     if wanted("other") {
         let peer = x25519::PrivateKey::from_bytes([0x77; 32]).public_key();

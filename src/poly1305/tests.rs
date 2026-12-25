@@ -1,460 +1,272 @@
-use std::{vec, vec::Vec};
+use std::vec::Vec;
+
+use num_bigint::BigUint;
 
 use super::*;
+use crate::test_util::{TestRng, read_data, records};
 
-const P1305: [u64; 3] = [0xffff_ffff_ffff_fffb, 0xffff_ffff_ffff_ffff, 0x3];
-
-// Tests keep small local hex decoders instead of adding a dependency. The
-// vectors are static and should fail fast if their encoded lengths drift.
-fn hex<const N: usize>(input: &str) -> [u8; N] {
-    assert_eq!(input.len(), N * 2);
-    let mut out = [0u8; N];
-    for (index, chunk) in input.as_bytes().as_chunks::<2>().0.iter().enumerate() {
-        let hi = (chunk[0] as char).to_digit(16).expect("hex") as u8;
-        let lo = (chunk[1] as char).to_digit(16).expect("hex") as u8;
-        out[index] = (hi << 4) | lo;
+/// Section 2.5.1 of RFC 8439 word for word, with big integers instead of limbs.
+fn reference(key: &[u8; 32], message: &[u8]) -> [u8; 16] {
+    let p = (BigUint::from(1u8) << 130) - 5u8;
+    let clamp = 0x0fff_fffc_0fff_fffc_0fff_fffc_0fff_ffffu128;
+    let r = BigUint::from_bytes_le(&key[..16]) & BigUint::from(clamp);
+    let mut sum = BigUint::ZERO;
+    for block in message.chunks(16) {
+        let mut block = block.to_vec();
+        block.push(1);
+        sum = (sum + BigUint::from_bytes_le(&block)) * &r % &p;
     }
-    out
+    low_bytes(sum + BigUint::from_bytes_le(&key[16..]))
 }
 
-fn hex_vec(input: &str) -> Vec<u8> {
-    assert_eq!(input.len() % 2, 0);
-    let mut out = Vec::with_capacity(input.len() / 2);
-    for chunk in input.as_bytes().as_chunks::<2>().0 {
-        let hi = (chunk[0] as char).to_digit(16).expect("hex") as u8;
-        let lo = (chunk[1] as char).to_digit(16).expect("hex") as u8;
-        out.push((hi << 4) | lo);
-    }
-    out
+fn low_bytes(value: BigUint) -> [u8; 16] {
+    let mut bytes = value.to_bytes_le();
+    bytes.resize(17.max(bytes.len()), 0);
+    bytes[..16].try_into().unwrap()
 }
 
 #[test]
-fn rfc_8439_test_vector() {
-    // RFC 8439 is the interoperability baseline for standalone Poly1305. A
-    // failure here points at clamping, padding, multiplication, or serialization.
-    let key = hex("85d6be7857556d337f4452fe42d506a8\
-         0103808afb0db2fd4abff6af4149f51b");
-    let tag = sign(key, b"Cryptographic Forum Research Group");
-
-    assert_eq!(tag.as_bytes(), &hex("a8061dc1305136c6c22b8baf0c0127a9"));
-}
-
-#[test]
-fn boring_ssl_and_openssl_regression_vectors() {
-    // These vectors exercise near-modulus carries, partial final blocks, and
-    // final reduction cases covered by mature reference implementations.
-    let vectors = [
-        (
-            "2d773be37adb1e4d683bf0075e79c4ee037918535a7f99ccb7040fb5f5f43aea",
-            "89dab80b7717c1db5db437860a3f70218e93e1b8f461fb677f16f35f6f87e2a9\
-             1c99bc3a47ace47640cc95c345be5ecca5a3523c35cc01893af0b64a620334\
-             270372ec12482d1b1e363561698a578b359803495bb4e2ef1930b17a5190\
-             b580f141300df30adbeca28f6427a8bc1a999fd51c554a017d095d8c3e\
-             3127daf9f595",
-            "c85d15ed44c378d6b00e23064c7bcd51",
-        ),
-        (
-            "0200000000000000000000000000000000000000000000000000000000000000",
-            "fdffffffffffffffffffffffffffffff",
-            "faffffffffffffffffffffffffffffff",
-        ),
-        (
-            "0100000000000000040000000000000000000000000000000000000000000000",
-            "e33594d7505e43b900000000000000003394d7505e4379cd0100000000000000\
-             0000000000000000000000000000000001000000000000000000000000000000",
-            "14000000000000005500000000000000",
-        ),
-        (
-            "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
-            "02fc",
-            "06120c0c0c0c0c0c0c0c0c0c0c0c0c0c",
-        ),
-    ];
-
-    for (key, input, expected) in vectors {
-        let key = hex(key);
-        let input = hex_vec(&input.replace([' ', '\n'], ""));
-        let tag = sign(key, &input);
-
-        assert_eq!(tag.as_bytes(), &hex(expected));
-    }
-}
-
-#[test]
-fn empty_message_uses_pad_as_tag() {
-    // With no message blocks, the accumulator stays zero, so the tag is exactly
-    // the second half of the one-time key modulo 2^128.
-    let key = hex("00000000000000000000000000000000\
-         0102030405060708090a0b0c0d0e0f10");
-    let tag = sign(key, b"");
-
-    assert_eq!(tag.as_bytes(), &hex("0102030405060708090a0b0c0d0e0f10"));
-}
-
-#[test]
-fn verify_accepts_matching_tag() {
-    // Verification is the supported MAC-checking API. It must use the same
-    // signing path but compare tags through the crate constant-time comparison
-    // helper instead of relying on `Tag == Tag`.
-    let key = hex("1c9240a5eb55d38af333888604f6b5f0\
-         473917c1402b80099dca5cbc207075c0");
-    let message = b"verified message";
-    let tag = sign(key, message);
-
-    assert_eq!(verify(key, message, &tag), Ok(()));
-}
-
-#[test]
-fn verify_rejects_changed_message() {
-    // Failed verification returns a detail-free error. The caller should not be
-    // told whether the key, message, or expected tag was responsible.
-    let key = [0x11u8; KEY_LEN];
-    let tag = sign(key, b"message");
-
-    assert_eq!(verify(key, b"messagf", &tag), Err(VerifyError));
-}
-
-#[test]
-fn key_can_be_copied_from_exact_length_slice() {
-    // Slice construction is the flexible API path for protocol code that keeps
-    // key material in byte buffers. It must copy only exact-length keys.
-    let bytes = [0xa5u8; KEY_LEN];
-    let key = Key::copy_from_slice(&bytes).expect("exactly 32 bytes");
-
-    assert_eq!(key.expose_bytes_for_tests(), &bytes);
-}
-
-#[test]
-fn key_rejects_wrong_length_slices() {
-    // Poly1305 has no variable-length key encoding. Accepting truncated or
-    // extended keys would make caller bugs silent.
-    assert!(matches!(
-        Key::copy_from_slice(&[0u8; KEY_LEN - 1]),
-        Err(InvalidKeyLength)
-    ));
-    assert!(matches!(
-        Key::copy_from_slice(&[0u8; KEY_LEN + 1]),
-        Err(InvalidKeyLength)
-    ));
-}
-
-#[test]
-fn streaming_matches_one_shot_for_varied_chunking() {
-    // Streaming must only partition the same message. Chunk sizes around the
-    // 16-byte block size stress buffered partial-block transitions.
-    let key = hex("1c9240a5eb55d38af333888604f6b5f0\
-         473917c1402b80099dca5cbc207075c0");
-    let message = b"'Twas brillig, and the slithy toves\nDid gyre and gimble in the wabe";
-    let expected = sign(key, message);
-
-    for chunk_size in 1..33 {
-        let mut context = Context::new(key);
-        for chunk in message.chunks(chunk_size) {
-            context.update(chunk);
-        }
-
-        assert_eq!(context.finish().as_bytes(), expected.as_bytes());
-    }
-}
-
-#[test]
-fn streaming_matches_one_shot_for_long_pseudorandom_partitions() {
-    // Deterministic pseudorandom partitions exercise public chunk-boundary
-    // handling across empty, partial, exact-block, and long messages.
-    let mut seed = 0x1319_8a2e_0370_7344u64;
-
-    for message_len in [
-        0usize, 1, 2, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256, 257, 511, 512,
-        513, 1023, 1024, 2048,
-    ] {
-        let mut key = [0u8; KEY_LEN];
-        fill_pseudorandom(&mut seed, &mut key);
-
-        let mut message = vec![0u8; message_len];
-        fill_pseudorandom(&mut seed, &mut message);
-
-        let expected = sign(key, &message);
-        let mut context = Context::new(key);
-        let mut offset = 0;
-
-        while offset < message.len() {
-            let chunk_len = (next_pseudorandom(&mut seed) as usize % 71) + 1;
-            let end = (offset + chunk_len).min(message.len());
-            context.update(&message[offset..end]);
-            offset = end;
-        }
-
+fn rfc8439_vectors() {
+    let text = read_data("rfc8439_tests.txt");
+    let cases: Vec<_> = records(&text)
+        .into_iter()
+        .filter(|case| case.get("KIND") == Some("mac"))
+        .collect();
+    assert_eq!(cases.len(), 12);
+    for case in cases {
+        let key: [u8; 32] = case.bytes("KEY").try_into().unwrap();
+        let message = case.bytes("IN");
         assert_eq!(
-            context.finish().as_bytes(),
-            expected.as_bytes(),
-            "message_len={message_len}"
+            sign(key, &message).as_bytes().to_vec(),
+            case.bytes("TAG"),
+            "{message:02x?}"
         );
+        assert_eq!(reference(&key, &message).to_vec(), case.bytes("TAG"));
+    }
+}
+
+/// A message of whole blocks and one of two bytes.
+#[test]
+fn regression_vectors_of_boringssl_and_openssl() {
+    let text = read_data("poly1305_regression_tests.txt");
+    let cases = records(&text);
+    assert_eq!(cases.len(), 2);
+    for case in cases {
+        let key: [u8; 32] = case.bytes("KEY").try_into().unwrap();
+        let (message, tag) = (case.bytes("IN"), case.bytes("TAG"));
+        assert_eq!(sign(key, &message).as_bytes()[..], tag, "{message:02x?}");
+        let mut context = Context::new(key);
+        for byte in &message {
+            context.update(core::slice::from_ref(byte));
+        }
+        assert_eq!(context.finish().as_bytes()[..], tag, "{message:02x?}");
+        let tag = Tag(tag.try_into().unwrap());
+        assert_eq!(verify(key, &message, &tag), Ok(()));
+    }
+}
+
+/// Bytes that are often 0x00 or 0xff, which gives long carries.
+fn edgy(rng: &mut TestRng, out: &mut [u8]) {
+    for chunk in out.chunks_mut(4) {
+        match rng.below(4) {
+            0 => chunk.fill(0),
+            1 | 2 => chunk.fill(0xff),
+            _ => rng.fill(chunk),
+        }
     }
 }
 
 #[test]
-fn differential_against_slow_reference_formula() {
-    // The reference below is intentionally slow and structurally different from
-    // the production 5x26 backend, so it catches mistakes shared patterns might
-    // otherwise hide.
-    let mut seed = 0x1234_5678_9abc_def0u64;
-
-    for message_len in (0..=256).chain([511, 512, 513, 1023, 1024, 2048, 2049]) {
-        let mut key_bytes = [0u8; KEY_LEN];
-        fill_pseudorandom(&mut seed, &mut key_bytes);
-
-        let mut message = vec![0u8; message_len];
-        fill_pseudorandom(&mut seed, &mut message);
-
-        assert_eq!(
-            sign(key_bytes, &message).as_bytes(),
-            &reference_poly1305(&key_bytes, &message),
-            "message_len={message_len}"
-        );
+fn every_length_matches_the_reference() {
+    let mut rng = TestRng::new(11);
+    for len in (0..=300).chain([1023, 1024, 1025, 2200]) {
+        let (mut key, mut message) = ([0; 32], std::vec![0; len]);
+        rng.fill(&mut key);
+        rng.fill(&mut message);
+        assert_eq!(sign(key, &message).0, reference(&key, &message), "{len}");
+        edgy(&mut rng, &mut key);
+        edgy(&mut rng, &mut message);
+        assert_eq!(sign(key, &message).0, reference(&key, &message), "{len}");
     }
-}
-
-#[test]
-fn detects_message_changes() {
-    // This is a basic regression guard that message bytes actually feed the
-    // authenticator state; it is not a collision-resistance test.
-    let key = [9u8; KEY_LEN];
-
-    assert_ne!(
-        sign(key, b"message").as_bytes(),
-        sign(key, b"messagf").as_bytes()
+    // Everything at its largest value.
+    assert_eq!(
+        sign([0xff; 32], &[0xff; 1600]).0,
+        reference(&[0xff; 32], &[0xff; 1600])
     );
 }
 
+/// Every pair of cuts of short messages and random cuts of longer ones.
 #[test]
-fn portable_dispatch_matches_reference_backend() {
-    // The public entry point must produce exactly the reference backend result.
-    let mut seed = 0xfedc_ba98_7654_3210u64;
-
-    for message_len in (0..=192).chain([255, 256, 257, 511, 512, 1024, 4096]) {
-        let mut key = [0u8; KEY_LEN];
-        fill_pseudorandom(&mut seed, &mut key);
-
-        let mut message = vec![0u8; message_len];
-        fill_pseudorandom(&mut seed, &mut message);
-
-        assert_eq!(
-            sign(key, &message).as_bytes(),
-            &super::portable::sign(&key, &message),
-            "message_len={message_len}"
-        );
-    }
-}
-
-fn fill_pseudorandom(seed: &mut u64, out: &mut [u8]) {
-    for byte in out {
-        *byte = (next_pseudorandom(seed) >> 56) as u8;
-    }
-}
-
-fn next_pseudorandom(seed: &mut u64) -> u64 {
-    *seed ^= *seed << 13;
-    *seed ^= *seed >> 7;
-    *seed ^= *seed << 17;
-    *seed
-}
-
-fn reference_poly1305(key: &[u8; KEY_LEN], message: &[u8]) -> [u8; TAG_LEN] {
-    // Use three little-endian 64-bit limbs for the 130-bit field instead of the
-    // production 5x26 representation. Independence matters more than speed here.
-    let mut r = le_bytes_to_limbs(&key[..16]);
-    r[0] &= 0x0fff_fffc_0fff_ffff;
-    r[1] &= 0x0fff_fffc_0fff_fffc;
-    r[2] &= 0x0000_0000_0fff_fffc;
-
-    let mut acc = [0u64; 3];
-    for block in message.chunks(16) {
-        let mut n = le_bytes_to_limbs(block);
-        set_bit(&mut n, block.len() * 8);
-        acc = add_mod(acc, n);
-        acc = mul_mod(acc, r);
-    }
-
-    let pad = le_bytes_to_limbs(&key[16..32]);
-    limbs_to_16(add_128(acc, pad))
-}
-
-fn le_bytes_to_limbs(input: &[u8]) -> [u64; 3] {
-    let mut out = [0u64; 3];
-    for (index, &byte) in input.iter().enumerate() {
-        out[index / 8] |= u64::from(byte) << ((index % 8) * 8);
-    }
-    out
-}
-
-fn limbs_to_16(input: [u64; 3]) -> [u8; TAG_LEN] {
-    let mut out = [0u8; TAG_LEN];
-    for (index, byte) in out.iter_mut().enumerate() {
-        *byte = (input[index / 8] >> ((index % 8) * 8)) as u8;
-    }
-    out
-}
-
-fn set_bit(value: &mut [u64; 3], bit: usize) {
-    value[bit / 64] |= 1u64 << (bit % 64);
-}
-
-fn add_mod(left: [u64; 3], right: [u64; 3]) -> [u64; 3] {
-    conditional_sub_p(add(left, right))
-}
-
-fn add_128(left: [u64; 3], right: [u64; 3]) -> [u64; 3] {
-    let (word0, carry0) = left[0].overflowing_add(right[0]);
-    let (word1, carry1) = left[1].overflowing_add(right[1]);
-    let (word1, carry2) = word1.overflowing_add(u64::from(carry0));
-    [
-        word0,
-        word1,
-        left[2] + right[2] + u64::from(carry1) + u64::from(carry2),
-    ]
-}
-
-fn add(left: [u64; 3], right: [u64; 3]) -> [u64; 3] {
-    let (word0, carry0) = left[0].overflowing_add(right[0]);
-    let (word1, carry1) = left[1].overflowing_add(right[1]);
-    let (word1, carry2) = word1.overflowing_add(u64::from(carry0));
-    let word2 = left[2] + right[2] + u64::from(carry1) + u64::from(carry2);
-    [word0, word1, word2]
-}
-
-fn mul_mod(left: [u64; 3], right: [u64; 3]) -> [u64; 3] {
-    reduce_wide(mul_wide(left, right))
-}
-
-fn mul_wide(left: [u64; 3], right: [u64; 3]) -> [u64; 6] {
-    // Schoolbook multiplication by scanning bits is deliberately simple. This
-    // function runs only in tests, so clarity beats performance.
-    let mut out = [0u64; 6];
-    for bit in 0..130 {
-        if ((right[bit / 64] >> (bit % 64)) & 1) == 1 {
-            add_shifted(&mut out, left, bit);
-        }
-    }
-    out
-}
-
-fn add_shifted(out: &mut [u64; 6], value: [u64; 3], shift: usize) {
-    let word_shift = shift / 64;
-    let bit_shift = shift % 64;
-    let mut carry = 0u128;
-
-    for (index, &word) in value.iter().enumerate() {
-        let shifted = if bit_shift == 0 {
-            u128::from(word)
-        } else {
-            u128::from(word) << bit_shift
-        };
-        let out_index = word_shift + index;
-        let low = shifted & u128::from(u64::MAX);
-        let high = shifted >> 64;
-        let sum = u128::from(out[out_index]) + low + carry;
-        out[out_index] = sum as u64;
-        carry = (sum >> 64) + high;
-    }
-
-    let mut out_index = word_shift + 3;
-    while carry != 0 {
-        let sum = u128::from(out[out_index]) + (carry & u128::from(u64::MAX));
-        out[out_index] = sum as u64;
-        carry = (carry >> 64) + (sum >> 64);
-        out_index += 1;
-    }
-}
-
-fn reduce_wide(input: [u64; 6]) -> [u64; 3] {
-    // Bitwise long division keeps reduction independent from the production
-    // carry chain and final conditional subtraction.
-    let mut remainder = [0u64; 3];
-    for bit in (0..384).rev() {
-        shift_left_one(&mut remainder);
-        if wide_bit(input, bit) {
-            remainder[0] |= 1;
-        }
-        remainder = conditional_sub_p(remainder);
-    }
-    remainder
-}
-
-fn shift_left_one(value: &mut [u64; 3]) {
-    let carry0 = value[0] >> 63;
-    let carry1 = value[1] >> 63;
-    value[0] <<= 1;
-    value[1] = (value[1] << 1) | carry0;
-    value[2] = ((value[2] << 1) | carry1) & 0x7;
-}
-
-fn wide_bit(input: [u64; 6], bit: usize) -> bool {
-    ((input[bit / 64] >> (bit % 64)) & 1) == 1
-}
-
-fn conditional_sub_p(value: [u64; 3]) -> [u64; 3] {
-    match cmp_130(value, P1305) {
-        core::cmp::Ordering::Less => value,
-        _ => sub(value, P1305),
-    }
-}
-
-fn cmp_130(left: [u64; 3], right: [u64; 3]) -> core::cmp::Ordering {
-    for index in (0..3).rev() {
-        let left_word = if index == 2 {
-            left[index] & 0x7
-        } else {
-            left[index]
-        };
-        let right_word = if index == 2 {
-            right[index] & 0x7
-        } else {
-            right[index]
-        };
-        match left_word.cmp(&right_word) {
-            core::cmp::Ordering::Equal => {}
-            ordering => return ordering,
-        }
-    }
-    core::cmp::Ordering::Equal
-}
-
-fn sub(left: [u64; 3], right: [u64; 3]) -> [u64; 3] {
-    let (word0, borrow0) = left[0].overflowing_sub(right[0]);
-    let (word1, borrow1) = left[1].overflowing_sub(right[1]);
-    let (word1, borrow2) = word1.overflowing_sub(u64::from(borrow0));
-    let word2 = left[2] - right[2] - u64::from(borrow1) - u64::from(borrow2);
-    [word0, word1, word2]
-}
-
-/// The 64-bit (44-bit limb, two-block) scalar backend against the 5x26 reference on
-/// worst-case limb values: an all-ones key (largest clamped `r`, pad forcing the final
-/// carry), all-ones and all-zero messages, odd and even block counts (pair loop plus single
-/// block) and random update partitions.
-#[test]
-fn wide_context_matches_reference_on_extreme_values() {
-    let mut seed = 0x5eed_u64;
-    for key in [[0xffu8; KEY_LEN], [0u8; KEY_LEN], {
-        let mut key = [0xffu8; KEY_LEN];
-        key[16..].fill(0);
-        key
-    }] {
-        for fill in [0x00u8, 0xff] {
-            for message_len in [0usize, 1, 15, 16, 17, 31, 32, 33, 48, 64, 65, 1000, 4097] {
-                let message = vec![fill; message_len];
-                let expected = super::portable::sign(&key, &message);
+fn any_split_gives_the_same_tag() {
+    let mut rng = TestRng::new(12);
+    let key: [u8; 32] = core::array::from_fn(|_| rng.next_u64() as u8);
+    let message = rng.bytes(2200);
+    for len in [0, 1, 15, 16, 17, 31, 32, 33, 50, 67] {
+        let expected = sign(key, &message[..len]).0;
+        for first in 0..=len {
+            for second in first..=len {
                 let mut context = Context::new(key);
-                let mut rest = &message[..];
-                while !rest.is_empty() {
-                    let mut step = [0u8; 1];
-                    fill_pseudorandom(&mut seed, &mut step);
-                    let take = (usize::from(step[0]) % 70).min(rest.len());
-                    context.update(&rest[..take]);
-                    rest = &rest[take..];
-                }
-                assert_eq!(context.finish().as_bytes(), &expected, "len {message_len}");
-                assert_eq!(sign(key, &message).as_bytes(), &expected);
+                context.update(&message[..first]);
+                context.update(&message[first..second]);
+                context.update(&message[second..len]);
+                assert_eq!(context.finish().0, expected, "{len}: {first}, {second}");
             }
+        }
+    }
+    let expected = sign(key, &message).0;
+    for max_chunk in [1, 5, 16, 33, 100, 1000] {
+        let mut context = Context::new(key);
+        let mut at = 0;
+        for take in rng.partition(message.len(), max_chunk) {
+            context.update(&message[at..at + take]);
+            at += take;
+        }
+        assert_eq!(context.finish().0, expected, "{max_chunk}");
+    }
+}
+
+/// Runs the same check on both representations, whatever the width of the target.
+macro_rules! arithmetic_tests {
+    ($module:ident, $word:ty, $words:literal) => {
+        mod $module {
+            use super::super::$module::{FULL_BLOCK, Multiplier, Sum, tag};
+            use super::*;
+
+            fn value(sum: Sum) -> BigUint {
+                sum.iter().rev().fold(BigUint::ZERO, |value, &word| {
+                    (value << <$word>::BITS) + word
+                })
+            }
+
+            fn sum_of(value: &BigUint) -> Sum {
+                let mask = BigUint::from(<$word>::MAX);
+                core::array::from_fn(|i| {
+                    let word = (value >> (i * <$word>::BITS as usize)) & &mask;
+                    word.try_into().unwrap()
+                })
+            }
+
+            /// The accumulator at every bound that the comments in the module name.
+            #[test]
+            fn one_block_is_right_from_any_accumulator() {
+                let p = (BigUint::from(1u8) << 130) - 5u8;
+                let mut rng = TestRng::new(13);
+                for round in 0..20_000 {
+                    let (mut r, mut block, mut low) = ([0xff; 16], [0xff; 16], [0xff; 16]);
+                    let mut high = 4;
+                    let mut top = FULL_BLOCK;
+                    if round > 0 {
+                        edgy(&mut rng, &mut r);
+                        edgy(&mut rng, &mut block);
+                        edgy(&mut rng, &mut low);
+                        high = rng.below(5) as u8;
+                        top = rng.below(2) as $word;
+                    }
+                    let start = BigUint::from_bytes_le(&low) + (BigUint::from(high) << 128);
+                    let end = Multiplier::new(&r).absorb(sum_of(&start), &block, top);
+                    assert!(end[$words] <= 4);
+
+                    let clamp = 0x0fff_fffc_0fff_fffc_0fff_fffc_0fff_ffffu128;
+                    let r = u128::from_le_bytes(r) & clamp;
+                    let block = BigUint::from_bytes_le(&block) + (BigUint::from(top) << 128);
+                    assert_eq!(value(end) % &p, (start + block) * r % &p);
+                }
+            }
+
+            /// The accumulator around 0, p, 2^130 and the largest value it can have.
+            #[test]
+            fn the_last_reduction_is_complete() {
+                let p = (BigUint::from(1u8) << 130) - 5u8;
+                let largest = (BigUint::from(5u8) << 128) - 1u8;
+                let mut values = std::vec![];
+                for offset in 0..20u8 {
+                    values.push(BigUint::from(offset));
+                    values.push(&p - offset);
+                    values.push(&p + offset);
+                    values.push((BigUint::from(1u8) << 128) - 10u8 + offset);
+                    values.push(&largest - offset);
+                }
+                for start in values {
+                    for pad in [0, 1, 5, u128::MAX, 1 << 127] {
+                        assert_eq!(
+                            tag(sum_of(&start), &pad.to_le_bytes()),
+                            low_bytes(&start % &p + pad),
+                            "{start}"
+                        );
+                    }
+                }
+            }
+        }
+    };
+}
+arithmetic_tests!(wide, u64, 2);
+arithmetic_tests!(narrow, u32, 4);
+
+#[test]
+fn verify_refuses_every_changed_bit() {
+    let (key, message) = ([0x42; 32], [7; 50]);
+    let tag = sign(key, &message);
+    assert_eq!(verify(key, &message, &tag), Ok(()));
+    for bit in 0..128 {
+        let mut wrong = tag;
+        wrong.0[bit / 8] ^= 1 << (bit % 8);
+        assert_eq!(verify(key, &message, &wrong), Err(VerifyError));
+    }
+    assert_eq!(verify(key, &message[1..], &tag), Err(VerifyError));
+    assert_eq!(verify([0x43; 32], &message, &tag), Err(VerifyError));
+}
+
+#[test]
+fn keys_have_one_length() {
+    assert!(Key::copy_from_slice(&[0; 31]).is_err());
+    assert!(Key::try_from(&[0; 33][..]).is_err());
+    let key = Key::copy_from_slice(&[5; 32]).unwrap();
+    assert_eq!(key.expose_bytes_for_tests(), &[5; 32]);
+}
+
+/// Without a block the sum is zero, and the tag is the second half of the key.
+#[test]
+fn an_empty_message_has_the_tag_s() {
+    let mut rng = TestRng::new(14);
+    for _ in 0..100 {
+        let key: [u8; 32] = core::array::from_fn(|_| rng.next_u64() as u8);
+        assert_eq!(sign(key, &[]).0, key[16..]);
+        assert_eq!(Context::new(key).finish().0, key[16..]);
+    }
+}
+
+#[test]
+fn long_messages_match_the_reference_whole_and_in_pieces() {
+    let mut rng = TestRng::new(15);
+    for round in 0..12 {
+        let mut key: [u8; 32] = core::array::from_fn(|_| rng.next_u64() as u8);
+        let len = 4096 + rng.below(30_000);
+        let mut message = rng.bytes(len);
+        match round % 4 {
+            0 => {}
+            1 => edgy(&mut rng, &mut message),
+            2 => {
+                edgy(&mut rng, &mut key);
+                edgy(&mut rng, &mut message);
+            }
+            _ => {
+                key.fill(0xff);
+                message.fill(0xff);
+            }
+        }
+        let expected = reference(&key, &message);
+        assert_eq!(sign(key, &message).0, expected, "{round}");
+        for max_chunk in [3, 40, 700, 20_000] {
+            let mut context = Context::new(key);
+            let mut rest = &message[..];
+            for take in rng.partition(message.len(), max_chunk) {
+                let (piece, later) = rest.split_at(take);
+                context.update(piece);
+                context.update(&[]);
+                rest = later;
+            }
+            assert!(rest.is_empty());
+            assert_eq!(context.finish().0, expected, "{round}, {max_chunk}");
         }
     }
 }

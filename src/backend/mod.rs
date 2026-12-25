@@ -61,6 +61,7 @@ pub enum Backend {
     /// or SSE2 and scalar kernels on x86_64, plus the AES-NI/`PCLMULQDQ`
     /// AES and AES-GCM, the SHA extension and the BMI2 P-256 and modular arithmetic kernels
     /// when CPUID reports them).
+    /// ChaCha20 and ChaCha20-Poly1305 have no baseline kernel on x86_64: they use portable code there.
     Baseline,
     /// Permit AVX2 and baseline kernels, and `VAES` with `VPCLMULQDQ` on YMM
     /// registers when present.

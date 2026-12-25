@@ -1,272 +1,259 @@
+use std::vec;
 use std::vec::Vec;
 
-use super::{CounterOverflow, KEY_LEN, NONCE_LEN, Nonce, apply_keystream, keystream_block};
+use super::*;
+use crate::test_util::{Record, TestRng, read_data, records};
 
-#[test]
-fn rfc_8439_block_function_vector() {
-    // RFC 8439 section 2.3.2 fixes the key, counter, nonce, and complete
-    // 64-byte block output. This catches word-order, endian, and diagonal-round
-    // mistakes in both portable and architecture backends.
-    let mut key = [0u8; KEY_LEN];
-    for (index, byte) in key.iter_mut().enumerate() {
-        *byte = index as u8;
-    }
-    let nonce = [
-        0x00, 0x00, 0x00, 0x09, 0x00, 0x00, 0x00, 0x4a, 0x00, 0x00, 0x00, 0x00,
-    ];
+fn cases(kind: &str, count: usize) -> Vec<Record> {
+    let cases: Vec<_> = records(&read_data("rfc8439_tests.txt"))
+        .into_iter()
+        .filter(|case| case.get("KIND") == Some(kind))
+        .collect();
+    assert_eq!(cases.len(), count, "{kind}");
+    cases
+}
 
-    assert_eq!(
-        keystream_block(key, 1, nonce),
-        [
-            0x10, 0xf1, 0xe7, 0xe4, 0xd1, 0x3b, 0x59, 0x15, 0x50, 0x0f, 0xdd, 0x1f, 0xa3, 0x20,
-            0x71, 0xc4, 0xc7, 0xd1, 0xf4, 0xc7, 0x33, 0xc0, 0x68, 0x03, 0x04, 0x22, 0xaa, 0x9a,
-            0xc3, 0xd4, 0x6c, 0x4e, 0xd2, 0x82, 0x64, 0x46, 0x07, 0x9f, 0xaa, 0x09, 0x14, 0xc2,
-            0xd7, 0x05, 0xd9, 0x8b, 0x02, 0xa2, 0xb5, 0x12, 0x9c, 0xd1, 0xde, 0x16, 0x4e, 0xb9,
-            0xcb, 0xd0, 0x83, 0xe8, 0xa2, 0x50, 0x3c, 0x4e,
-        ]
-    );
+fn array<const N: usize>(case: &Record, name: &str) -> [u8; N] {
+    case.bytes(name).try_into().unwrap()
+}
+
+fn counter(case: &Record) -> u32 {
+    case.get("COUNTER").unwrap().parse().unwrap()
 }
 
 #[test]
-fn rfc_8439_encryption_vector() {
-    // RFC 8439 section 2.4.2 exercises streaming across multiple blocks and a
-    // non-zero initial counter. The API is in-place, so the expected ciphertext
-    // is compared after XORing the plaintext buffer.
-    let key = [
-        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e,
-        0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d,
-        0x1e, 0x1f,
-    ];
-    let nonce = Nonce::new([
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x4a, 0x00, 0x00, 0x00, 0x00,
-    ]);
-    let mut buffer = b"Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.".to_vec();
-
-    apply_keystream(key, nonce, 1, &mut buffer).expect("counter range");
-
-    assert_eq!(
-        buffer,
-        [
-            0x6e, 0x2e, 0x35, 0x9a, 0x25, 0x68, 0xf9, 0x80, 0x41, 0xba, 0x07, 0x28, 0xdd, 0x0d,
-            0x69, 0x81, 0xe9, 0x7e, 0x7a, 0xec, 0x1d, 0x43, 0x60, 0xc2, 0x0a, 0x27, 0xaf, 0xcc,
-            0xfd, 0x9f, 0xae, 0x0b, 0xf9, 0x1b, 0x65, 0xc5, 0x52, 0x47, 0x33, 0xab, 0x8f, 0x59,
-            0x3d, 0xab, 0xcd, 0x62, 0xb3, 0x57, 0x16, 0x39, 0xd6, 0x24, 0xe6, 0x51, 0x52, 0xab,
-            0x8f, 0x53, 0x0c, 0x35, 0x9f, 0x08, 0x61, 0xd8, 0x07, 0xca, 0x0d, 0xbf, 0x50, 0x0d,
-            0x6a, 0x61, 0x56, 0xa3, 0x8e, 0x08, 0x8a, 0x22, 0xb6, 0x5e, 0x52, 0xbc, 0x51, 0x4d,
-            0x16, 0xcc, 0xf8, 0x06, 0x81, 0x8c, 0xe9, 0x1a, 0xb7, 0x79, 0x37, 0x36, 0x5a, 0xf9,
-            0x0b, 0xbf, 0x74, 0xa3, 0x5b, 0xe6, 0xb4, 0x0b, 0x8e, 0xed, 0xf2, 0x78, 0x5e, 0x42,
-            0x87, 0x4d,
-        ]
-    );
-}
-
-#[test]
-fn apply_keystream_is_its_own_inverse() {
-    // Stream ciphers decrypt by applying the same keystream again. This covers
-    // tail lengths that are not exact multiples of 64 bytes.
-    let key = [7u8; KEY_LEN];
-    let nonce = [3u8; NONCE_LEN];
-    let mut buffer = (0..137).map(|value| value as u8).collect::<Vec<_>>();
-    let original = buffer.clone();
-
-    apply_keystream(key, nonce, 9, &mut buffer).expect("first pass");
-    assert_ne!(buffer, original);
-    apply_keystream(key, nonce, 9, &mut buffer).expect("second pass");
-
-    assert_eq!(buffer, original);
-}
-
-#[test]
-fn rejects_counter_overflow() {
-    // Starting at the final 32-bit counter value permits exactly one block.
-    // Anything longer would repeat or wrap the block counter, so it is rejected.
-    let key = [0u8; KEY_LEN];
-    let nonce = [0u8; NONCE_LEN];
-    let mut one_block = [0u8; 64];
-    let mut too_long = [0u8; 65];
-
-    assert_eq!(
-        apply_keystream(key, nonce, u32::MAX, &mut one_block),
-        Ok(())
-    );
-    assert_eq!(
-        apply_keystream(key, nonce, u32::MAX, &mut too_long),
-        Err(CounterOverflow)
-    );
-}
-
-#[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
-#[test]
-fn aarch64_backend_matches_portable_block() {
-    // The public block function dispatches to the AArch64 backend in this cfg.
-    // Compare it directly against the portable source-of-truth for varied
-    // counters to catch vector lane rotation mistakes.
-    let key = [0x42u8; KEY_LEN];
-    let nonce = [0x24u8; NONCE_LEN];
-
-    for counter in [0, 1, 7, 256, u32::MAX] {
-        assert_eq!(
-            super::keystream_block(key, counter, nonce),
-            super::portable::block(&key, counter, &nonce)
+fn rfc8439_blocks_and_one_time_keys() {
+    for case in cases("block", 6) {
+        let block = keystream_block(
+            array::<32>(&case, "KEY"),
+            counter(&case),
+            array::<12>(&case, "NONCE"),
         );
+        assert_eq!(block.to_vec(), case.bytes("OUT"));
+    }
+    for case in cases("otk", 4) {
+        let block = keystream_block(array::<32>(&case, "KEY"), 0, array::<12>(&case, "NONCE"));
+        assert_eq!(block[..32].to_vec(), case.bytes("OUT"));
     }
 }
 
-#[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
 #[test]
-fn aarch64_stream_matches_portable_for_long_lengths() {
-    // The block-level test above is not enough for multiblock assembly:
-    // long-message dispatch uses separate xor4/xor5 kernels and counter
-    // handoff logic. These boundary lengths catch wrong round counts,
-    // feed-forward placement, and tail counter mistakes.
-    let key = [0x5au8; KEY_LEN];
-    let nonce = [0xa5u8; NONCE_LEN];
+fn rfc8439_streams() {
+    for case in cases("stream", 4) {
+        let mut data = case.bytes("IN");
+        let nonce = array::<12>(&case, "NONCE");
+        apply_keystream(array::<32>(&case, "KEY"), nonce, counter(&case), &mut data).unwrap();
+        assert_eq!(data, case.bytes("OUT"));
+    }
+}
 
-    for len in [
-        192, 256, 320, 384, 511, 512, 513, 576, 640, 704, 960, 1024, 1088, 1216, 1600, 4096,
-    ] {
-        let mut actual = (0..len).map(|value| value as u8).collect::<Vec<_>>();
-        let mut expected = actual.clone();
+#[test]
+fn xchacha_draft_vectors() {
+    for case in cases("hchacha", 1) {
+        let out = hchacha20(&array(&case, "KEY"), &array(&case, "NONCE"));
+        assert_eq!(out.to_vec(), case.bytes("OUT"));
+    }
+    for case in cases("xstream", 2) {
+        let nonce: [u8; 24] = array(&case, "NONCE");
+        let key = hchacha20(&array(&case, "KEY"), nonce[..16].try_into().unwrap());
+        let mut short = [0; 12];
+        short[4..].copy_from_slice(&nonce[16..]);
+        let mut data = case.bytes("IN");
+        apply_keystream(key, short, counter(&case), &mut data).unwrap();
+        assert_eq!(data, case.bytes("OUT"));
+    }
+}
 
-        super::asm::apply_keystream(&key, &nonce, 17, &mut actual);
-        for (block_index, chunk) in expected.chunks_mut(super::BLOCK_LEN).enumerate() {
-            let block = super::portable::block(&key, 17 + block_index as u32, &nonce);
-            for (byte, key_byte) in chunk.iter_mut().zip(block) {
-                *byte ^= key_byte;
-            }
+/// `chacha20` of RustCrypto as a black box.
+fn oracle(key: [u8; 32], nonce: [u8; 12], counter: u32, data: &mut [u8]) {
+    use ::chacha20::cipher::{KeyIvInit, StreamCipher, StreamCipherSeek};
+    let mut cipher = ::chacha20::ChaCha20::new(&key.into(), &nonce.into());
+    cipher.seek(u64::from(counter) * 64);
+    cipher.apply_keystream(data);
+}
+
+type Xor = fn(&State, &mut [u8]);
+
+/// Every kernel that this CPU can run, also those that the dispatch would not choose.
+fn kernels() -> Vec<(&'static str, Xor)> {
+    #[allow(unused_mut, reason = "not every target has a vector kernel")]
+    let mut kernels: Vec<(&'static str, Xor)> = vec![("scalar", portable::xor)];
+    #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
+    {
+        use super::aarch64::{Neon, Sve2};
+        if Neon::detect().is_some() {
+            kernels.push(("neon4", |state, data| {
+                kernel::xor::<4>(Neon::detect().unwrap(), &mut { *state }, data);
+            }));
+            kernels.push(("neon5", |state, data| {
+                kernel::xor::<5>(Neon::detect().unwrap(), &mut { *state }, data);
+            }));
+            kernels.push(("neon8", |state, data| {
+                kernel::xor::<8>(Neon::detect().unwrap(), &mut { *state }, data);
+            }));
+        }
+        if Sve2::detect().is_some() {
+            kernels.push(("sve2", |state, data| {
+                kernel::xor::<4>(Sve2::detect().unwrap(), &mut { *state }, data);
+            }));
+        }
+    }
+    #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+    {
+        use super::x86_64::{Avx2, Avx512Vl};
+        if Avx2::detect().is_some() {
+            kernels.push(("avx2", |state, data| {
+                kernel::xor(Avx2::detect().unwrap(), &mut { *state }, data);
+            }));
+        }
+        if Avx512Vl::detect().is_some() {
+            kernels.push(("avx512vl", |state, data| {
+                kernel::xor(Avx512Vl::detect().unwrap(), &mut { *state }, data);
+            }));
+        }
+    }
+    kernels
+}
+
+/// The kernel that the public functions choose.
+#[cfg(all(
+    feature = "asm",
+    not(feature = "portable"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+fn chosen() -> &'static str {
+    #[cfg(target_arch = "aarch64")]
+    use aarch64::Best;
+    #[cfg(target_arch = "x86_64")]
+    use x86_64::Best;
+    Best::detect().map_or("scalar", Best::name)
+}
+
+#[cfg(not(all(
+    feature = "asm",
+    not(feature = "portable"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+)))]
+fn chosen() -> &'static str {
+    "scalar"
+}
+
+/// Which kernels the tests compare and which one the public functions use. A passing test shows no
+/// output, so `scripts/kernels.py` runs this one by itself and says what it expects.
+#[test]
+fn kernels_under_test() {
+    let names: Vec<_> = kernels().iter().map(|(name, _)| *name).collect();
+    let found = std::format!("{} of {}", chosen(), names.join(" "));
+    std::println!("kernels under test: {found}");
+    if let Ok(expected) = std::env::var("ROCK_EXPECTED_KERNELS") {
+        assert_eq!(found, expected);
+    }
+}
+
+/// Every length for every kernel, at every alignment in turn, with guard bytes on both sides.
+#[test]
+fn every_length_matches_the_oracle_in_every_kernel() {
+    let kernels = kernels();
+    let mut rng = TestRng::new(21);
+    let key: [u8; 32] = core::array::from_fn(|_| rng.next_u64() as u8);
+    let nonce: [u8; 12] = core::array::from_fn(|_| rng.next_u64() as u8);
+    let plain = rng.bytes(2300);
+    for len in 0..=2200 {
+        let start = len % 67;
+        let counter = len as u32 * 0x0001_0101;
+        let mut expected = plain[..len].to_vec();
+        oracle(key, nonce, counter, &mut expected);
+
+        for (name, xor) in &kernels {
+            let mut data = plain[..len].to_vec();
+            xor(&initial_state(&key, counter, &nonce), &mut data);
+            assert_eq!(data, expected, "{name}, {len}");
         }
 
-        assert_eq!(actual, expected, "length {len}");
+        let mut data = vec![0xee; start + len + 70];
+        data[start..start + len].copy_from_slice(&plain[..len]);
+        apply_keystream(key, nonce, counter, &mut data[start..start + len]).unwrap();
+        assert_eq!(data[start..start + len], expected, "{len}");
+        assert!(data[..start].iter().all(|&byte| byte == 0xee));
+        assert!(data[start + len..].iter().all(|&byte| byte == 0xee));
     }
 }
 
-#[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
+/// The counter may reach `u32::MAX` and not wrap to 0, which would repeat the keystream.
 #[test]
-fn aarch64_xor8_matches_portable_for_long_lengths() {
-    // The 512-byte case exercises exactly one 2-scalar-plus-6-NEON group;
-    // larger sizes exercise counter advancement across repeated groups.
-    let key = [0x33u8; KEY_LEN];
-    let nonce = [0xccu8; NONCE_LEN];
-
-    for len in [512, 513, 1024, 1536, 4096] {
-        let mut actual = (0..len).map(|value| value as u8).collect::<Vec<_>>();
-        let mut expected = actual.clone();
-
-        super::asm::apply_keystream_xor8_for_tests(&key, &nonce, 29, &mut actual);
-        for (block_index, chunk) in expected.chunks_mut(super::BLOCK_LEN).enumerate() {
-            let block = super::portable::block(&key, 29 + block_index as u32, &nonce);
-            for (byte, key_byte) in chunk.iter_mut().zip(block) {
-                *byte ^= key_byte;
-            }
+fn the_counter_ends_at_its_largest_value() {
+    let (key, nonce) = ([3; 32], [4; 12]);
+    for blocks in 1..=40u32 {
+        let first = u32::MAX - (blocks - 1);
+        let mut data = vec![0; blocks as usize * 64];
+        apply_keystream(key, nonce, first, &mut data).unwrap();
+        for (step, block) in data.chunks(64).enumerate() {
+            assert_eq!(block, keystream_block(key, first + step as u32, nonce));
         }
-
-        assert_eq!(actual, expected, "length {len}");
-    }
-}
-
-#[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
-#[test]
-fn x86_64_backend_matches_portable_block() {
-    // x86_64 currently keeps the public one-block function on the portable
-    // backend while streaming uses the SSE2 four-block kernel. Keep this direct
-    // check anyway so future x86_64 block dispatch changes cannot silently
-    // diverge from the source-of-truth block function.
-    let key = [0x42u8; KEY_LEN];
-    let nonce = [0x24u8; NONCE_LEN];
-
-    for counter in [0, 1, 7, 256, u32::MAX] {
+        let mut data = vec![9; blocks as usize * 64 + 1];
         assert_eq!(
-            super::keystream_block(key, counter, nonce),
-            super::portable::block(&key, counter, &nonce)
+            apply_keystream(key, nonce, first, &mut data),
+            Err(CounterOverflow)
         );
+        assert!(data.iter().all(|&byte| byte == 9), "left unchanged");
     }
+    assert_eq!(apply_keystream(key, nonce, u32::MAX, &mut []), Ok(()));
 }
 
-#[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
 #[test]
-fn x86_64_stream_matches_portable_for_long_lengths() {
-    // The x86_64 streaming backend processes complete four-block groups with
-    // SSE2 and then falls back to portable tail blocks. These lengths cover
-    // exact groups, partial tails, and counter handoff after many groups.
-    let key = [0x5au8; KEY_LEN];
-    let nonce = [0xa5u8; NONCE_LEN];
+fn keys_have_one_length() {
+    assert!(Key::copy_from_slice(&[0; 31]).is_err());
+    assert!(Key::try_from(&[0; 33][..]).is_err());
+    assert!(Key::copy_from_slice(&[0; 32]).is_ok());
+}
 
-    for len in [
-        0, 1, 63, 64, 65, 192, 255, 256, 257, 319, 320, 511, 512, 768, 1024, 1600, 4096,
-    ] {
-        let mut actual = (0..len).map(|value| value as u8).collect::<Vec<_>>();
-        let mut expected = actual.clone();
-
-        super::asm::apply_keystream(&key, &nonce, 17, &mut actual);
-        for (block_index, chunk) in expected.chunks_mut(super::BLOCK_LEN).enumerate() {
-            let block = super::portable::block(&key, 17 + block_index as u32, &nonce);
-            for (byte, key_byte) in chunk.iter_mut().zip(block) {
-                *byte ^= key_byte;
+/// Every length up to 13 blocks from several counters, the last one of which leaves room for just
+/// these blocks, against single blocks.
+#[test]
+fn a_stream_is_its_blocks_one_after_the_other() {
+    let mut rng = TestRng::new(22);
+    let (key, nonce) = ([0x5a; 32], [0xc3; 12]);
+    let plain = rng.bytes(832);
+    for first in [0, 1, 7, 0x7fff_fffb, 0x8000_0000, u32::MAX - 12] {
+        let mut expected = plain.clone();
+        for (step, chunk) in expected.chunks_mut(64).enumerate() {
+            let block = keystream_block(key, first + step as u32, nonce);
+            chunk.iter_mut().zip(block).for_each(|(byte, k)| *byte ^= k);
+        }
+        for len in 0..=832 {
+            for (name, xor) in kernels() {
+                let mut data = plain[..len].to_vec();
+                xor(&initial_state(&key, first, &nonce), &mut data);
+                assert!(data == expected[..len], "{name}, {first}, {len}");
             }
+            let mut data = plain[..len].to_vec();
+            apply_keystream(key, nonce, first, &mut data).unwrap();
+            assert!(data == expected[..len], "{first}, {len}");
         }
-
-        assert_eq!(actual, expected, "length {len}");
-    }
-}
-
-#[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
-#[test]
-fn x86_64_xor4_matches_portable_for_long_lengths() {
-    // Directly exercise the four-block SSE2 boundary without relying on the
-    // production tiler. The 256-byte case is exactly one SIMD group; larger
-    // lengths catch repeated groups and portable cleanup of non-group tails.
-    let key = [0x33u8; KEY_LEN];
-    let nonce = [0xccu8; NONCE_LEN];
-
-    for len in [256, 257, 512, 768, 1024, 1536, 4096] {
-        let mut actual = (0..len).map(|value| value as u8).collect::<Vec<_>>();
-        let mut expected = actual.clone();
-
-        super::asm::apply_keystream_xor4_for_tests(&key, &nonce, 29, &mut actual);
-        for (block_index, chunk) in expected.chunks_mut(super::BLOCK_LEN).enumerate() {
-            let block = super::portable::block(&key, 29 + block_index as u32, &nonce);
-            for (byte, key_byte) in chunk.iter_mut().zip(block) {
-                *byte ^= key_byte;
-            }
-        }
-
-        assert_eq!(actual, expected, "length {len}");
     }
 }
 
 #[test]
-fn every_short_length_matches_single_blocks() {
-    let key: [u8; KEY_LEN] = core::array::from_fn(|index| 0xc5 ^ (index as u8).wrapping_mul(29));
-    let nonce: [u8; NONCE_LEN] = core::array::from_fn(|index| 0x3a ^ index as u8);
-    // The last start leaves exactly the 13 blocks that the longest buffer needs, so the kernels
-    // run past the end of the counter.
-    for start in [0, 1, 0x7fff_fffe, u32::MAX - 12] {
-        let expected: Vec<u8> = (0..13)
-            .flat_map(|block| super::portable::block(&key, start + block, &nonce))
-            .collect();
-        for len in 0..=expected.len() {
-            let mut actual = std::vec![0u8; len];
-            apply_keystream(key, nonce, start, &mut actual).unwrap();
-            assert_eq!(actual, expected[..len], "start {start} length {len}");
+fn applying_twice_restores_the_input() {
+    let mut rng = TestRng::new(23);
+    for len in [0, 16, 63, 64, 65, 320, 511, 1350, 4096, 100_003] {
+        let (key, plain) = (rng.bytes(32), rng.bytes(len));
+        let nonce: [u8; 12] = core::array::from_fn(|_| rng.next_u64() as u8);
+        let counter = rng.next_u64() as u32 >> 1;
+        let mut data = plain.clone();
+        for round in 0..2 {
+            let key = Key::copy_from_slice(&key).unwrap();
+            apply_keystream(key, nonce, counter, &mut data).unwrap();
+            assert_eq!(data == plain, round == 1 || len == 0, "{len}, {round}");
         }
-        assert_eq!(keystream_block(key, start, nonce), expected[..64]);
     }
 }
 
-/// A CPU with AVX2 does not run the SSE2 kernel for four blocks, and a test on it would not
-/// notice; the SSE2 one has its own test above.
-#[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
 #[test]
-fn four_block_kernels_agree() {
-    let mut rng = crate::test_util::TestRng::new(0x666f_7572_626c_6b73);
-    for round in 0..200u32 {
-        let key: [u8; KEY_LEN] = rng.bytes(KEY_LEN).try_into().unwrap();
-        let nonce: [u8; NONCE_LEN] = rng.bytes(NONCE_LEN).try_into().unwrap();
-        let counter = round.wrapping_sub(2).wrapping_mul(0x0101_0101);
-        let mut wide: [u8; 256] = rng.bytes(256).try_into().unwrap();
-        let mut narrow = wide;
-        super::asm::xor_four(&key, &nonce, counter, &mut wide);
-        super::asm::apply_keystream_xor4_for_tests(&key, &nonce, counter, &mut narrow);
-        assert_eq!(wide, narrow, "round {round}");
-    }
+fn a_page_matches_the_oracle() {
+    let mut data = vec![0x33; 4096];
+    let mut expected = data.clone();
+    oracle([8; 32], [9; 12], 5, &mut expected);
+    apply_keystream([8; 32], [9; 12], 5, &mut data).unwrap();
+    assert_eq!(data, expected);
 }

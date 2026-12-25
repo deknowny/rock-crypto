@@ -124,6 +124,8 @@ Primary goals:
   noisy: produced assembly reviews, reference-implementation comparisons,
   constant-time caveats, benchmark caveats, and historical findings.
 - Name audit files after the related module or primitive, for example
-  `audit/poly1305.md` for `src/poly1305/`.
+  `audit/sha2.md` for `src/sha2/`. `audit/chacha20.md` and `audit/poly1305.md` describe
+  code that was removed: whoever works on the present one should not read them, nor that code in the history, so that it stays
+  independent.
 - Rust docstrings should link or point to the audit file when the longer context
   matters, but they should not duplicate the full audit narrative.

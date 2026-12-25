@@ -93,6 +93,25 @@ jobs:
         run: grep -m1 -E '^(flags|Features)' /proc/cpuinfo || true
       - name: cargo test
         run: cargo test --locked $FLAGS
+      - name: ChaCha20 kernels that were tested
+        run: cargo test --locked $FLAGS --lib kernels_under_test -- --nocapture
+
+  kernels:
+    # The test above runs the best kernel of its machine through the public functions. Here every
+    # other one takes its place in turn, and the job fails if a kernel was not tested that should be.
+    if: github.event.pull_request.draft != true
+    name: every ChaCha20 kernel on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - run: python3 -I scripts/kernels.py
 
   macos:
     if: github.event.pull_request.draft != true
@@ -162,6 +181,62 @@ jobs:
           persist-credentials: false
       - run: rustup target add ${{ matrix.target }}
       - run: cargo check --locked --lib --target ${{ matrix.target }} ${{ matrix.flags }}
+
+  vectors:
+    # The vectors of RFC 8439 on every kind of target: the program needs none of the oracles in C.
+    if: github.event.pull_request.draft != true
+    name: RFC 8439 vectors on ${{ matrix.target }}
+    runs-on: ${{ matrix.os || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    env:
+      NIGHTLY: nightly-2026-12-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+          # 32-bit, and 64-bit big-endian, interpreted by Miri.
+          - target: i686-unknown-linux-gnu
+            miri: true
+          - target: s390x-unknown-linux-gnu
+            miri: true
+          - target: wasm32-wasip1
+    defaults:
+      run:
+        working-directory: ct-check
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - if: matrix.miri
+        run: rustup toolchain install "$NIGHTLY" --profile minimal --component miri,rust-src
+      - if: matrix.miri
+        run: cargo "+$NIGHTLY" miri run --target ${{ matrix.target }} --bin vectors
+      - if: matrix.miri
+        run: cargo "+$NIGHTLY" miri run --target ${{ matrix.target }} --bin vectors --features portable
+      - if: ${{ !matrix.miri }}
+        run: rustup target add ${{ matrix.target }}
+      - if: ${{ !matrix.miri }}
+        run: cargo build --target ${{ matrix.target }} --bin vectors
+      - if: ${{ !matrix.miri }}
+        run: cargo build --target ${{ matrix.target }} --bin vectors --features portable --target-dir target/portable
+      - if: matrix.target != 'wasm32-wasip1' && !matrix.miri
+        run: |
+          target/${{ matrix.target }}/debug/vectors
+          target/portable/${{ matrix.target }}/debug/vectors
+      - if: matrix.target == 'wasm32-wasip1'
+        run: |
+          cat > run.mjs <<'END'
+          import { readFile } from 'node:fs/promises';
+          import { WASI } from 'node:wasi';
+          const wasi = new WASI({ version: 'preview1', args: ['vectors'], env: {} });
+          const module = await WebAssembly.compile(await readFile(process.argv[2]));
+          process.exitCode = wasi.start(await WebAssembly.instantiate(module, wasi.getImportObject()));
+          END
+          node run.mjs target/wasm32-wasip1/debug/vectors.wasm
+          node run.mjs target/portable/wasm32-wasip1/debug/vectors.wasm
 
   no-std:
     if: github.event.pull_request.draft != true
@@ -234,7 +309,7 @@ jobs:
     if: always()
     permissions:
       actions: read
-    needs: [private-data, fmt, benchmarks, test, macos, clippy, cross-check, no-std, msrv, docs, deny]
+    needs: [private-data, fmt, benchmarks, test, kernels, macos, clippy, cross-check, vectors, no-std, msrv, docs, deny]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

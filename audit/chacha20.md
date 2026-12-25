@@ -1,5 +1,9 @@
 # ChaCha20 Audit Notes
 
+> **This describes the former code, which was removed on 2026-12-25.** It stays as the record of how that code came
+> about, including the study of other implementations. The present implementation was written anew from the specifications: see
+> [chacha20-rfc.md](chacha20-rfc.md). File names, numbers and plans below refer to the old one.
+
 ## Scope
 
 `src/chacha20` implements RFC 8439 ChaCha20 with a 256-bit key, 96-bit nonce,

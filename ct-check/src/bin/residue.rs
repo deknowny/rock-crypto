@@ -20,17 +20,23 @@ use rock::{
 };
 
 const DEPTH: usize = 256 * 1024;
+/// The far end of the stack that is looked at, where the search for the deepest used byte does not begin:
+/// [`copy_stack`] itself writes there when it makes its frame, more with Rust 1.89 on AArch64 than with others.
+const FAR_END: usize = 4096;
 const REGISTERS: usize = 32 * 16;
 
 static FAILED: AtomicBool = AtomicBool::new(false);
 
-const LENGTHS: [usize; 12] = [0, 16, 100, 127, 128, 255, 256, 300, 511, 512, 1350, 3001];
+const LENGTHS: [usize; 18] = [
+    0, 16, 65, 100, 127, 128, 200, 255, 256, 300, 320, 321, 511, 512, 577, 1100, 1350, 3001,
+];
 /// The length for the operation, which cannot capture it.
 static LEN: AtomicUsize = AtomicUsize::new(0);
 
 #[inline(never)]
 fn paint() {
-    let mut area = [MaybeUninit::<u8>::uninit(); DEPTH];
+    // A little deeper than what is copied, because the two frames differ.
+    let mut area = [MaybeUninit::<u8>::uninit(); DEPTH + FAR_END];
     for byte in &mut area {
         // SAFETY: a valid place of the array.
         unsafe { std::ptr::write_volatile(byte.as_mut_ptr(), 0xa5) };
@@ -91,9 +97,12 @@ fn holds(window: &[u8], piece: &[u8]) -> bool {
 
 /// How many 8-byte pieces of `secret` are present in `memory`.
 fn pieces(memory: &[u8], secret: &[u8]) -> usize {
+    // Most of the stack still has the paint, and the keystream of a message is a long secret.
+    let written = |window: &&[u8]| window.iter().any(|&byte| byte != 0xa5);
+    let windows: Vec<&[u8]> = memory.windows(8).filter(written).collect();
     secret
         .chunks_exact(8)
-        .filter(|piece| memory.windows(8).any(|window| holds(window, piece)))
+        .filter(|piece| windows.iter().any(|window| holds(window, piece)))
         .count()
 }
 
@@ -124,6 +133,12 @@ fn run(operation: fn(&[u8], &mut Vec<u8>), input: &[u8], result: &mut Vec<u8>) {
     black_box(&mut gap);
 }
 
+/// With the argument `chacha` only ChaCha20 and Poly1305 are checked.
+fn skipped(name: &str) -> bool {
+    let only_chacha = std::env::args().nth(1).is_some_and(|only| only == "chacha");
+    only_chacha && !name.contains("chacha") && !name.contains("poly1305")
+}
+
 /// `operation` gets the secret and the place for its result, both on the heap.
 fn check(name: &str, secret: &[u8], operation: fn(&[u8], &mut Vec<u8>)) {
     check_part(name, secret, secret, operation);
@@ -131,6 +146,9 @@ fn check(name: &str, secret: &[u8], operation: fn(&[u8], &mut Vec<u8>)) {
 
 /// The same when only `part` of the operation's input is secret.
 fn check_part(name: &str, input: &[u8], part: &[u8], operation: fn(&[u8], &mut Vec<u8>)) {
+    if skipped(name) {
+        return;
+    }
     let operation = black_box(operation);
     let mut stack = vec![0u8; DEPTH];
     let mut registers = Box::new([0u8; REGISTERS]);
@@ -170,6 +188,9 @@ const RETURN_ADDRESS: usize = 8;
 ///   for. A constant in the crate could shrink by the difference unnoticed, as long as it still covers
 ///   what this build uses.
 fn check_depth(name: &str, input: &[u8], cleared: usize, operation: fn(&[u8], &mut Vec<u8>)) {
+    if skipped(name) {
+        return;
+    }
     let operation = black_box(operation);
     let mut stack = vec![0u8; DEPTH];
     // The input is also the message of the operations that work in place.
@@ -180,8 +201,10 @@ fn check_depth(name: &str, input: &[u8], cleared: usize, operation: fn(&[u8], &m
     copy_stack(&mut stack);
     // The deepest byte comes first. On x86_64 functions with large frames, as here for the copy,
     // write eight zeros to every page, which do not count.
-    let used = stack.windows(16).position(|bytes| !bytes.contains(&0xa5));
-    let used = used.unwrap_or(DEPTH);
+    let used = stack[FAR_END..]
+        .windows(16)
+        .position(|bytes| !bytes.contains(&0xa5));
+    let used = used.map_or(DEPTH, |used| FAR_END + used);
     let mut at = None;
     let mut zeros = 0;
     for (index, &byte) in stack.iter().enumerate().skip(used) {
@@ -302,11 +325,15 @@ fn with_pads(key: &[u8]) -> Vec<u8> {
         .collect()
 }
 
-/// The key of Poly1305, and `r` in the limbs of 44 bits that the 64-bit code uses.
+/// The key of Poly1305, and what the code computes from its first half: the clamped `r` in two words
+/// `r0` and `r1` of 64 bits, `5 r1 / 4`, and `r` in limbs of 44 bits, a common form.
 fn with_limbs(key: &[u8]) -> Vec<u8> {
     let r = u128::from_le_bytes(key[..16].try_into().unwrap());
     let r = r & 0x0fff_fffc_0fff_fffc_0fff_fffc_0fff_ffff;
     let mut out = key.to_vec();
+    out.extend_from_slice(&r.to_le_bytes());
+    let r1 = (r >> 64) as u64;
+    out.extend_from_slice(&(r1 / 4 * 5).to_le_bytes());
     for limb in [r, r >> 44, r >> 88] {
         out.extend_from_slice(&(limb as u64 & 0xfff_ffff_ffff).to_le_bytes());
     }
@@ -338,8 +365,119 @@ fn with_message_key(key: &[u8]) -> Vec<u8> {
     [key, &message_key, &with_limbs(&block[..32])].concat()
 }
 
+/// The keystream for `len` bytes from the counter 1 on. One byte of plaintext reveals as much of it, so it
+/// is as secret as the message.
+fn keystream(key: &[u8], nonce: [u8; 12], len: usize) -> Vec<u8> {
+    let blocks = 1..=len.div_ceil(64) as u32;
+    let mut out: Vec<u8> = blocks
+        .flat_map(|counter| chacha20::keystream_block(HeapKey(key), counter, nonce))
+        .collect();
+    out.truncate(len);
+    out
+}
+
+/// What ChaCha20 and Poly1305 clear, less a KiB for what comes after the clearing, see [`check_depth`].
+/// Poly1305 clears only 768 bytes.
+const CHACHA_CLEARED: usize = 3072;
+const POLY_CLEARED: usize = 512;
+/// The same for the AEADs, up to 320 bytes and above.
+const SHORT_CLEARED: usize = if cfg!(target_arch = "x86_64") {
+    2048
+} else {
+    LONG_CLEARED
+};
+const LONG_CLEARED: usize = 3584;
+
+type Operation = fn(&[u8], &mut Vec<u8>);
+
+/// Operations of ChaCha20-Poly1305 on the message in `out`. The keys of [`HeapKey`] are not used up here.
+const AEAD: [(&str, Operation); 4] = [
+    ("chacha20poly1305 seal", |s, out| {
+        let key = chapoly::Key::copy_from_slice(&s[..32]);
+        let nonce = chapoly::Nonce::new([1; 12]);
+        let _ = black_box(
+            &key.as_ref()
+                .unwrap()
+                .seal_in_place_detached(nonce, b"aad", out),
+        );
+    }),
+    ("chacha20poly1305 open", |s, out| {
+        let key = chapoly::Key::copy_from_slice(&s[..32]);
+        let nonce = chapoly::Nonce::new([1; 12]);
+        let tag = chapoly::Tag::new([0; 16]);
+        let _ = black_box(
+            &key.as_ref()
+                .unwrap()
+                .open_in_place_detached(nonce, b"aad", out, &tag),
+        );
+    }),
+    ("xchacha20poly1305 seal", |s, out| {
+        let key = xchapoly::Key::copy_from_slice(&s[..32]);
+        let _ = black_box(
+            &key.as_ref()
+                .unwrap()
+                .seal_in_place_detached(&[1; 24], b"aad", out),
+        );
+    }),
+    ("xchacha20poly1305 open", |s, out| {
+        let key = xchapoly::Key::copy_from_slice(&s[..32]);
+        let tag = xchapoly::Tag::new([0; 16]);
+        let key = key.as_ref().unwrap();
+        let _ = black_box(&key.open_in_place_detached(&[1; 24], b"aad", out, &tag));
+    }),
+];
+
+/// How deep ChaCha20 and Poly1305 clear. The message has 32 bytes for the key at its start.
+fn chacha_depths() {
+    for len in LENGTHS.into_iter().filter(|&len| len >= 32) {
+        let message = secret(len);
+        let cleared = if len <= 320 {
+            SHORT_CLEARED
+        } else {
+            LONG_CLEARED
+        };
+        for (name, operation) in AEAD {
+            check_depth(&format!("{name} {len}"), &message, cleared, operation);
+        }
+        check_depth(
+            &format!("chacha20 {len}"),
+            &message,
+            CHACHA_CLEARED,
+            |s, out| {
+                let done = chacha20::apply_keystream(HeapKey(&s[..32]), [1; 12], 1, out);
+                let _ = black_box(&done);
+            },
+        );
+        check_depth(
+            &format!("poly1305 sign {len}"),
+            &message,
+            POLY_CLEARED,
+            |s, _| {
+                black_box(poly1305::sign(HeapKey(&s[..32]), s));
+            },
+        );
+    }
+    check_depth(
+        "chacha20 keystream block",
+        &secret(32),
+        CHACHA_CLEARED,
+        |s, _| {
+            black_box(&chacha20::keystream_block(HeapKey(s), 1, [1; 12]));
+        },
+    );
+    check_depth("hchacha20", &secret(32), CHACHA_CLEARED, |s, _| {
+        black_box(&chacha20::hchacha20(s.try_into().unwrap(), &[1; 16]));
+    });
+}
+
 fn main() {
     print_cpu();
+    if std::env::var_os("RESIDUE_STACK_USE").is_some() {
+        // For a build that clears almost nothing, `--cfg rock_check_only_stack_use`: the first number is
+        // what the operation itself used, with 512 bytes for `run`. This judges nothing.
+        chacha_depths();
+        return;
+    }
     // The search itself has to work.
     let probe = secret(32);
     let mut stack = vec![0u8; DEPTH];
@@ -527,9 +665,16 @@ fn main() {
         black_box(chacha20::hchacha20(s.try_into().unwrap(), &[1; 16]));
     });
     let key = secret(32);
-    check_part("poly1305 sign", &key, &with_limbs(&key), |s, _| {
-        black_box(poly1305::sign(HeapKey(s), &[7; 100]));
-    });
+    chacha_depths();
+    // The tag of an empty message is the second half of the key, so it would be found as a result.
+    for len in [1, 16, 100, 1000] {
+        LEN.store(len, Ordering::Relaxed);
+        let name = format!("poly1305 sign {len}");
+        check_part(&name, &key, &with_limbs(&key), |s, _| {
+            let message = &[7; 1000][..LEN.load(Ordering::Relaxed)];
+            black_box(poly1305::sign(HeapKey(s), message));
+        });
+    }
     check_part(
         "poly1305 context dropped",
         &key,
@@ -713,7 +858,15 @@ fn main() {
                 out.clear();
             },
         );
-        check(&format!("chacha20 {len}"), &secret(32), |s, out| {
+        // The nonce of XChaCha20 leaves `[0, 0, 0, 0, 1, ...]` for the inner cipher.
+        let mut inner_nonce = [1; 12];
+        inner_nonce[..4].fill(0);
+        let stream = keystream(&key, [1; 12], len);
+        let both = [&both[..], &stream].concat();
+        let inner_stream = keystream(&with_message_key[32..64], inner_nonce, len);
+        let with_message_key = [&with_message_key[..], &inner_stream].concat();
+        let with_stream = [&key[..], &stream].concat();
+        check_part(&format!("chacha20 {len}"), &key, &with_stream, |s, out| {
             out.resize(LEN.load(Ordering::Relaxed), 7);
             chacha20::apply_keystream(HeapKey(s), [1; 12], 1, out).unwrap();
             out.clear();

@@ -17,6 +17,7 @@
 //! The portable backend avoids secret-dependent branches and table lookups in
 //! block arithmetic. Message length and streaming chunk boundaries are treated as
 //! public: loops and partial-block handling may branch on those values.
+//! `audit/poly1305-rfc.md` has the derivation and the sources.
 //!
 //! # Zeroization
 //!
@@ -24,27 +25,29 @@
 //! compiler fences from `crate::zeroize`. This prevents the wipe stores
 //! themselves from being optimized away, but it does not erase register copies,
 //! stack spills, moved temporaries, or caller-owned key material.
-//!
-//! Longer reference-comparison, produced-assembly, and backend roadmap notes
-//! live in `audit/poly1305.md`.
 
 use core::fmt;
 
 use crate::zeroize;
 
-mod portable;
-#[cfg(target_pointer_width = "64")]
-mod wide;
-
-#[cfg(not(target_pointer_width = "64"))]
-use portable as scalar;
-/// The scalar backend: 44-bit limbs with 128-bit products on 64-bit targets,
-/// 26-bit limbs elsewhere (the 5x26 code stays the differential-test oracle).
-#[cfg(target_pointer_width = "64")]
-use wide as scalar;
-
+#[cfg(any(test, not(target_pointer_width = "64")))]
+pub(crate) mod narrow;
 #[cfg(test)]
 mod tests;
+#[cfg(any(test, target_pointer_width = "64"))]
+pub(crate) mod wide;
+
+#[cfg(not(target_pointer_width = "64"))]
+pub(crate) use narrow as limbs;
+#[cfg(target_pointer_width = "64")]
+pub(crate) use wide as limbs;
+
+/// Stack that the functions here use, overwritten afterwards.
+const WORK_STACK: usize = if cfg!(rock_check_only_stack_use) {
+    128
+} else {
+    768
+};
 
 /// Length in bytes of a Poly1305 one-time key.
 ///
@@ -194,17 +197,18 @@ pub fn sign<K>(key: K, message: &[u8]) -> Tag
 where
     K: Into<Key>,
 {
-    let key = key.into();
+    let key: Key = key.into();
     let _clear = zeroize::ClearStack::<WORK_STACK>;
-    sign_core(&key.0, message)
+    sign_inner(&key, message)
 }
 
-/// Stack that one call uses, overwritten afterwards.
-const WORK_STACK: usize = 1024;
-
 #[inline(never)]
-fn sign_core(key: &[u8; KEY_LEN], message: &[u8]) -> Tag {
-    Tag(scalar::sign(key, message))
+fn sign_inner(key: &Key, message: &[u8]) -> Tag {
+    let mut state = State::new(&key.0);
+    let (blocks, rest) = message.as_chunks();
+    state.blocks(blocks);
+    state.last(rest);
+    Tag(state.tag())
 }
 
 /// Verifies that `expected` is the Poly1305 tag for `message` under `key`.
@@ -226,90 +230,195 @@ where
     }
 }
 
-/// Incremental Poly1305 authenticator state.
+/// The authenticator between two blocks: `r`, the accumulator and `s`. Secret, and without a `Drop`
+/// of its own: the owner wipes it or the stack.
+pub(crate) struct State {
+    r: limbs::Multiplier,
+    sum: limbs::Sum,
+    pad: [u8; 16],
+}
+
+impl State {
+    #[inline(always)]
+    pub(crate) fn new(key: &[u8; KEY_LEN]) -> Self {
+        let (mut r, mut pad) = ([0; 16], [0; 16]);
+        r.copy_from_slice(&key[..16]);
+        pad.copy_from_slice(&key[16..]);
+        Self {
+            r: limbs::Multiplier::new(&r),
+            sum: Default::default(),
+            pad,
+        }
+    }
+
+    /// Absorbs whole blocks.
+    #[inline]
+    pub(crate) fn blocks(&mut self, blocks: &[[u8; 16]]) {
+        let (r, mut sum) = (self.r, self.sum);
+        for block in blocks {
+            sum = r.absorb(sum, block, limbs::FULL_BLOCK);
+        }
+        self.sum = sum;
+    }
+
+    /// Absorbs the end of a message, less than a block, as RFC 8439, section 2.5, says.
+    #[inline]
+    fn last(&mut self, rest: &[u8]) {
+        if !rest.is_empty() {
+            let mut block = [0; 16];
+            block[..rest.len()].copy_from_slice(rest);
+            block[rest.len()] = 1;
+            self.sum = self.r.absorb(self.sum, &block, 0);
+        }
+    }
+
+    /// Absorbs bytes and the zeros that fill the last block, as the AEAD does.
+    #[inline]
+    pub(crate) fn padded(&mut self, bytes: &[u8]) {
+        let (blocks, rest) = bytes.as_chunks();
+        self.blocks(blocks);
+        if !rest.is_empty() {
+            let mut block = [0; 16];
+            block[..rest.len()].copy_from_slice(rest);
+            self.blocks(&[block]);
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn tag(&self) -> [u8; TAG_LEN] {
+        limbs::tag(self.sum, &self.pad)
+    }
+}
+
+/// Whole blocks that are absorbed `PER_ROUND` at a time between the rounds of a ChaCha20 kernel.
+#[cfg(all(
+    feature = "asm",
+    not(feature = "portable"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+pub(crate) struct Beside<'a, const PER_ROUND: usize> {
+    r: limbs::Multiplier,
+    sum: limbs::Sum,
+    blocks: &'a [[u8; 16]],
+}
+
+#[cfg(all(
+    feature = "asm",
+    not(feature = "portable"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+impl<'a, const PER_ROUND: usize> Beside<'a, PER_ROUND> {
+    #[inline(always)]
+    pub(crate) fn new(state: &State, blocks: &'a [[u8; 16]]) -> Self {
+        Self {
+            r: state.r,
+            sum: state.sum,
+            blocks,
+        }
+    }
+
+    /// Absorbs what is left and updates `state`.
+    #[inline(always)]
+    pub(crate) fn finish(self, state: &mut State) {
+        state.sum = self.sum;
+        state.blocks(self.blocks);
+    }
+}
+
+#[cfg(all(
+    feature = "asm",
+    not(feature = "portable"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+impl<const PER_ROUND: usize> crate::chacha20::kernel::Side for Beside<'_, PER_ROUND> {
+    #[inline(always)]
+    fn round(&mut self, _: usize) {
+        if let Some((now, later)) = self.blocks.split_first_chunk::<PER_ROUND>() {
+            for block in now {
+                self.sum = self.r.absorb(self.sum, block, limbs::FULL_BLOCK);
+            }
+            self.blocks = later;
+        }
+    }
+}
+
+/// Incremental Poly1305 authenticator state for one message under one key.
 ///
-/// A `Context` processes one message for one [`Key`]. It buffers partial blocks
-/// internally and returns a [`Tag`] when consumed by [`Context::finish`].
-///
-/// The context owns derived key material and the accumulator. It should not be
-/// cloned or reused for another message.
-pub struct Context(scalar::Context);
+/// It buffers partial blocks and returns a [`Tag`] when [`Context::finish`] consumes it. It owns
+/// secret state: no `Clone`, no `Debug`, wiped on drop.
+pub struct Context {
+    state: State,
+    /// The start of a block that is not complete, `used < 16` bytes long.
+    buffer: [u8; 16],
+    used: usize,
+}
 
 impl Context {
-    /// Starts a Poly1305 computation with a one-time `key`.
-    ///
-    /// The key must not be reused with any other message. The constructor
-    /// immediately clamps `r` in the backend state and copies the additive pad.
-    /// The original key object is consumed and best-effort zeroized on drop.
-    // Not inlined, here and in `finish`: that can put more copies of the state in the caller.
-    #[inline(never)]
+    /// Starts a computation with a one-time `key`, which must not be used for another message.
     #[must_use]
     pub fn new<K>(key: K) -> Self
     where
         K: Into<Key>,
     {
-        let key = key.into();
+        let key: Key = key.into();
         let _clear = zeroize::ClearStack::<WORK_STACK>;
-        Self::new_inner(&key)
+        Self::start(&key)
     }
 
-    /// [`Self::new`] for the AEAD, which overwrites its stack itself.
     #[inline(never)]
-    pub(crate) fn new_inner(key: &Key) -> Self {
-        Self(scalar::Context::new(&key.0))
+    fn start(key: &Key) -> Self {
+        Self {
+            state: State::new(&key.0),
+            buffer: [0; 16],
+            used: 0,
+        }
     }
 
-    /// Adds message bytes to the authenticator.
-    ///
-    /// Input length and call boundaries are public. The accumulated message
-    /// contents are processed without secret-dependent table lookups or branches
-    /// in the portable backend.
-    ///
-    /// Calling `update` any number of times is equivalent to concatenating the
-    /// inputs and authenticating them with [`sign`].
+    /// Adds message bytes. Any split of the message into calls gives the same tag.
     pub fn update(&mut self, input: &[u8]) {
         let _clear = zeroize::ClearStack::<WORK_STACK>;
-        self.update_core(input);
+        self.update_inner(input);
     }
 
     #[inline(never)]
-    fn update_core(&mut self, input: &[u8]) {
-        self.0.update(input);
+    fn update_inner(&mut self, mut input: &[u8]) {
+        if self.used > 0 {
+            let free = &mut self.buffer[self.used..];
+            let (start, rest) = input.split_at(input.len().min(free.len()));
+            free[..start.len()].copy_from_slice(start);
+            self.used += start.len();
+            if self.used < 16 {
+                return;
+            }
+            self.state.blocks(&[self.buffer]);
+            input = rest;
+        }
+        let (blocks, rest) = input.as_chunks();
+        self.state.blocks(blocks);
+        self.buffer[..rest.len()].copy_from_slice(rest);
+        self.used = rest.len();
     }
 
-    /// [`Self::update`] for the AEAD, which overwrites its stack itself.
-    #[inline]
-    pub(crate) fn update_inner(&mut self, input: &[u8]) {
-        self.0.update(input);
-    }
-
-    /// Whole block pairs for a kernel that interleaves Poly1305 with a cipher.
-    #[cfg(all(
-        feature = "asm",
-        not(feature = "portable"),
-        target_pointer_width = "64",
-        any(target_arch = "aarch64", target_arch = "x86_64")
-    ))]
-    pub(crate) fn pairs(&mut self) -> wide::Pairs<'_> {
-        wide::Pairs::new(&mut self.0)
-    }
-
-    /// Finishes authentication and returns the Poly1305 tag.
-    ///
-    /// This consumes the context so the same one-time key state cannot be
-    /// accidentally finalized twice through this API. The compiler may keep a copy of the moved
-    /// context on the caller's stack; [`sign`] leaves none.
-    #[inline(never)]
+    /// Returns the tag of the message.
     #[must_use]
     pub fn finish(mut self) -> Tag {
         let _clear = zeroize::ClearStack::<WORK_STACK>;
         self.finish_inner()
     }
 
-    /// [`Self::finish`] for the AEAD, which overwrites its stack itself. Takes a reference, because
-    /// a move leaves a copy. The context is of no use after this.
     #[inline(never)]
-    pub(crate) fn finish_inner(&mut self) -> Tag {
-        Tag(self.0.finish())
+    fn finish_inner(&mut self) -> Tag {
+        self.state.last(&self.buffer[..self.used]);
+        Tag(self.state.tag())
+    }
+}
+
+impl Drop for Context {
+    fn drop(&mut self) {
+        self.state.r.wipe();
+        limbs::wipe(&mut self.state.sum);
+        zeroize::bytes(&mut self.state.pad);
+        zeroize::bytes(&mut self.buffer);
+        zeroize::usize(&mut self.used);
     }
 }

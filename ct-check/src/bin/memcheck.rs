@@ -8,6 +8,8 @@
 //! valgrind --suppressions=public-values.supp target/release/memcheck
 //! ```
 //!
+//! With the argument `chacha` only ChaCha20 and Poly1305 are checked.
+//!
 //! Some outcomes are public by design: a key is out of range, a tag is wrong, a shared secret is
 //! zero. Each operation states how many such jumps it makes, and any other number is a failure: a
 //! tag comparison that is one jump must not become a chain of them.
@@ -19,7 +21,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use rock::aead::{aes_gcm, chacha20poly1305 as aead, xchacha20poly1305 as xaead};
 use rock::aes::{Aes256, modes};
 use rock::sha2::{Sha256, Sha384, Sha512};
-use rock::{blake3, dh, ecdh, ecdsa, ed25519, hkdf, hmac, mlkem, rsa_raw, srp, x25519};
+use rock::{
+    blake3, chacha20, dh, ecdh, ecdsa, ed25519, hkdf, hmac, mlkem, poly1305, rsa_raw, srp, x25519,
+};
 
 /// Valgrind's client request: a sequence of instructions without effect on a real processor.
 #[allow(unused_variables)]
@@ -63,19 +67,46 @@ fn errors() -> u64 {
 static FAILED: AtomicBool = AtomicBool::new(false);
 
 /// Runs one operation on `N` secret bytes; `public` is its number of jumps on public outcomes.
-fn check<const N: usize, T>(name: &str, public: u64, operation: impl Fn(&[u8; N]) -> T) {
+fn check<const N: usize, T>(name: &str, public: u64, operation: impl FnMut(&[u8; N]) -> T) {
+    check_between(name, public..=public, operation);
+}
+
+/// [`check`] when the number of public jumps depends on the compiler.
+fn check_between<const N: usize, T>(
+    name: &str,
+    public: std::ops::RangeInclusive<u64>,
+    mut operation: impl FnMut(&[u8; N]) -> T,
+) {
+    if skipped(name) {
+        return;
+    }
     let secret = black_box([0x42; N]);
     let before = errors();
     hide(&secret);
     let result = operation(&secret);
     reveal(&result);
-    judge(name, public, errors() - before);
+    judge_between(name, public, errors() - before);
+}
+
+fn skipped(name: &str) -> bool {
+    let only_chacha = std::env::args().nth(1).is_some_and(|only| only == "chacha");
+    only_chacha && !name.contains("chacha") && !name.contains("poly1305")
 }
 
 fn judge(name: &str, public: u64, found: u64) {
-    let verdict = if found == public { "ok" } else { "FAILED" };
-    println!("{name}: {found} reported, {public} expected: {verdict}");
-    if found != public {
+    judge_between(name, public..=public, found);
+}
+
+fn judge_between(name: &str, public: std::ops::RangeInclusive<u64>, found: u64) {
+    let good = public.contains(&found);
+    let verdict = if good { "ok" } else { "FAILED" };
+    let (least, most) = (public.start(), public.end());
+    if least == most {
+        println!("{name}: {found} reported, {least} expected: {verdict}");
+    } else {
+        println!("{name}: {found} reported, {least} to {most} expected: {verdict}");
+    }
+    if !good {
         FAILED.store(true, Ordering::Relaxed);
     }
 }
@@ -310,15 +341,62 @@ fn main() -> ExitCode {
             rock::sha3::sha3_256(s),
         )
     });
-    check("chacha20poly1305", 1, |s| {
-        let key = aead::Key::new(*s);
+    // Every way through the kernels: one block, the rows of x86_64 and the length after them, whole
+    // groups, and what is left of one. The message is secret as well.
+    for len in [0, 16, 64, 65, 200, 256, 257, 320, 321, 577, 1100, 1500] {
         let nonce = aead::Nonce::new([1; 12]);
-        let mut data = [7u8; 1500];
-        let tag = key.seal_in_place_detached(nonce, b"aad", &mut data);
-        let opened = key.open_in_place_detached(nonce, b"aad", &mut data, &tag.unwrap());
-        (data, opened)
+        let mut tag = aead::Tag::new([0; 16]);
+        let mut sealed = [0; 1500];
+        check(
+            &format!("chacha20poly1305 seal {len}"),
+            0,
+            |s: &[u8; 1532]| {
+                let (key, message) = s.split_first_chunk::<32>().unwrap();
+                sealed = message.try_into().unwrap();
+                let done =
+                    aead::Key::new(*key).seal_in_place_detached(nonce, b"aad", &mut sealed[..len]);
+                reveal(&done);
+                tag = done.unwrap();
+            },
+        );
+        // The ciphertext and the tag are public. So is whether the tag is right, and a short message
+        // needs it twice: to decrypt, and for the result. A compiler can join the two. The portable
+        // code does this at every length.
+        reveal(&sealed);
+        reveal(&tag);
+        for (name, tag) in [("open", tag), ("refuse", aead::Tag::new([0; 16]))] {
+            let name = format!("chacha20poly1305 {name} {len}");
+            check_between(&name, 1..=2, |s: &[u8; 32]| {
+                let mut data = sealed;
+                let key = aead::Key::new(*s);
+                let opened = key.open_in_place_detached(nonce, b"aad", &mut data[..len], &tag);
+                (data, opened)
+            });
+        }
+        check(&format!("chacha20 {len}"), 0, |s: &[u8; 1532]| {
+            let (key, message) = s.split_first_chunk::<32>().unwrap();
+            let mut data: [u8; 1500] = message.try_into().unwrap();
+            let done = chacha20::apply_keystream(*key, [1; 12], 1, &mut data[..len]);
+            (data, done)
+        });
+        check(&format!("poly1305 {len}"), 0, |s: &[u8; 1532]| {
+            let (key, message) = s.split_first_chunk::<32>().unwrap();
+            let mut context = poly1305::Context::new(*key);
+            context.update(&message[..len / 3]);
+            context.update(&message[len / 3..len]);
+            (
+                *poly1305::sign(*key, &message[..len]).as_bytes(),
+                *context.finish().as_bytes(),
+            )
+        });
+    }
+    check("chacha20 block and hchacha20", 0, |s: &[u8; 32]| {
+        (
+            chacha20::keystream_block(*s, 1, [1; 12]),
+            chacha20::hchacha20(s, &[1; 16]),
+        )
     });
-    check("xchacha20poly1305", 1, |s| {
+    check_between("xchacha20poly1305", 1..=2, |s: &[u8; 32]| {
         let key = xaead::Key::new(*s);
         let mut data = [7u8; 200];
         let tag = key.seal_in_place_detached(&[1; 24], b"aad", &mut data);
