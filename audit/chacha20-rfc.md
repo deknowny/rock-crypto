@@ -98,7 +98,7 @@ chosen with the lengths above.
 | Neoverse V3, NEON only (draft) | 0.70 / 0.73 | 0.95 / 0.79 | 0.94 / 0.87 | 0.93 / 0.91 |
 | Neoverse N2, SVE2 | 0.94 / 0.96 | 0.78 / 0.65 | 0.74 / 0.72 | 0.74 / 0.74 |
 | Neoverse N2, NEON only | 0.92 / 0.94 | 0.98 / 0.81 | 0.98 / 0.94 | 0.98 / 0.96 |
-| Apple M1 (virtual), NEON | 0.89 / 0.94 | 1.41 / 1.10 | 0.92 / 0.81 | 0.80 / 0.80 |
+| Apple M1 (virtual), NEON and `XAR` | 0.83 / 0.93 | 1.04 / 0.83 | 0.92 / 0.81 | 0.80 / 0.80 |
 | Xeon 8370C, AVX-512VL | 0.81 / 0.83 | 0.90 / 0.91 | 0.95 / 1.00 | 0.95 / 0.95 |
 | EPYC 9V45, AVX-512VL | 0.83 / 0.82 | 0.88 / 0.85 | 0.81 / 0.77 | 0.83 / 0.82 |
 | EPYC 7763, AVX2 | 0.98 / 0.98 | 1.01 / 1.02 | 0.97 / 1.02 | 0.97 / 0.96 |
@@ -113,7 +113,7 @@ The sizes that are weakest against ring:
 | | 128 B | 576 B |
 | --- | --- | --- |
 | Neoverse N2, NEON only | 1.20 / 1.23 | 0.99 / 0.86 |
-| Apple M1 (virtual), NEON | 1.45 / 1.49 | not measured |
+| Apple M1 (virtual), NEON and `XAR` | 1.03 / 1.08 | 1.34 / 0.88 |
 | EPYC 7763, AVX2 | 1.04 / 1.04 | 1.22 / 1.09 |
 
 The draft had four instructions more per block in the authenticator. The rows marked "before" are from the code before the changes of that
@@ -130,10 +130,19 @@ day for short messages. Of the Xeon 6975P-C only sealing was measured after them
 Clearing 3072 bytes takes 25 ns and 5120 bytes 40 ns on an EPYC 9V74, about 32 bytes per cycle, of 150 to 400 ns for messages of
 16 to 512 bytes. Only a smaller area would be faster. The other known reason why some sizes are still slower than ring on x86_64
 is that up to 320 bytes the authenticator runs after the keystream and not beside it. The comparison before the decryption costs opening 64 to 256 bytes 4 to 6 % on a Neoverse V3 and about 2 % on a Xeon.
-The numbers of the Apple M1 are all from before the kernel with `XAR` for 65 to 256 bytes, which has not been timed there yet.
-On a virtual Apple M1 messages of 16 and 64 bytes take 25 to 33 % less than before the changes. This crate was
-still slower than ring there from 128 to 320 bytes, most of all at 128 bytes (1.45 / 1.49) and when sealing 192 and 256 bytes (1.44 and
-1.41). Sealing 512 bytes takes 1.06 and opening 16 bytes 1.03.
+
+The changes for up to 64 bytes let messages of 16 and 64 bytes on a virtual Apple M1 take 25 to 33 % less time.
+
+The kernel with `XAR` on a virtual Apple M1 (run [51843943457](https://github.com/deknowny/rock-crypto/actions/runs/51843943457)), time divided by that of the code
+before it, sealing / opening. The other sizes measured, 16 bytes to 16 KiB, are within 0.4 %.
+
+| | 65 B | 128 B | 192 B | 256 B | 576 B | 640 B | 704 B | 768 B | 1088 B |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| as it is | 0.70 / 0.71 | 0.71 / 0.73 | 0.73 / 0.74 | 0.74 / 0.76 | 1.00 / 1.00 | 1.00 / 0.89 | 1.00 / 0.90 | 1.00 / 0.90 | 1.00 / 1.00 |
+| with `XAR` for every end of 1 to 4 blocks | 0.70 / 0.71 | 0.71 / 0.73 | 0.73 / 0.74 | 0.74 / 0.76 | 1.05 / 1.06 | 1.10 / 0.89 | 1.06 / 0.90 | 1.02 / 0.90 | 1.04 / 1.05 |
+
+There this crate is still slower than ring from 65 to 256 bytes when sealing (2 to 4 %), at 65 and 128 bytes when opening (8 to 9 %), and 16 (5 %), at 320 bytes
+(1.04 / 1.15) and when sealing 512 to 768 and 1088 bytes, most of all 576 (1.34).
 
 ## Constant time and memory
 
@@ -157,16 +166,19 @@ included, so the crate itself uses less. "X" is XChaCha20-Poly1305, which has th
 | X, 65 to 256 bytes, NEON with `XAR` | 2504 | 1528 | 2408 | 2504 | 3328 |
 | X, NEON, 5 blocks | 2188 | 2488 | 2880 | 3320 | 5120 |
 | X, NEON, 8 blocks, also after `XAR` | 3384 | 3032 | 4088 | 4200 | 5120 |
+| X, up to 64 bytes, Apple M1 | 1440 | 1076 | 1272 | 1528 | 2048 |
+| X, 65 to 256 bytes, `XAR`, Apple M1 | 2488 | 1576 | 2360 | 2504 | 3328 |
+| X, longer, Apple M1 | 3336 | 3128 | 4008 | 4200 | 5120 |
 | X, any length, SVE2 | 1688 | 1768 | 2600 | 2888 | 5120 |
 | ChaCha20, AVX2, the most of all kernels | 2984 | 1608 | 2900 | 3160 | 4096 |
 | Poly1305, x86_64 or AArch64, the greater | 360 | 288 | 360 | 432 | 768 |
 
-The rows for NEON and SVE2 are from Linux on a Neoverse N2 (run [51843946729](https://github.com/deknowny/rock-crypto/actions/runs/51843946729)),
-that with `XAR` too: Apple's own stack is measured on every run on macOS, and is not in this table.
+The other rows for NEON, `XAR` and SVE2 are from Linux on a Neoverse N2 (run [51843946729](https://github.com/deknowny/rock-crypto/actions/runs/51843946729)),
+those of the Apple M1 from macOS (run [51843943457](https://github.com/deknowny/rock-crypto/actions/runs/51843943457)).
 
-With fat LTO or Rust 1.89 the longer messages take up to 4424 bytes, those of up to 64 bytes with NEON up to 1552, and those of up to 256
-bytes with `XAR` up to 2696. The
-smallest margins are therefore 696 bytes for the AEADs, 592 for their short messages on x86_64, 496 on AArch64, 632 with `XAR`, 824 for ChaCha20 and 336 for
+With fat LTO or Rust 1.89 the longer messages take up to 4600 bytes (Apple; 4424 on Linux), those of up to 64 bytes with NEON up to 1576 (1552), and those of up to 256
+bytes with `XAR` up to 2696 on both. The
+smallest margins are therefore 520 bytes for the AEADs, 592 for their short messages on x86_64, 472 on AArch64, 632 with `XAR`, 824 for ChaCha20 and 336 for
 Poly1305. Another compiler can need more, which the check would show. Every public operation clears once: an area inside
 another one would start and end deeper. If the clearing is switched off for a test, the same search finds the key and
 nearly all of the keystream of a short message, for example 36 of 39 pieces for 200 bytes.
@@ -196,7 +208,9 @@ workflow: random keys and messages against fixed ones, at 64, 200, 320, 1350 and
 | SVE2, Neoverse N2, run [51757016062](https://github.com/deknowny/rock-crypto/actions/runs/51757016062) | 0.08 ns (opening 320) | 2.14 (sealing 4096, 0.07 ns) | 2.09 |
 | NEON with `XAR`, Neoverse N2, run [51829331871](https://github.com/deknowny/rock-crypto/actions/runs/51829331871) | 0.11 ns (sealing 4096) | 2.36 (sealing 4096), at 200 bytes 1.75 (0.04 ns) | 3.16 (sealing 200, 0.06 ns) |
 
-The first two runs were without 200 bytes.
+The first two runs were without 200 bytes. On an Apple M1 (run [51843943457](https://github.com/deknowny/rock-crypto/actions/runs/51843943457)) the largest |t| was 3.33 (sealing 200 bytes, 0.72 ns)
+and 2.16 for two equal inputs, over the faster half of the samples 4.15 (sealing 320 bytes) and 2.26. Both came from comparing two
+fixed inputs in one order, and with the other order there was nothing (0.94 and 0.31).
 Over the faster half of the samples the largest |t| was 3.81 with AVX-512VL (opening 64 bytes, 0.04 ns) and 3.13 for two equal inputs in
 these runs; on a Xeon 8370C two equal inputs reached 4.24 (run 51794340116).
 That is weaker than Memcheck. What
