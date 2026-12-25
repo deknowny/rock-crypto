@@ -87,10 +87,13 @@ every kernel.
 | Neoverse V3, NEON only (draft) | 0.70 / 0.73 | 0.95 / 0.79 | 0.94 / 0.87 | 0.93 / 0.91 |
 | Neoverse N2, SVE2 | 0.94 / 0.96 | 0.78 / 0.65 | 0.74 / 0.72 | 0.74 / 0.74 |
 | Neoverse N2, NEON only | 0.92 / 0.94 | 0.98 / 0.81 | 0.98 / 0.94 | 0.98 / 0.96 |
+| Apple M1 (virtual), NEON | 0.89 / 0.94 | 1.41 / 1.10 | 0.92 / 0.81 | 0.80 / 0.80 |
+| Xeon 8370C, AVX-512VL | 0.81 / 0.83 | 0.90 / 0.91 | 0.95 / 1.00 | 0.95 / 0.95 |
 | EPYC 9V45, AVX-512VL | 0.83 / 0.82 | 0.88 / 0.85 | 0.81 / 0.77 | 0.83 / 0.82 |
 | EPYC 7763, AVX2 | 0.98 / 0.98 | 1.01 / 1.02 | 0.97 / 1.02 | 0.97 / 0.96 |
+| Apple M1 (virtual), NEON, before | 1.28 / 1.24 | 1.44 / 1.11 | 0.92 / 0.88 | 0.80 / 0.79 |
 | Xeon 6975P-C, AVX-512VL, before | 1.04 / 1.03 | 1.19 / 1.16 | 0.95 / 1.05 | 0.96 / 0.95 |
-| Xeon 8370C, AVX-512VL, before | 1.00 / 1.02 | 1.07 / 1.08 | 1.04 / 1.13 | 1.02 / 1.02 |
+| Xeon 8370C, AVX-512VL, before | 1.02 / 1.02 | 1.08 / 1.08 | 1.05 / 1.14 | 1.02 / 1.02 |
 | EPYC 9V45, AVX-512VL, before | 0.98 / 0.98 | 1.02 / 1.03 | 0.94 / 0.92 | 0.91 / 0.90 |
 | EPYC 7763, AVX2, before | 1.14 / 1.15 | 1.17 / 1.20 | 1.03 / 1.17 | 1.02 / 1.01 |
 
@@ -99,10 +102,11 @@ The sizes that are weakest against ring:
 | | 128 B | 576 B |
 | --- | --- | --- |
 | Neoverse N2, NEON only | 1.20 / 1.23 | 0.99 / 0.86 |
+| Apple M1 (virtual), NEON | 1.46 / 1.50 | not measured |
 | EPYC 7763, AVX2 | 1.04 / 1.04 | 1.22 / 1.09 |
 
 The draft had four instructions more per block in the authenticator. The rows marked "before" are from the code before the changes of that
-day for short messages. No Xeon was measured after them. The changes are:
+day for short messages. The Xeon 6975P-C was not measured after them. The changes are:
 
 - Rows of the state that a kernel loads whole are no longer written word by word before, and neither is a partial block of the
   authenticator: the CPU cannot forward several stores to one load and waits until they are done. On an EPYC 9V74 this was 10 to
@@ -115,8 +119,8 @@ day for short messages. No Xeon was measured after them. The changes are:
 Clearing 3072 bytes takes 25 ns and 5120 bytes 40 ns on an EPYC 9V74, about 32 bytes per cycle, of 150 to 400 ns for messages of
 16 to 512 bytes. Only a smaller area would be faster. The other known reason why some sizes are still slower than ring on x86_64
 is that up to 320 bytes the authenticator runs after the keystream and not beside it. The comparison before the decryption costs opening 64 to 256 bytes 4 to 6 % on a Neoverse V3 and about 2 % on a Xeon.
-On a virtual Apple M1 sealing took 0.85 of the time of ring for 16 KiB, but 1.44 for 64 bytes, see `audit/benchmarks.md`; that was before
-the changes, and it was not measured since.
+On a virtual Apple M1 messages of 16 and 64 bytes take 25 to 33 % less than before the changes. From 128 to 320 bytes this crate
+is still slower than ring there, most of all when sealing 128 to 256 bytes (1.41 to 1.46).
 
 ## Constant time and memory
 
