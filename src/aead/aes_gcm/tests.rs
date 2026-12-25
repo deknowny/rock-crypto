@@ -273,6 +273,24 @@ fn hardware_and_portable_aead_agree() {
     }
 }
 
+/// The width that a key chooses. A passing test shows no output, so `scripts/kernels.py` runs this
+/// one by itself and says what it expects.
+#[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+#[test]
+fn gcm_width_under_test() {
+    use ghash::x86_64::{Key, Width};
+    let found = match Key::empty().map(|key| key.width()) {
+        None => "none",
+        Some(Width::Xmm) => "xmm",
+        Some(Width::Ymm) => "ymm",
+        Some(Width::Zmm) => "zmm",
+    };
+    std::println!("AES-GCM width under test: {found}");
+    if let Ok(expected) = std::env::var("ROCK_EXPECTED_WIDTH") {
+        assert_eq!(found, expected);
+    }
+}
+
 /// The registers the one-pass kernels can use on this CPU; `None` leaves the choice to the key.
 #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
 fn widths() -> Vec<Option<ghash::x86_64::Width>> {

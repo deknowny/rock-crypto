@@ -5,7 +5,7 @@
 //! AES and carry-less multiplication instructions, XORs, additions of the public counter and
 //! fixed shuffles; branches and addresses depend on lengths alone.
 
-#[cfg(not(miri))]
+#[cfg(all(not(miri), target_pointer_width = "64"))]
 use core::arch::asm;
 use core::arch::x86_64::{
     __m128i, __m256i, __m512i, _mm_add_epi32, _mm_aesenc_si128, _mm_aesenclast_si128,
@@ -30,17 +30,17 @@ const LANES: usize = 8;
 
 /// The byte order of [`reverse`] for both halves of a register, aligned for the operand of
 /// `PSHUFB`.
-#[cfg(not(miri))]
+#[cfg(all(not(miri), target_pointer_width = "64"))]
 #[repr(align(32))]
 struct Order([[u8; 16]; 2]);
 
-#[cfg(not(miri))]
+#[cfg(all(not(miri), target_pointer_width = "64"))]
 static REVERSE: Order = Order([[15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0]; 2]);
 
 /// The register of ciphertext that is multiplied in a middle round, or `LANES` for none: one in
 /// each of the rounds 1 to 8, also for AES-256, where spreading them over 13 rounds measured the
 /// same.
-#[cfg(not(miri))]
+#[cfg(all(not(miri), target_pointer_width = "64"))]
 const fn product(round: usize) -> usize {
     if round <= LANES { round - 1 } else { LANES }
 }
@@ -48,7 +48,7 @@ const fn product(round: usize) -> usize {
 /// One round for eight registers in an `asm!` block, with instructions for GHASH in the middle.
 /// From intrinsics the compiler makes code that takes one register after the other through all
 /// rounds, in which nearly every instruction waits for the one before.
-#[cfg(not(miri))]
+#[cfg(all(not(miri), target_pointer_width = "64"))]
 macro_rules! round128 {
     ($x:ident, $keys:ident, $round:expr, [$($line:literal),* $(,)?], [$($operands:tt)*]) => {
         asm!(
@@ -80,7 +80,7 @@ macro_rules! round128 {
 }
 
 /// [`round128`] for registers of 256 bits.
-#[cfg(not(miri))]
+#[cfg(all(not(miri), target_pointer_width = "64"))]
 macro_rules! round256 {
     ($x:ident, $keys:ident, $round:expr, [$($line:literal),* $(,)?], [$($operands:tt)*]) => {
         asm!(
@@ -303,7 +303,7 @@ fn encrypt<const R: usize, const N: usize>(round_keys: &RoundKeys, x: &mut [__m1
 }
 
 /// Encrypts or decrypts groups of eight blocks and absorbs their ciphertext: a block in each of
-/// the rounds 1 to 8, the reduction in round 9.
+/// the rounds 1 to 8, the reduction before the last round.
 #[inline(never)]
 #[target_feature(enable = "aes,pclmulqdq,ssse3")]
 fn groups128<const R: usize, const OPEN: bool>(
@@ -345,7 +345,7 @@ fn groups128<const R: usize, const OPEN: bool>(
             _mm_setzero_si128(),
             _mm_setzero_si128(),
         );
-        #[cfg(not(miri))]
+        #[cfg(all(not(miri), target_pointer_width = "64"))]
         middle_rounds!(R, ROUND, {
             if const { product(ROUND) == 0 } {
                 let first = y;
@@ -411,10 +411,11 @@ fn groups128<const R: usize, const OPEN: bool>(
                 unsafe { round128!(x, round_keys, ROUND, [], []) };
             }
         });
-        // Miri does not run assembly, so it checks the same accesses made with intrinsics. The
-        // assembly itself is covered by the tests at every width and by the inaccessible pages
-        // around the message in `memory`.
-        #[cfg(miri)]
+        // The same accesses made with intrinsics: for Miri, which does not run assembly, and for
+        // x86_64 with 32-bit pointers, where the upper half of a register with a pointer is
+        // undefined and the addresses in the assembly use all of it. The assembly itself is covered
+        // by the tests at every width and by the inaccessible pages around the message in `memory`.
+        #[cfg(any(miri, not(target_pointer_width = "64")))]
         {
             let mut acc = Acc { lo, mid, hi };
             middle_rounds!(R, ROUND, {
@@ -501,7 +502,7 @@ fn groups256<const R: usize, const OPEN: bool>(
             _mm256_setzero_si256(),
             _mm256_setzero_si256(),
         );
-        #[cfg(not(miri))]
+        #[cfg(all(not(miri), target_pointer_width = "64"))]
         middle_rounds!(R, ROUND, {
             if const { product(ROUND) == 0 } {
                 let first = _mm256_zextsi128_si256(y);
@@ -566,7 +567,7 @@ fn groups256<const R: usize, const OPEN: bool>(
             }
         });
         // As in `groups128`.
-        #[cfg(miri)]
+        #[cfg(any(miri, not(target_pointer_width = "64")))]
         {
             let mut acc = Acc256 { lo, mid, hi };
             middle_rounds!(R, ROUND, {

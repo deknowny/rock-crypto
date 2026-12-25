@@ -55,7 +55,8 @@ impl Key {
         }
         // `--cfg rock_gcm_width="xmm"` or `"ymm"` keeps the one-pass kernels narrower than the CPU
         // allows, to check and measure them on a machine with wider registers. Nothing sets it
-        // otherwise.
+        // otherwise. A misspelt value changes nothing and gives no error, so `scripts/kernels.py`
+        // compares the width with the one it expects.
         let width = if cfg!(rock_gcm_width = "xmm") {
             Width::Xmm
         } else if crate::cpu::vaes512() && !cfg!(rock_gcm_width = "ymm") {

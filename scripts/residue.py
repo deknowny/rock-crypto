@@ -22,7 +22,8 @@ PORTABLE = ["--no-default-features", "--features", "portable"]
 V4 = ["--config", 'build.rustflags=["-Ctarget-cpu=x86-64-v4"]']
 V4_FLAGS = {"avx512f", "avx512bw", "avx512cd", "avx512dq", "avx512vl"}
 KERNEL_FLAGS = {"avx512f", "avx512bw", "vaes", "vpclmulqdq"}
-# Name, optimization level, codegen units, link-time optimization, options (or `--cfg` and a kernel).
+# Name, optimization level, codegen units, link-time optimization, options (or `--cfg` and a kernel,
+# or `--width` and the registers of AES-GCM).
 SETTINGS = [
     ("default", "3", "16", "false", []),
     ("one unit", "3", "1", "false", []),
@@ -45,7 +46,7 @@ if platform.machine() == "x86_64":
     # A machine with wider registers gives the narrower AES-GCM kernels one group at most, and sealing
     # hashes from the second one on.
     for width in ("xmm", "ymm"):
-        options = ["--config", f"build.rustflags=['--cfg', 'rock_gcm_width=\"{width}\"']"]
+        options = ["--width", width]
         SETTINGS += [(width, "3", "16", "false", options), (f"{width}, level z", "z", "16", "false", options)]
 # The values of `rock_check_only_kernel` (src/cpu.rs) and what the CPU needs for them.
 if platform.machine() == "x86_64":
@@ -74,6 +75,9 @@ def build(setting):
     env = os.environ | {f"CARGO_PROFILE_RELEASE_{key}": value for key, value in profile.items()}
     if options[:1] == ["--cfg"]:
         env["RUSTFLAGS"] = f'--cfg rock_check_only_kernel="{options[1]}"'
+        options = []
+    if options[:1] == ["--width"]:
+        env["RUSTFLAGS"] = f'--cfg rock_gcm_width="{options[1]}"'
         options = []
     command = ["cargo", "build", "--quiet", "--release", "--jobs", "2", "--bin", "residue"]
     command += ["--target-dir", str(target(name)), *options]
@@ -114,7 +118,10 @@ def main():
             failed.append(name)
             continue
         only = ["chacha"] if options[:1] == ["--cfg"] else []
-        code = subprocess.run([target(name) / "release" / "residue", *only], stderr=subprocess.STDOUT).returncode
+        # The program fails if it was built for another width.
+        env = os.environ | ({"ROCK_EXPECTED_WIDTH": options[1]} if options[:1] == ["--width"] else {})
+        program = [target(name) / "release" / "residue", *only]
+        code = subprocess.run(program, env=env, stderr=subprocess.STDOUT).returncode
         print(f"exit code {code}")
         if code != 0:
             failed.append(name)
