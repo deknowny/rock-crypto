@@ -155,8 +155,8 @@ fn main() {
             bench(&format!("ring {name}-seal"), size, || {
                 let nonce = Nonce::assume_unique_for_key(nonce);
                 let data = black_box(&mut buffer);
-                black_box(key.seal_in_place_separate_tag(nonce, Aad::from(&aad), data))
-                    .expect("seal");
+                let tag = key.seal_in_place_separate_tag(nonce, Aad::from(&aad), data);
+                black_box(tag.expect("seal"));
             });
         }
     }
