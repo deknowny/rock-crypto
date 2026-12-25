@@ -143,6 +143,24 @@ fn main() {
         });
     }
 
+    // ring on the same machine, for the ratios in README.md.
+    for (name, algorithm, key) in [
+        ("aes128gcm", &ring::aead::AES_128_GCM, &[0x42u8; 32][..16]),
+        ("aes256gcm", &ring::aead::AES_256_GCM, &[0x42; 32][..]),
+    ] {
+        use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey};
+        let key = LessSafeKey::new(UnboundKey::new(algorithm, key).expect("key"));
+        for &size in &sizes {
+            let mut buffer = vec![0x5au8; size];
+            bench(&format!("ring {name}-seal"), size, || {
+                let nonce = Nonce::assume_unique_for_key(nonce);
+                let data = black_box(&mut buffer);
+                let tag = key.seal_in_place_separate_tag(nonce, Aad::from(&aad), data);
+                black_box(tag.expect("seal").as_ref()[0]);
+            });
+        }
+    }
+
     for &size in &[64usize, 1024, 16384] {
         let data = vec![0x61u8; size];
         bench("sha256", size, || {
