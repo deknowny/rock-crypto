@@ -53,7 +53,8 @@ impl Key {
             return None;
         }
         // `--cfg rock_gcm_width="xmm"` or `"ymm"` keeps the one-pass kernels narrower than the CPU
-        // allows, to check and measure them on a machine with wider registers. Nothing sets it otherwise.
+        // allows, to check and measure them on a machine with wider registers. Nothing sets it
+        // otherwise.
         let width = if cfg!(rock_gcm_width = "xmm") {
             Width::Xmm
         } else if crate::cpu::vaes512() && !cfg!(rock_gcm_width = "ymm") {

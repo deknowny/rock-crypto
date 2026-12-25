@@ -412,8 +412,8 @@ fn groups128<const R: usize, const OPEN: bool>(
             }
         });
         // Miri does not run assembly, so it checks the same accesses made with intrinsics. The
-        // assembly itself is covered by the tests at every width and by the inaccessible pages around
-        // the message in `memory`.
+        // assembly itself is covered by the tests at every width and by the inaccessible pages
+        // around the message in `memory`.
         #[cfg(miri)]
         {
             let mut acc = Acc { lo, mid, hi };
