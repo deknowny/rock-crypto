@@ -117,53 +117,52 @@ is the `aes` crate 0.9.3, with CTR from the `ctr` crate 0.10.1 and IGE written o
 it is SHA-256 of the message and of up to three blocks more.
 
 <!-- benchmarks: written by scripts/bench-table.py -->
-Measured on 2026-12-25: the library as of commit `71f2fb5`, Rust 1.100.1, median of 3 passes,
-run [51722215206](https://github.com/deknowny/rock-crypto/actions/runs/51722215206).
+Measured on 2026-12-25: the library as of commit `4ac9935`, Rust 1.100.1, median of 3 passes,
+run [51727624467](https://github.com/deknowny/rock-crypto/actions/runs/51727624467).
 
-| Primitive | vs | x86_64 Linux, AVX-512 (AMD EPYC 9V74 80-Core Processor) | x86_64 Linux, AVX2 (AMD EPYC 7763 64-Core Processor) | AArch64 Linux (Neoverse-N2) | Apple Silicon (Apple M1 (Virtual)) |
+| Primitive | vs | x86_64 Linux, AVX-512 (AMD EPYC 9V45 96-Core Processor) | x86_64 Linux, AVX2 (AMD EPYC 7763 64-Core Processor) | AArch64 Linux (Neoverse-V3) | Apple Silicon (Apple M1 (Virtual)) |
 | --- | --- | ---: | ---: | ---: | ---: |
-| AES-128-GCM seal, 16 KiB | ring | 0.86× | 1.08× | 0.87× | 1.08× |
-| AES-256-GCM seal, 16 KiB | ring | 0.92× | 1.40× | 0.91× | 0.95× |
-| AES-256-CTR, 16 KiB | `aes`, `ctr` | 0.73× | 0.63× | 0.62× | 0.59× |
-| AES-256-IGE decrypt, 16 KiB | `aes` | 0.25× | 0.76× | 0.58× | 0.60× |
-| AES-256-IGE encrypt, 16 KiB | `aes` | 0.26× | 0.76× | 0.58× | 0.66× |
-| SHA-256, 16 KiB | ring | 1.00× | 1.00× | 1.02× | 1.04× |
-| SHA-512, 16 KiB | ring | 1.49× | 1.51× | 1.02× | 0.99× |
-| ChaCha20-Poly1305 seal, 64 B | ring | 1.25× | 1.42× | 1.41× | 1.30× |
-| ChaCha20-Poly1305 seal, 16 KiB | ring | 1.59× | 1.72× | 1.15× | 1.25× |
-| AES-256-CTR, 16 KiB | OpenSSL | 1.45× | 1.44× | 0.96× | 1.18× |
-| AES-256-IGE decrypt, 16 KiB | OpenSSL | 0.09× | 0.09× | 0.14× | 0.20× |
-| AES-256-IGE encrypt, 16 KiB | OpenSSL | 0.13× | 0.13× | 0.13× | 0.18× |
-| X25519 agree | ring | 1.12× | 1.12× | 1.19× | 0.93× |
-| Ed25519 sign | ring | 1.01× | 1.00× | 0.90× | 1.19× |
-| Ed25519 verify | ring | 1.25× | 1.28× | 1.23× | 1.21× |
-| P-256 ECDH agree | ring | 1.30× | 1.33× | 1.03× | 1.00× |
-| P-256 public key | ring | 1.46× | 1.50× | 1.25× | 1.17× |
-| ECDSA P-256 sign | ring | 1.43× | 1.47× | 1.24× | 1.06× |
-| ECDSA P-256 verify | ring | 1.21× | 1.21× | 0.94× | 1.02× |
-| P-384 ECDH agree | ring | 1.11× | 1.10× | 1.21× | 1.16× |
-| ECDSA P-384 verify | ring | 0.48× | 0.47× | 0.51× | 0.52× |
-| modexp 2048, secret exponent (DH/SRP) | OpenSSL | 1.33× | 1.35× | 1.12× | 1.05× |
-| modexp 2048, e=65537 (RSA public) | OpenSSL | 1.11× | 1.10× | 0.99× | 0.86× |
+| AES-128-GCM seal, 16 KiB | ring | 0.59× | 1.08× | 0.85× | 0.91× |
+| AES-256-GCM seal, 16 KiB | ring | 0.62× | 1.40× | 0.87× | 0.93× |
+| AES-256-CTR, 16 KiB | `aes`, `ctr` | 0.90× | 0.63× | 0.71× | 0.66× |
+| AES-256-IGE decrypt, 16 KiB | `aes` | 0.36× | 0.76× | 0.53× | 0.60× |
+| AES-256-IGE encrypt, 16 KiB | `aes` | 0.38× | 0.76× | 0.53× | 0.63× |
+| SHA-256, 16 KiB | ring | 1.00× | 1.00× | 1.02× | 1.07× |
+| SHA-512, 16 KiB | ring | 1.45× | 1.52× | 1.02× | 0.99× |
+| ChaCha20-Poly1305 seal, 64 B | ring | 0.95× | 1.04× | 0.77× | 1.44× |
+| ChaCha20-Poly1305 seal, 16 KiB | ring | 0.90× | 1.00× | 0.58× | 0.85× |
+| AES-256-CTR, 16 KiB | OpenSSL | 1.16× | 1.44× | 0.97× | 1.36× |
+| AES-256-IGE decrypt, 16 KiB | OpenSSL | 0.11× | 0.09× | 0.16× | 0.18× |
+| AES-256-IGE encrypt, 16 KiB | OpenSSL | 0.16× | 0.13× | 0.15× | 0.21× |
+| X25519 agree | ring | 1.18× | 1.14× | 1.25× | 1.26× |
+| Ed25519 sign | ring | 1.02× | 1.00× | 0.85× | 1.07× |
+| Ed25519 verify | ring | 1.32× | 1.28× | 1.26× | 1.17× |
+| P-256 ECDH agree | ring | 1.16× | 1.32× | 1.14× | 1.00× |
+| P-256 public key | ring | 1.26× | 1.51× | 1.22× | 1.00× |
+| ECDSA P-256 sign | ring | 1.32× | 1.49× | 1.22× | 1.18× |
+| ECDSA P-256 verify | ring | 1.09× | 1.21× | 1.01× | 0.90× |
+| P-384 ECDH agree | ring | 1.33× | 1.11× | 1.24× | 1.23× |
+| ECDSA P-384 verify | ring | 0.55× | 0.47× | 0.52× | 0.48× |
+| modexp 2048, secret exponent (DH/SRP) | OpenSSL | 1.04× | 1.35× | 1.11× | 1.26× |
+| modexp 2048, e=65537 (RSA public) | OpenSSL | 0.84× | 1.12× | 0.94× | 0.92× |
 
 The highest of the passes was above the lowest by this much, in the order of the columns:
-typically 1%, 0%, 0%, 27%; at most 6%, 10%, 2%, 152%.
+typically 2%, 1%, 0%, 14%; at most 20%, 7%, 4%, 98%.
 
 The same in absolute numbers, 16 KiB:
 
 | Operation | x86_64 Linux, AVX-512 | x86_64 Linux, AVX2 | AArch64 Linux | Apple Silicon |
 | --- | ---: | ---: | ---: | ---: |
-| AES-128-GCM seal | 11.3 GB/s | 7.3 GB/s | 4.0 GB/s | 4.0 GB/s |
-| AES-256-GCM seal | 9.4 GB/s | 5.0 GB/s | 3.4 GB/s | 3.4 GB/s |
-| AES-256-IGE decrypt, then SHA-256 | 25.7 µs | 29.2 µs | 17.2 µs | 27.2 µs |
-| the same in one pass (`ige_decrypt_sha256`) | 19.3 µs | 22.5 µs | 11.7 µs | 18.9 µs |
+| AES-128-GCM seal | 21.0 GB/s | 7.3 GB/s | 3.8 GB/s | 5.7 GB/s |
+| AES-256-GCM seal | 17.0 GB/s | 5.0 GB/s | 3.3 GB/s | 4.8 GB/s |
+| AES-256-IGE decrypt, then SHA-256 | 21.6 µs | 29.2 µs | 18.2 µs | 23.8 µs |
+| the same in one pass (`ige_decrypt_sha256`) | 14.4 µs | 22.5 µs | 9.9 µs | 18.6 µs |
 <!-- end of benchmarks -->
 
 How to read it:
 
 - On x86_64 much depends on the processor, so there are two columns: one with AVX-512, whose model changes from
-  run to run, and one without. Many older ones
-  also lack the 256-bit AES instructions that the second one has.
+  run to run, and one without. Many older ones also lack the 256-bit AES instructions that the second one has.
 - These are shared GitHub runners, so a few percent mean nothing. The Apple machine is a virtual one and much noisier than the others: take
   that column as approximate. The three passes of every number are in `audit/benchmarks.json`; earlier
   figures are in `audit/benchmarks.md`.
@@ -197,7 +196,7 @@ Two checks, both in `ct-check/`:
   two equal classes. |t| above 4.5 is a signal to investigate, unless the control shows it too.
 
 The largest |t| over these tests, and that of the control in brackets, 2026-12-23, for P-256
-2026-12-24:
+2026-12-24, for ChaCha20-Poly1305 2026-12-25:
 
 | operation | x86_64 Linux | AArch64 Linux | Apple Silicon |
 | --- | ---: | ---: | ---: |
@@ -211,7 +210,7 @@ The largest |t| over these tests, and that of the control in brackets, 2026-12-2
 | Ed25519 sign | 5.1 (0.7) | 1.6 (1.0) | 4.4 (1.0) |
 | ML-KEM-768 decapsulate | 1.3 (1.6) | 0.8 (1.1) | 4.3 (1.8) |
 | HMAC-SHA-256 verify | 2.2 (1.1) | 1.9 (1.1) | 0.9 (0.7) |
-| ChaCha20-Poly1305 open | 1.1 (1.6) | 2.8 (2.0) | 1.4 (0.6) |
+| ChaCha20-Poly1305 open | 0.7 (0.9) | 3.4 (2.8) | not yet |
 
 Three of the values of 2026-12-23 reached 4.5: Ed25519 and X25519 on x86_64, the P-384 public key on AArch64. Each was
 measured again with other secrets and another order, in five rounds of twice as many samples, and did
