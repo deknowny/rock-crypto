@@ -160,13 +160,14 @@ fn message<const R: usize, const OPEN: bool>(
     let lengths = length_block(aad, in_out);
     let mut y = absorb_aad(hash, aad);
     let first = first_counter(nonce);
-    let mut counter = advance(first, 2);
+    let counter = advance(first, 2);
 
     // What is left after the groups goes to a function of its own, so that its buffers and those of the
     // groups are not on the stack together.
     let (whole, rest) = in_out.split_at_mut(in_out.len() / (16 * LANES) * (16 * LANES));
     let groups = whole.as_chunks_mut::<16>().0.as_chunks_mut::<LANES>().0;
-    y = groups_of_eight::<R, OPEN>(round_keys, hash, &mut counter, y, groups);
+    y = groups_of_eight::<R, OPEN>(round_keys, hash, counter, y, groups);
+    let counter = advance(counter, (groups.len() * LANES) as u32);
     last_blocks::<R, OPEN>(round_keys, hash, first, counter, y, rest, lengths)
 }
 
@@ -377,7 +378,7 @@ fn encrypt_and_absorb<const R: usize>(
 fn groups_of_eight<const R: usize, const OPEN: bool>(
     round_keys: &RoundKeys,
     hash: &Key,
-    counter: &mut uint32x4_t,
+    mut counter: uint32x4_t,
     mut y: uint64x2_t,
     groups: &mut [[[u8; 16]; LANES]],
 ) -> uint64x2_t {
@@ -385,9 +386,9 @@ fn groups_of_eight<const R: usize, const OPEN: bool>(
     // frame in builds that optimize less.
     let mut next_counters = |x: &mut [uint8x16_t; LANES]| {
         for (step, lane) in x.iter_mut().enumerate() {
-            *lane = vrev32q_u8(vreinterpretq_u8_u32(advance(*counter, step as u32)));
+            *lane = vrev32q_u8(vreinterpretq_u8_u32(advance(counter, step as u32)));
         }
-        *counter = advance(*counter, LANES as u32);
+        counter = advance(counter, LANES as u32);
     };
     if !OPEN && let Some(group) = groups.first_mut() {
         let mut x = [vdupq_n_u8(0); LANES];
