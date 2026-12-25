@@ -73,8 +73,9 @@ authenticate yet, because the key does not exist. They compute this block instea
 Opening compares the tag before it decrypts the end of a message, and so all of a message that is not longer than a group: 512 bytes
 on x86_64 and with 8 NEON blocks at a time, 320 with 5 and 256 with SVE2. The portable code always does. Of a longer message everything
 before the end is decrypted while it is authenticated, so that plaintext is in the caller's buffer before the comparison. A wrong tag zeroes the
-buffer in every case. The public documentation promises the comparison first for up to 256 bytes, and a test checks that for
-every kernel.
+buffer in every case. The public documentation promises the comparison first for up to 256 bytes. A test opens every length up to
+2200 bytes with a wrong tag and checks that the end is still encrypted, for every kernel with its own group, and for the one that is
+chosen with the lengths above.
 
 ## Measurements
 

@@ -124,36 +124,68 @@ macro_rules! either {
     };
 }
 
-/// Every way through a message on this CPU, also those that the dispatch would not choose.
-fn kernels() -> Vec<(&'static str, Crypt)> {
+/// The length of the groups in which the kernel that the dispatch chooses decrypts, as
+/// `audit/chacha20-rfc.md` promises it.
+fn chosen_group() -> usize {
+    #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
+    if let Some(best) = crate::chacha20::aarch64::Best::detect() {
+        return match best.name() {
+            "neon8" => 512,
+            "neon5" => 320,
+            "sve2" => 256,
+            name => panic!("{name}"),
+        };
+    }
+    #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+    if crate::chacha20::x86_64::Best::detect().is_some() {
+        return 512;
+    }
+    usize::MAX
+}
+
+/// Every way through a message on this CPU, also those that the dispatch would not choose. The number is the
+/// length of a group: opening decrypts the last one, or what there is of it, only after the comparison.
+fn kernels() -> Vec<(&'static str, usize, Crypt)> {
     #[allow(unused_mut, reason = "not every target has a vector kernel")]
-    let mut kernels: Vec<(&'static str, Crypt)> = vec![(
-        "scalar",
-        |open, key, nonce, aad, data, tag| either!(open, two_passes[], key, nonce, aad, data, tag),
-    )];
+    let mut kernels: Vec<(&'static str, usize, Crypt)> = vec![
+        (
+            "the chosen one",
+            chosen_group(),
+            |open, key, nonce, aad, data, tag| either!(open, crypt[], key, nonce, aad, data, tag),
+        ),
+        (
+            "scalar",
+            usize::MAX,
+            |open, key, nonce, aad, data, tag| either!(open, two_passes[], key, nonce, aad, data, tag),
+        ),
+    ];
     #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
     {
         use super::fused::{message, short};
         use crate::chacha20::aarch64::{FEW_BLOCKS, Neon, Sve2};
         if Neon::detect().is_some() {
-            kernels.push(("two blocks", |open, key, nonce, aad, data, tag| {
-                if data.len() > fused::SHORT_LEN {
-                    return either!(open, two_passes[], key, nonce, aad, data, tag);
-                }
-                either!(open, short[, _], Neon::detect().unwrap(), key, nonce, aad, data, tag)
-            }));
-            kernels.push(("neon4", |open, key, nonce, aad, data, tag| {
+            kernels.push((
+                "two blocks",
+                usize::MAX,
+                |open, key, nonce, aad, data, tag| {
+                    if data.len() > fused::SHORT_LEN {
+                        return either!(open, two_passes[], key, nonce, aad, data, tag);
+                    }
+                    either!(open, short[, _], Neon::detect().unwrap(), key, nonce, aad, data, tag)
+                },
+            ));
+            kernels.push(("neon4", 4 * 64, |open, key, nonce, aad, data, tag| {
                 either!(open, message[, 4, FEW_BLOCKS, _], Neon::detect().unwrap(), key, nonce, aad, data, tag)
             }));
-            kernels.push(("neon5", |open, key, nonce, aad, data, tag| {
+            kernels.push(("neon5", 5 * 64, |open, key, nonce, aad, data, tag| {
                 either!(open, message[, 5, FEW_BLOCKS, _], Neon::detect().unwrap(), key, nonce, aad, data, tag)
             }));
-            kernels.push(("neon8", |open, key, nonce, aad, data, tag| {
+            kernels.push(("neon8", 8 * 64, |open, key, nonce, aad, data, tag| {
                 either!(open, message[, 8, FEW_BLOCKS, _], Neon::detect().unwrap(), key, nonce, aad, data, tag)
             }));
         }
         if Sve2::detect().is_some() {
-            kernels.push(("sve2", |open, key, nonce, aad, data, tag| {
+            kernels.push(("sve2", 4 * 64, |open, key, nonce, aad, data, tag| {
                 either!(open, message[, 4, 0, _], Sve2::detect().unwrap(), key, nonce, aad, data, tag)
             }));
         }
@@ -163,24 +195,28 @@ fn kernels() -> Vec<(&'static str, Crypt)> {
         use super::fused::{message, short};
         use crate::chacha20::x86_64::{Avx2, Avx512Vl, FEW_BLOCKS};
         if Avx2::detect().is_some() {
-            kernels.push(("avx2, rows", |open, key, nonce, aad, data, tag| {
-                if data.len() > fused::SHORT_LEN {
-                    return either!(open, two_passes[], key, nonce, aad, data, tag);
-                }
-                either!(open, short[, _], Avx2::detect().unwrap(), key, nonce, aad, data, tag)
-            }));
-            kernels.push(("avx2", |open, key, nonce, aad, data, tag| {
+            kernels.push((
+                "avx2, rows",
+                usize::MAX,
+                |open, key, nonce, aad, data, tag| {
+                    if data.len() > fused::SHORT_LEN {
+                        return either!(open, two_passes[], key, nonce, aad, data, tag);
+                    }
+                    either!(open, short[, _], Avx2::detect().unwrap(), key, nonce, aad, data, tag)
+                },
+            ));
+            kernels.push(("avx2", 8 * 64, |open, key, nonce, aad, data, tag| {
                 either!(open, message[, 8, FEW_BLOCKS, _], Avx2::detect().unwrap(), key, nonce, aad, data, tag)
             }));
         }
         if Avx512Vl::detect().is_some() {
-            kernels.push(("avx512vl, rows", |open, key, nonce, aad, data, tag| {
+            kernels.push(("avx512vl, rows", usize::MAX, |open, key, nonce, aad, data, tag| {
                 if data.len() > fused::SHORT_LEN {
                     return either!(open, two_passes[], key, nonce, aad, data, tag);
                 }
                 either!(open, short[, _], Avx512Vl::detect().unwrap(), key, nonce, aad, data, tag)
             }));
-            kernels.push(("avx512vl", |open, key, nonce, aad, data, tag| {
+            kernels.push(("avx512vl", 8 * 64, |open, key, nonce, aad, data, tag| {
                 either!(open, message[, 8, FEW_BLOCKS, _], Avx512Vl::detect().unwrap(), key, nonce, aad, data, tag)
             }));
         }
@@ -200,7 +236,7 @@ fn compare(rng: &mut TestRng, len: usize, aad_len: usize, offset: usize) {
     let expected_tag = oracle_seal(&key, nonce, &aad, &mut expected);
     let (key, nonce) = (Key::new(key), Nonce::new(nonce));
 
-    for (name, crypt) in kernels() {
+    for (name, group, crypt) in kernels() {
         let mut data = plain.clone();
         let mut tag = [0; TAG_LEN];
         assert!(crypt(false, &key, &nonce, &aad, &mut data, &mut tag));
@@ -211,11 +247,14 @@ fn compare(rng: &mut TestRng, len: usize, aad_len: usize, offset: usize) {
         );
         assert!(crypt(true, &key, &nonce, &aad, &mut data, &mut tag));
         assert_eq!(data, plain, "{name}, {what:?}");
-        // A wrong tag. Up to the length in the documentation nothing is decrypted.
+        // A wrong tag. Nothing after the whole groups that have others behind them is decrypted, and
+        // so nothing at all of a message of one group. The public documentation promises 256 bytes.
+        assert!(group >= 256);
+        let end = len.saturating_sub(1) / group * group;
         tag[len % 16] ^= 0x40;
         data.copy_from_slice(&expected);
         assert!(!crypt(true, &key, &nonce, &aad, &mut data, &mut tag));
-        assert!(len > 256 || data == expected, "{name}, {what:?}");
+        assert_eq!(data[end..], expected[end..], "{name}, {what:?}");
     }
 
     let mut buffer = vec![0xee; offset + len + 65];
