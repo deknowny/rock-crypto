@@ -1,5 +1,5 @@
-//! AES mode benchmark: rock vs RustCrypto `aes` (modes written over its block
-//! API, as the `ctr`/`cbc` crates do) vs OpenSSL through the `openssl` crate.
+//! AES mode benchmark: rock vs RustCrypto `aes` (CTR through the `ctr` crate, IGE
+//! and CBC written over its block API) vs OpenSSL through the `openssl` crate.
 //!
 //! ring exposes no IGE, CTR or CBC API, so it has no row here.
 //!
@@ -10,7 +10,7 @@
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-use cipher::{BlockCipherDecrypt, BlockCipherEncrypt, KeyInit};
+use cipher::{BlockCipherDecrypt, BlockCipherEncrypt, KeyInit, KeyIvInit, StreamCipher};
 use rock::aes::Aes256;
 use rock::aes::modes::{Ctr, cbc_decrypt, cbc_encrypt, ige_decrypt, ige_encrypt};
 
@@ -51,6 +51,8 @@ fn main() {
     println!("op,size,impl,ns_per_byte,gb_per_s");
 
     for &size in &sizes {
+        // One long stream: its key is set up outside the measured time, as that of rock is.
+        let mut rc_ctr = ctr::Ctr128BE::<aes::Aes256>::new_from_slices(&KEY, &IV16).expect("key");
         let mut buffer = vec![0x5au8; size];
         let ops: Vec<Op<'_>> = vec![
             (
@@ -63,11 +65,7 @@ fn main() {
                 "aes",
                 Box::new(|data: &mut [u8]| rc_ige(&rustcrypto, data, true)),
             ),
-            (
-                "ige-enc",
-                "openssl",
-                Box::new(|data: &mut [u8]| openssl_ige(data, true)),
-            ),
+            ("ige-enc", "openssl", Box::new(openssl_ige(true, size))),
             (
                 "ige-dec",
                 "rock",
@@ -78,11 +76,7 @@ fn main() {
                 "aes",
                 Box::new(|data: &mut [u8]| rc_ige(&rustcrypto, data, false)),
             ),
-            (
-                "ige-dec",
-                "openssl",
-                Box::new(|data: &mut [u8]| openssl_ige(data, false)),
-            ),
+            ("ige-dec", "openssl", Box::new(openssl_ige(false, size))),
             (
                 "ctr",
                 "rock",
@@ -91,15 +85,9 @@ fn main() {
             (
                 "ctr",
                 "aes",
-                Box::new(|data: &mut [u8]| rc_ctr(&rustcrypto, data)),
+                Box::new(|data: &mut [u8]| rc_ctr.apply_keystream(data)),
             ),
-            (
-                "ctr",
-                "openssl",
-                Box::new(|data: &mut [u8]| {
-                    openssl_symm(openssl::symm::Cipher::aes_256_ctr(), true, data)
-                }),
-            ),
+            ("ctr", "openssl", Box::new(openssl_ctr())),
             (
                 "cbc-enc",
                 "rock",
@@ -138,7 +126,7 @@ fn main() {
         for (op, name, mut run) in ops {
             let ns_per_byte = measure(min_time, size, || run(black_box(&mut buffer)));
             println!(
-                "{op},{size},{name},{ns_per_byte:.3},{:.2}",
+                "{op},{size},{name},{ns_per_byte:.5},{:.2}",
                 1.0 / ns_per_byte
             );
         }
@@ -208,23 +196,6 @@ fn rc_ige(cipher: &aes::Aes256, data: &mut [u8], encrypt: bool) {
     }
 }
 
-fn rc_ctr(cipher: &aes::Aes256, data: &mut [u8]) {
-    let mut counter = u128::from_be_bytes(IV16);
-    for chunk in data.chunks_mut(128) {
-        let mut blocks: [cipher::Block<aes::Aes256>; 8] = core::array::from_fn(|lane| {
-            cipher::Block::<aes::Aes256>::from(counter.wrapping_add(lane as u128).to_be_bytes())
-        });
-        counter = counter.wrapping_add(8);
-        cipher.encrypt_blocks(&mut blocks);
-        for (byte, &key_byte) in chunk
-            .iter_mut()
-            .zip(blocks.iter().flat_map(|block| block.iter()))
-        {
-            *byte ^= key_byte;
-        }
-    }
-}
-
 fn rc_cbc_encrypt(cipher: &aes::Aes256, data: &mut [u8]) {
     let mut previous = IV16;
     for chunk in data.as_chunks_mut::<16>().0 {
@@ -266,20 +237,37 @@ fn rc_cbc_decrypt(cipher: &aes::Aes256, data: &mut [u8]) {
     }
 }
 
-fn openssl_ige(data: &mut [u8], encrypt: bool) {
+/// OpenSSL's IGE with its key and its second buffer ready: the binding wants two.
+fn openssl_ige(encrypt: bool, size: usize) -> impl FnMut(&mut [u8]) {
     use openssl::aes::{AesKey, aes_ige};
     use openssl::symm::Mode;
-    let input = data.to_vec();
-    let mut iv = IV32;
-    if encrypt {
-        let key = AesKey::new_encrypt(&KEY).unwrap();
-        aes_ige(&input, data, &key, &mut iv, Mode::Encrypt);
+    let (key, mode) = if encrypt {
+        (AesKey::new_encrypt(&KEY).unwrap(), Mode::Encrypt)
     } else {
-        let key = AesKey::new_decrypt(&KEY).unwrap();
-        aes_ige(&input, data, &key, &mut iv, Mode::Decrypt);
+        (AesKey::new_decrypt(&KEY).unwrap(), Mode::Decrypt)
+    };
+    let mut out = vec![0u8; size];
+    move |data| {
+        aes_ige(data, &mut out, &key, &mut { IV32 }, mode);
+        black_box(&mut out);
     }
 }
 
+/// OpenSSL's CTR in place, one long stream with its key ready.
+fn openssl_ctr() -> impl FnMut(&mut [u8]) {
+    let mut context = openssl::cipher_ctx::CipherCtx::new().unwrap();
+    let cipher = openssl::cipher::Cipher::aes_256_ctr();
+    context
+        .encrypt_init(Some(cipher), Some(&KEY), Some(&IV16))
+        .unwrap();
+    move |data| {
+        let len = data.len();
+        assert_eq!(context.cipher_update_inplace(data, len).unwrap(), len);
+    }
+}
+
+/// OpenSSL's CBC with a new context and copies of the data in every call, unlike the other rows:
+/// good for a rough comparison of long messages only.
 fn openssl_symm(cipher: openssl::symm::Cipher, encrypt: bool, data: &mut [u8]) {
     use openssl::symm::{Crypter, Mode};
     let mode = if encrypt {

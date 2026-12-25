@@ -1,0 +1,435 @@
+{
+ "run": 51701064727,
+ "date": "2026-12-25",
+ "commit": "b87034f",
+ "rustc": "1.100.1",
+ "sources": "e1e2209851b6b955f4c89254f5e241e708bb19ae44857cf4c6af45da2d130885",
+ "machines": {
+  "ubuntu-latest": {
+   "cpu": "AMD EPYC 9V45 96-Core Processor",
+   "ratios": {
+    "AES-128-GCM seal, 16 KiB / ring": [
+     0.637,
+     0.644,
+     0.642
+    ],
+    "AES-256-GCM seal, 16 KiB / ring": [
+     0.675,
+     0.692,
+     0.698
+    ],
+    "AES-256-CTR, 16 KiB / `aes`, `ctr`": [
+     0.884,
+     0.896,
+     0.922
+    ],
+    "AES-256-IGE decrypt, 16 KiB / `aes`": [
+     0.377,
+     0.363,
+     0.374
+    ],
+    "AES-256-IGE encrypt, 16 KiB / `aes`": [
+     0.378,
+     0.377,
+     0.375
+    ],
+    "SHA-256, 16 KiB / ring": [
+     1.034,
+     0.996,
+     1.0
+    ],
+    "SHA-512, 16 KiB / ring": [
+     1.45,
+     1.457,
+     1.458
+    ],
+    "ChaCha20-Poly1305 seal, 64 B / ring": [
+     1.348,
+     1.323,
+     1.313
+    ],
+    "ChaCha20-Poly1305 seal, 16 KiB / ring": [
+     1.373,
+     1.385,
+     1.379
+    ],
+    "AES-256-CTR, 16 KiB / OpenSSL": [
+     1.18,
+     1.152,
+     1.24
+    ],
+    "AES-256-IGE decrypt, 16 KiB / OpenSSL": [
+     0.109,
+     0.109,
+     0.11
+    ],
+    "AES-256-IGE encrypt, 16 KiB / OpenSSL": [
+     0.165,
+     0.167,
+     0.167
+    ],
+    "X25519 agree / ring": [
+     1.17,
+     1.185,
+     1.286
+    ],
+    "Ed25519 sign / ring": [
+     1.014,
+     1.024,
+     1.003
+    ],
+    "Ed25519 verify / ring": [
+     1.462,
+     1.321,
+     1.331
+    ],
+    "P-256 ECDH agree / ring": [
+     1.184,
+     1.194,
+     1.187
+    ],
+    "P-256 public key / ring": [
+     1.314,
+     1.301,
+     1.294
+    ],
+    "ECDSA P-256 sign / ring": [
+     1.313,
+     1.311,
+     1.32
+    ],
+    "ECDSA P-256 verify / ring": [
+     1.11,
+     1.088,
+     1.113
+    ],
+    "P-384 ECDH agree / ring": [
+     1.372,
+     1.361,
+     1.37
+    ],
+    "ECDSA P-384 verify / ring": [
+     0.571,
+     0.554,
+     0.552
+    ],
+    "modexp 2048, secret exponent (DH/SRP) / OpenSSL": [
+     1.044,
+     1.04,
+     1.028
+    ],
+    "modexp 2048, e=65537 (RSA public) / OpenSSL": [
+     0.873,
+     0.88,
+     0.865
+    ]
+   },
+   "ns": {
+    "AES-128-GCM seal": [
+     933.9,
+     945.2,
+     922.9
+    ],
+    "AES-256-GCM seal": [
+     1119.8,
+     1137.2,
+     1127.2
+    ],
+    "AES-256-IGE decrypt, then SHA-256": [
+     24439.6,
+     23616.5,
+     23248.4
+    ],
+    "the same in one pass (`ige_decrypt_sha256`)": [
+     15907.7,
+     15627.5,
+     15560.4
+    ]
+   }
+  },
+  "ubuntu-24.04-arm": {
+   "cpu": "Neoverse-V3",
+   "ratios": {
+    "AES-128-GCM seal, 16 KiB / ring": [
+     0.851,
+     0.85,
+     0.85
+    ],
+    "AES-256-GCM seal, 16 KiB / ring": [
+     0.868,
+     0.869,
+     0.868
+    ],
+    "AES-256-CTR, 16 KiB / `aes`, `ctr`": [
+     0.715,
+     0.716,
+     0.717
+    ],
+    "AES-256-IGE decrypt, 16 KiB / `aes`": [
+     0.529,
+     0.528,
+     0.529
+    ],
+    "AES-256-IGE encrypt, 16 KiB / `aes`": [
+     0.528,
+     0.528,
+     0.528
+    ],
+    "SHA-256, 16 KiB / ring": [
+     1.02,
+     1.02,
+     1.02
+    ],
+    "SHA-512, 16 KiB / ring": [
+     1.016,
+     1.015,
+     1.016
+    ],
+    "ChaCha20-Poly1305 seal, 64 B / ring": [
+     1.136,
+     1.134,
+     1.134
+    ],
+    "ChaCha20-Poly1305 seal, 16 KiB / ring": [
+     1.023,
+     1.02,
+     1.02
+    ],
+    "AES-256-CTR, 16 KiB / OpenSSL": [
+     0.967,
+     0.967,
+     0.967
+    ],
+    "AES-256-IGE decrypt, 16 KiB / OpenSSL": [
+     0.157,
+     0.157,
+     0.157
+    ],
+    "AES-256-IGE encrypt, 16 KiB / OpenSSL": [
+     0.154,
+     0.154,
+     0.154
+    ],
+    "X25519 agree / ring": [
+     1.256,
+     1.256,
+     1.257
+    ],
+    "Ed25519 sign / ring": [
+     0.853,
+     0.851,
+     0.852
+    ],
+    "Ed25519 verify / ring": [
+     1.257,
+     1.26,
+     1.26
+    ],
+    "P-256 ECDH agree / ring": [
+     1.144,
+     1.146,
+     1.144
+    ],
+    "P-256 public key / ring": [
+     1.215,
+     1.217,
+     1.217
+    ],
+    "ECDSA P-256 sign / ring": [
+     1.22,
+     1.221,
+     1.221
+    ],
+    "ECDSA P-256 verify / ring": [
+     1.006,
+     1.004,
+     1.017
+    ],
+    "P-384 ECDH agree / ring": [
+     1.236,
+     1.237,
+     1.24
+    ],
+    "ECDSA P-384 verify / ring": [
+     0.523,
+     0.524,
+     0.524
+    ],
+    "modexp 2048, secret exponent (DH/SRP) / OpenSSL": [
+     1.109,
+     1.11,
+     1.109
+    ],
+    "modexp 2048, e=65537 (RSA public) / OpenSSL": [
+     0.943,
+     0.943,
+     0.943
+    ]
+   },
+   "ns": {
+    "AES-128-GCM seal": [
+     4291.6,
+     4285.7,
+     4285.9
+    ],
+    "AES-256-GCM seal": [
+     4947.4,
+     4952.5,
+     4949.2
+    ],
+    "AES-256-IGE decrypt, then SHA-256": [
+     18166.5,
+     18157.5,
+     18155.9
+    ],
+    "the same in one pass (`ige_decrypt_sha256`)": [
+     9931.5,
+     9924.8,
+     9921.4
+    ]
+   }
+  },
+  "macos-latest": {
+   "cpu": "Apple M1 (Virtual)",
+   "ratios": {
+    "AES-128-GCM seal, 16 KiB / ring": [
+     0.935,
+     1.192,
+     1.045
+    ],
+    "AES-256-GCM seal, 16 KiB / ring": [
+     0.839,
+     1.294,
+     0.833
+    ],
+    "AES-256-CTR, 16 KiB / `aes`, `ctr`": [
+     0.586,
+     0.486,
+     0.563
+    ],
+    "AES-256-IGE decrypt, 16 KiB / `aes`": [
+     0.219,
+     0.547,
+     0.523
+    ],
+    "AES-256-IGE encrypt, 16 KiB / `aes`": [
+     0.642,
+     0.545,
+     0.529
+    ],
+    "SHA-256, 16 KiB / ring": [
+     1.041,
+     1.339,
+     1.067
+    ],
+    "SHA-512, 16 KiB / ring": [
+     1.014,
+     1.046,
+     1.101
+    ],
+    "ChaCha20-Poly1305 seal, 64 B / ring": [
+     1.242,
+     1.269,
+     1.216
+    ],
+    "ChaCha20-Poly1305 seal, 16 KiB / ring": [
+     1.199,
+     1.077,
+     1.134
+    ],
+    "AES-256-CTR, 16 KiB / OpenSSL": [
+     1.243,
+     1.324,
+     1.204
+    ],
+    "AES-256-IGE decrypt, 16 KiB / OpenSSL": [
+     0.206,
+     0.118,
+     0.192
+    ],
+    "AES-256-IGE encrypt, 16 KiB / OpenSSL": [
+     0.289,
+     0.19,
+     0.183
+    ],
+    "X25519 agree / ring": [
+     1.109,
+     0.996,
+     1.152
+    ],
+    "Ed25519 sign / ring": [
+     1.125,
+     1.104,
+     1.148
+    ],
+    "Ed25519 verify / ring": [
+     1.223,
+     1.862,
+     1.137
+    ],
+    "P-256 ECDH agree / ring": [
+     1.053,
+     1.285,
+     1.021
+    ],
+    "P-256 public key / ring": [
+     1.147,
+     1.149,
+     0.828
+    ],
+    "ECDSA P-256 sign / ring": [
+     1.235,
+     1.214,
+     1.373
+    ],
+    "ECDSA P-256 verify / ring": [
+     0.979,
+     1.028,
+     0.784
+    ],
+    "P-384 ECDH agree / ring": [
+     1.091,
+     1.485,
+     1.547
+    ],
+    "ECDSA P-384 verify / ring": [
+     0.531,
+     0.41,
+     0.577
+    ],
+    "modexp 2048, secret exponent (DH/SRP) / OpenSSL": [
+     1.111,
+     0.928,
+     1.111
+    ],
+    "modexp 2048, e=65537 (RSA public) / OpenSSL": [
+     0.904,
+     0.783,
+     0.861
+    ]
+   },
+   "ns": {
+    "AES-128-GCM seal": [
+     2621.1,
+     4087.3,
+     3014.0
+    ],
+    "AES-256-GCM seal": [
+     3191.6,
+     4777.3,
+     3454.7
+    ],
+    "AES-256-IGE decrypt, then SHA-256": [
+     25270.2,
+     25699.9,
+     26434.5
+    ],
+    "the same in one pass (`ige_decrypt_sha256`)": [
+     17310.5,
+     17804.9,
+     18591.3
+    ]
+   }
+  }
+ }
+}
