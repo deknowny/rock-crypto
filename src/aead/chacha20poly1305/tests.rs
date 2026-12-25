@@ -130,7 +130,7 @@ fn chosen_group() -> usize {
     #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
     if let Some(best) = crate::chacha20::aarch64::Best::detect() {
         return match best.name() {
-            "neon8" => 512,
+            "neon8" | "xar" => 512,
             "neon5" => 320,
             "sve2" => 256,
             name => panic!("{name}"),
@@ -162,7 +162,7 @@ fn kernels() -> Vec<(&'static str, usize, Crypt)> {
     #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
     {
         use super::fused::{message, short};
-        use crate::chacha20::aarch64::{FEW_BLOCKS, Neon, Sve2};
+        use crate::chacha20::aarch64::{FEW_BLOCKS, Neon, Sve2, XAR_BLOCKS, Xar};
         if Neon::detect().is_some() {
             kernels.push((
                 "two blocks",
@@ -171,22 +171,33 @@ fn kernels() -> Vec<(&'static str, usize, Crypt)> {
                     if data.len() > fused::SHORT_LEN {
                         return either!(open, two_passes[], key, nonce, aad, data, tag);
                     }
-                    either!(open, short[, _], Neon::detect().unwrap(), key, nonce, aad, data, tag)
+                    either!(open, short[, FEW_BLOCKS, _], Neon::detect().unwrap(), key, nonce, aad, data, tag)
                 },
             ));
             kernels.push(("neon4", 4 * 64, |open, key, nonce, aad, data, tag| {
-                either!(open, message[, 4, FEW_BLOCKS, _], Neon::detect().unwrap(), key, nonce, aad, data, tag)
+                either!(open, message[, 4, FEW_BLOCKS, _, _], (Neon::detect().unwrap(), Neon::detect().unwrap()), key, nonce, aad, data, tag)
             }));
             kernels.push(("neon5", 5 * 64, |open, key, nonce, aad, data, tag| {
-                either!(open, message[, 5, FEW_BLOCKS, _], Neon::detect().unwrap(), key, nonce, aad, data, tag)
+                either!(open, message[, 5, FEW_BLOCKS, _, _], (Neon::detect().unwrap(), Neon::detect().unwrap()), key, nonce, aad, data, tag)
             }));
             kernels.push(("neon8", 8 * 64, |open, key, nonce, aad, data, tag| {
-                either!(open, message[, 8, FEW_BLOCKS, _], Neon::detect().unwrap(), key, nonce, aad, data, tag)
+                either!(open, message[, 8, FEW_BLOCKS, _, _], (Neon::detect().unwrap(), Neon::detect().unwrap()), key, nonce, aad, data, tag)
+            }));
+        }
+        if Xar::detect().is_some() {
+            kernels.push(("xar", usize::MAX, |open, key, nonce, aad, data, tag| {
+                if data.len() > fused::XAR_LEN {
+                    return either!(open, two_passes[], key, nonce, aad, data, tag);
+                }
+                either!(open, short[, XAR_BLOCKS, _], Xar::detect().unwrap(), key, nonce, aad, data, tag)
+            }));
+            kernels.push(("neon8 after xar", 8 * 64, |open, key, nonce, aad, data, tag| {
+                either!(open, message[, 8, XAR_BLOCKS, _, _], (Neon::detect().unwrap(), Xar::detect().unwrap()), key, nonce, aad, data, tag)
             }));
         }
         if Sve2::detect().is_some() {
             kernels.push(("sve2", 4 * 64, |open, key, nonce, aad, data, tag| {
-                either!(open, message[, 4, 0, _], Sve2::detect().unwrap(), key, nonce, aad, data, tag)
+                either!(open, message[, 4, 0, _, _], (Sve2::detect().unwrap(), Sve2::detect().unwrap()), key, nonce, aad, data, tag)
             }));
         }
     }
@@ -202,11 +213,11 @@ fn kernels() -> Vec<(&'static str, usize, Crypt)> {
                     if data.len() > fused::SHORT_LEN {
                         return either!(open, two_passes[], key, nonce, aad, data, tag);
                     }
-                    either!(open, short[, _], Avx2::detect().unwrap(), key, nonce, aad, data, tag)
+                    either!(open, short[, FEW_BLOCKS, _], Avx2::detect().unwrap(), key, nonce, aad, data, tag)
                 },
             ));
             kernels.push(("avx2", 8 * 64, |open, key, nonce, aad, data, tag| {
-                either!(open, message[, 8, FEW_BLOCKS, _], Avx2::detect().unwrap(), key, nonce, aad, data, tag)
+                either!(open, message[, 8, FEW_BLOCKS, _, _], (Avx2::detect().unwrap(), Avx2::detect().unwrap()), key, nonce, aad, data, tag)
             }));
         }
         if Avx512Vl::detect().is_some() {
@@ -214,10 +225,10 @@ fn kernels() -> Vec<(&'static str, usize, Crypt)> {
                 if data.len() > fused::SHORT_LEN {
                     return either!(open, two_passes[], key, nonce, aad, data, tag);
                 }
-                either!(open, short[, _], Avx512Vl::detect().unwrap(), key, nonce, aad, data, tag)
+                either!(open, short[, FEW_BLOCKS, _], Avx512Vl::detect().unwrap(), key, nonce, aad, data, tag)
             }));
             kernels.push(("avx512vl", 8 * 64, |open, key, nonce, aad, data, tag| {
-                either!(open, message[, 8, FEW_BLOCKS, _], Avx512Vl::detect().unwrap(), key, nonce, aad, data, tag)
+                either!(open, message[, 8, FEW_BLOCKS, _, _], (Avx512Vl::detect().unwrap(), Avx512Vl::detect().unwrap()), key, nonce, aad, data, tag)
             }));
         }
     }

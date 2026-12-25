@@ -10,7 +10,8 @@
 //!
 //! - `scalar`: no AVX2 and nothing that builds on it, the code for a baseline x86_64 CPU;
 //! - `avx2`: no AVX-512;
-//! - `neon5`, `neon8`: no SVE2, and that number of ChaCha20 blocks at a time;
+//! - `neon5`, `neon8`: no SVE2, no `XAR`, and that number of ChaCha20 blocks at a time;
+//! - `xar`: no SVE2, but `XAR` of the SHA-3 extension as on the CPUs of Apple;
 //! - `avx512vl`, `sve2`: hide nothing, but the tests fail if the kernel is not used.
 //!
 //! `--cfg rock_check_only_stack_use` makes ChaCha20 and Poly1305 clear almost no stack, so that a check can
@@ -30,6 +31,7 @@ compile_error!("this value of rock_check_only_kernel is for x86_64");
     any(
         rock_check_only_kernel = "neon5",
         rock_check_only_kernel = "neon8",
+        rock_check_only_kernel = "xar",
         rock_check_only_kernel = "sve2"
     )
 ))]
@@ -45,7 +47,8 @@ const HIDE_AVX512: bool = HIDE_AVX2 || cfg!(rock_check_only_kernel = "avx2");
 #[cfg(target_arch = "aarch64")]
 const HIDE_SVE2: bool = cfg!(any(
     rock_check_only_kernel = "neon5",
-    rock_check_only_kernel = "neon8"
+    rock_check_only_kernel = "neon8",
+    rock_check_only_kernel = "xar"
 ));
 
 #[cfg(target_arch = "aarch64")]

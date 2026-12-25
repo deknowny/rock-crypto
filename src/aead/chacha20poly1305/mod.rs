@@ -158,13 +158,25 @@ const SHORT_STACK: usize = if cfg!(rock_check_only_stack_use) {
     2048
 };
 
+/// The same for up to 256 bytes with `XAR` of the SHA-3 extension.
+#[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
+const XAR_STACK: usize = if cfg!(rock_check_only_stack_use) {
+    128
+} else {
+    3328
+};
+
 /// Whether a message of `len` bytes needs only [`SHORT_STACK`]. The time of such a message is not much
 /// longer than that of clearing. It goes through `fused::short`, or on x86_64 without a vector kernel
 /// through [`two_passes`]. SVE2 has no kernel with less stack.
 #[inline]
 fn little_stack(len: usize) -> bool {
     #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
-    let fits = len <= 64 && matches!(fused::Best::detect(), Some(fused::Best::Neon(_)));
+    let fits = len <= 64
+        && matches!(
+            fused::Best::detect(),
+            Some(fused::Best::Neon(_) | fused::Best::Xar(_))
+        );
     #[cfg(not(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64")))]
     let fits = len <= 320 && cfg!(target_arch = "x86_64");
     fits
@@ -176,6 +188,11 @@ fn little_stack(len: usize) -> bool {
 pub(super) fn clearing_stack<T>(len: usize, operation: impl FnOnce() -> T) -> T {
     if little_stack(len) {
         let _clear = zeroize::ClearStack::<SHORT_STACK>;
+        return operation();
+    }
+    #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
+    if len <= fused::XAR_LEN && matches!(fused::Best::detect(), Some(fused::Best::Xar(_))) {
+        let _clear = zeroize::ClearStack::<XAR_STACK>;
         return operation();
     }
     let _clear = zeroize::ClearStack::<WORK_STACK>;

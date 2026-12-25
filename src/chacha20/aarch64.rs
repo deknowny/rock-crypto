@@ -8,6 +8,10 @@
 //! With SVE2 one instruction, `XAR`, does an XOR and a rotation. It works on the NEON registers as
 //! the low 128 bits of the SVE registers, whatever their length, so the rest of the code is the same.
 //!
+//! The instruction `XAR` of the SHA-3 extension rotates words of 64 bits. A word of the state that is there
+//! twice, in both halves, is rotated right by it as well. That halves the blocks per register, which pays
+//! for a few blocks on a core with four vector units: see `few_xar`.
+//!
 //! Between rounds the kernels run other work, a [`Side`], on the integer units.
 //! `audit/chacha20-rfc.md` has the counts behind this.
 //!
@@ -17,8 +21,9 @@
 use core::arch::aarch64::{
     uint8x16_t, uint32x4_t, vaddq_u32, vdupq_n_u32, veorq_u8, veorq_u32, vld1q_u8, vld1q_u32,
     vqtbl1q_u8, vreinterpretq_u8_u32, vreinterpretq_u8_u64, vreinterpretq_u16_u32,
-    vreinterpretq_u32_u8, vreinterpretq_u32_u16, vreinterpretq_u64_u32, vrev32q_u16, vshlq_n_u32,
-    vsriq_n_u32, vst1q_u8, vzip1q_u32, vzip1q_u64, vzip2q_u32, vzip2q_u64,
+    vreinterpretq_u32_u8, vreinterpretq_u32_u16, vreinterpretq_u32_u64, vreinterpretq_u64_u32,
+    vrev32q_u16, vshlq_n_u32, vsriq_n_u32, vst1q_u8, vtrn1q_u32, vxarq_u64, vzip1q_u32, vzip1q_u64,
+    vzip2q_u32, vzip2q_u64,
 };
 
 use super::kernel::{Both, Few, Idle, Kernel, ROUNDS, ScalarBlock, Side};
@@ -37,6 +42,7 @@ pub(crate) const NEON_BLOCKS: usize = if cfg!(rock_check_only_kernel = "neon5") 
     5
 } else if cfg!(any(
     rock_check_only_kernel = "neon8",
+    rock_check_only_kernel = "xar",
     target_vendor = "apple"
 )) {
     8
@@ -48,6 +54,23 @@ pub(crate) const NEON_BLOCKS: usize = if cfg!(rock_check_only_kernel = "neon5") 
 #[derive(Clone, Copy)]
 pub(crate) struct Neon(());
 
+/// Whether `XAR` of the SHA-3 extension is worth using where it exists. The cores of Apple execute four at
+/// a time. A Neoverse N2 executes one, and has SVE2.
+const PREFER_XAR: bool = cfg!(any(
+    rock_check_only_kernel = "xar",
+    all(
+        target_vendor = "apple",
+        not(any(
+            rock_check_only_kernel = "neon5",
+            rock_check_only_kernel = "neon8"
+        ))
+    )
+));
+
+/// Permission to use NEON and the SHA-3 extension.
+#[derive(Clone, Copy)]
+pub(crate) struct Xar(Neon);
+
 /// Permission to use SVE2 and NEON.
 #[derive(Clone, Copy)]
 pub(crate) struct Sve2(());
@@ -56,6 +79,19 @@ impl Neon {
     #[inline]
     pub(crate) fn detect() -> Option<Self> {
         crate::cpu::neon().then_some(Self(()))
+    }
+}
+
+impl Xar {
+    #[inline]
+    pub(crate) fn detect() -> Option<Self> {
+        let neon = Neon::detect()?;
+        crate::cpu::sha3().then_some(Self(neon))
+    }
+
+    #[inline]
+    pub(crate) fn neon(self) -> Neon {
+        self.0
     }
 }
 
@@ -70,6 +106,8 @@ impl Sve2 {
 #[derive(Clone, Copy)]
 pub(crate) enum Best {
     Sve2(Sve2),
+    /// [`Neon`] with [`NEON_BLOCKS`] and [`Xar`] for a few.
+    Xar(Xar),
     /// With [`NEON_BLOCKS`].
     Neon(Neon),
 }
@@ -80,6 +118,9 @@ impl Best {
         if let Some(sve2) = Sve2::detect() {
             return Some(Self::Sve2(sve2));
         }
+        if PREFER_XAR && let Some(xar) = Xar::detect() {
+            return Some(Self::Xar(xar));
+        }
         Neon::detect().map(Self::Neon)
     }
 
@@ -87,6 +128,7 @@ impl Best {
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Sve2(_) => "sve2",
+            Self::Xar(_) => "xar",
             Self::Neon(_) if NEON_BLOCKS == 8 => "neon8",
             Self::Neon(_) => "neon5",
         }
@@ -110,6 +152,26 @@ impl Few<FEW_BLOCKS> for Neon {
     ) {
         let inputs = [0, counter].map(|counter| initial_state(key, counter, nonce));
         portable::two_blocks(&inputs, out);
+    }
+}
+
+/// Blocks of [`Few`] for [`Xar`].
+pub(crate) const XAR_BLOCKS: usize = 1 + LANES;
+
+/// Always all of them, because fewer take as long.
+impl Few<XAR_BLOCKS> for Xar {
+    #[inline]
+    fn few(
+        self,
+        key: &[u8; KEY_LEN],
+        nonce: &[u8; NONCE_LEN],
+        counter: u32,
+        _: usize,
+        out: &mut [[u8; BLOCK_LEN]; XAR_BLOCKS],
+    ) {
+        let [block_0, state] = [0, counter].map(|counter| initial_state(key, counter, nonce));
+        // SAFETY: the value of `self` exists only where NEON and the SHA-3 extension do.
+        unsafe { few_xar(&block_0, &state, out) }
     }
 }
 
@@ -247,6 +309,89 @@ fn round<const XAR: bool, const DIAGONAL: bool>(x: &mut Words, bytes: uint8x16_t
             round_sve2!(x, 0 5 10 15, 1 6 11 12, 2 7 8 13, 3 4 9 14);
         }
     }
+}
+
+/// `(x ^ y) >>> N` for words that are twice in their 64 bits.
+#[inline]
+#[target_feature(enable = "neon,sha3")]
+fn xor_right<const N: i32>(x: uint32x4_t, y: uint32x4_t) -> uint32x4_t {
+    let rotated = vxarq_u64::<N>(vreinterpretq_u64_u32(x), vreinterpretq_u64_u32(y));
+    vreinterpretq_u32_u64(rotated)
+}
+
+/// A round of the quarter rounds on the given words: the steps of all four side by side.
+macro_rules! round_xar {
+    ($x:ident, $($a:literal $b:literal $c:literal $d:literal),*) => {
+        $(
+            $x[$a] = vaddq_u32($x[$a], $x[$b]);
+            $x[$d] = xor_right::<16>($x[$d], $x[$a]);
+        )*
+        $(
+            $x[$c] = vaddq_u32($x[$c], $x[$d]);
+            $x[$b] = xor_right::<20>($x[$b], $x[$c]);
+        )*
+        $(
+            $x[$a] = vaddq_u32($x[$a], $x[$b]);
+            $x[$d] = xor_right::<24>($x[$d], $x[$a]);
+        )*
+        $(
+            $x[$c] = vaddq_u32($x[$c], $x[$d]);
+            $x[$b] = xor_right::<25>($x[$b], $x[$c]);
+        )*
+    };
+}
+
+/// The block for `block_0` on the integer units, and the four from the counter in `state` on, two in every 16
+/// registers: each word of a block twice, side by side. A round has a chain of 16 cycles instead of
+/// 28, and nothing needs a register besides the 32 of the states.
+#[inline(never)]
+#[target_feature(enable = "neon,sha3")]
+fn few_xar(block_0: &State, state: &State, out: &mut [[u8; BLOCK_LEN]; XAR_BLOCKS]) {
+    let mut scalar = ScalarBlock::new(*block_0);
+    let mut input = [[vdupq_n_u32(0); 16]; LANES / 2];
+    for (words, steps) in input.iter_mut().zip([[0, 0, 1, 1], [2, 2, 3, 3]]) {
+        for (word, value) in words.iter_mut().zip(state) {
+            *word = vdupq_n_u32(*value);
+        }
+        // SAFETY: `steps` is four readable words.
+        words[12] = vaddq_u32(words[12], unsafe { vld1q_u32(steps.as_ptr()) });
+    }
+    let mut x = input;
+    for pair in 0..ROUNDS / 2 {
+        for x in &mut x {
+            round_xar!(x, 0 4 8 12, 1 5 9 13, 2 6 10 14, 3 7 11 15);
+        }
+        scalar.round(2 * pair);
+        for x in &mut x {
+            round_xar!(x, 0 5 10 15, 1 6 11 12, 2 7 8 13, 3 4 9 14);
+        }
+        scalar.round(2 * pair + 1);
+    }
+
+    let [first, later @ ..] = out;
+    scalar.output::<false>(first);
+    for ((x, input), blocks) in x.iter_mut().zip(&input).zip(later.as_chunks_mut::<2>().0) {
+        for (word, start) in x.iter_mut().zip(input) {
+            *word = vaddq_u32(*word, *start);
+        }
+        let [block_a, block_b] = blocks;
+        for (row, words) in x.as_chunks::<4>().0.iter().enumerate() {
+            // Two words of both blocks, then the other two.
+            let (low, high) = (
+                vtrn1q_u32(words[0], words[1]),
+                vtrn1q_u32(words[2], words[3]),
+            );
+            store(low_halves(low, high), &mut block_a.as_chunks_mut().0[row]);
+            store(high_halves(low, high), &mut block_b.as_chunks_mut().0[row]);
+        }
+    }
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn store(row: uint32x4_t, bytes: &mut [u8; 16]) {
+    // SAFETY: `bytes` is 16 bytes to write; no alignment is required.
+    unsafe { vst1q_u8(bytes.as_mut_ptr(), vreinterpretq_u8_u32(row)) }
 }
 
 /// The keystream of `GROUPS * 4` blocks as words, and the counter after them.

@@ -52,7 +52,7 @@ if platform.machine() == "x86_64":
 if platform.machine() == "x86_64":
     KERNELS = {"scalar": "", "avx2": "avx2", "avx512vl": "avx512vl"}
 else:
-    KERNELS = {"neon5": "", "neon8": "", "sve2": "sve2"}
+    KERNELS = {"neon5": "", "neon8": "", "xar": "sha3", "sve2": "sve2"}
 CPU = pathlib.Path("/proc/cpuinfo")
 FEATURES = CPU.read_text().split() if CPU.exists() else []
 for kernel, feature in KERNELS.items():

@@ -19,7 +19,7 @@ use crate::poly1305;
 #[cfg(target_arch = "aarch64")]
 pub(super) use crate::chacha20::aarch64::Best;
 #[cfg(target_arch = "aarch64")]
-use crate::chacha20::aarch64::{FEW_BLOCKS, NEON_BLOCKS};
+use crate::chacha20::aarch64::{FEW_BLOCKS, NEON_BLOCKS, XAR_BLOCKS};
 #[cfg(target_arch = "x86_64")]
 pub(super) use crate::chacha20::x86_64::Best;
 #[cfg(target_arch = "x86_64")]
@@ -28,6 +28,9 @@ use crate::chacha20::x86_64::FEW_BLOCKS;
 /// Longest message for [`short`]. One of the blocks has the one-time key. `little_stack` has the same
 /// number.
 pub(super) const SHORT_LEN: usize = (FEW_BLOCKS - 1) * BLOCK_LEN;
+/// The same with `XAR` of the SHA-3 extension.
+#[cfg(target_arch = "aarch64")]
+pub(super) const XAR_LEN: usize = (XAR_BLOCKS - 1) * BLOCK_LEN;
 
 /// [`super::crypt`] on the vector units.
 #[inline]
@@ -42,18 +45,36 @@ pub(super) fn crypt<const OPEN: bool>(
     let is_short = in_out.len() <= SHORT_LEN;
     #[cfg(target_arch = "aarch64")]
     match best {
-        Best::Sve2(k) => message::<OPEN, 4, 0, _>(k, key, nonce, aad, in_out, tag),
-        Best::Neon(k) if is_short => short::<OPEN, _>(k, key, nonce, aad, in_out, tag),
+        Best::Sve2(k) => message::<OPEN, 4, 0, _, _>((k, k), key, nonce, aad, in_out, tag),
+        Best::Xar(k) if is_short => {
+            short::<OPEN, FEW_BLOCKS, _>(k.neon(), key, nonce, aad, in_out, tag)
+        }
+        Best::Xar(k) if in_out.len() <= XAR_LEN => {
+            short::<OPEN, XAR_BLOCKS, _>(k, key, nonce, aad, in_out, tag)
+        }
+        Best::Xar(k) => message::<OPEN, NEON_BLOCKS, XAR_BLOCKS, _, _>(
+            (k.neon(), k),
+            key,
+            nonce,
+            aad,
+            in_out,
+            tag,
+        ),
+        Best::Neon(k) if is_short => short::<OPEN, FEW_BLOCKS, _>(k, key, nonce, aad, in_out, tag),
         Best::Neon(k) => {
-            message::<OPEN, NEON_BLOCKS, FEW_BLOCKS, _>(k, key, nonce, aad, in_out, tag)
+            message::<OPEN, NEON_BLOCKS, FEW_BLOCKS, _, _>((k, k), key, nonce, aad, in_out, tag)
         }
     }
     #[cfg(target_arch = "x86_64")]
     match best {
-        Best::Avx512Vl(k) if is_short => short::<OPEN, _>(k, key, nonce, aad, in_out, tag),
-        Best::Avx512Vl(k) => message::<OPEN, 8, FEW_BLOCKS, _>(k, key, nonce, aad, in_out, tag),
-        Best::Avx2(k) if is_short => short::<OPEN, _>(k, key, nonce, aad, in_out, tag),
-        Best::Avx2(k) => message::<OPEN, 8, FEW_BLOCKS, _>(k, key, nonce, aad, in_out, tag),
+        Best::Avx512Vl(k) if is_short => {
+            short::<OPEN, FEW_BLOCKS, _>(k, key, nonce, aad, in_out, tag)
+        }
+        Best::Avx512Vl(k) => {
+            message::<OPEN, 8, FEW_BLOCKS, _, _>((k, k), key, nonce, aad, in_out, tag)
+        }
+        Best::Avx2(k) if is_short => short::<OPEN, FEW_BLOCKS, _>(k, key, nonce, aad, in_out, tag),
+        Best::Avx2(k) => message::<OPEN, 8, FEW_BLOCKS, _, _>((k, k), key, nonce, aad, in_out, tag),
     }
 }
 
@@ -73,22 +94,22 @@ fn authenticator(block_0: &[u8; BLOCK_LEN]) -> poly1305::State {
     poly1305::State::new(&key)
 }
 
-/// The same as [`message`] for at most [`SHORT_LEN`] bytes: all of the keystream first. Opening
+/// The same as [`message`] for at most `M - 1` blocks: all of the keystream first. Opening
 /// decrypts only what has the right tag.
 #[inline(never)]
-pub(super) fn short<const OPEN: bool, K: Few<FEW_BLOCKS>>(
-    kernel: K,
+pub(super) fn short<const OPEN: bool, const M: usize, F: Few<M>>(
+    few: F,
     key: &Key,
     nonce: &Nonce,
     aad: &[u8],
     in_out: &mut [u8],
     tag: &mut [u8; TAG_LEN],
 ) -> bool {
-    debug_assert!(in_out.len() <= SHORT_LEN);
-    let mut blocks = [[0; BLOCK_LEN]; FEW_BLOCKS];
+    debug_assert!(in_out.len() <= (M - 1) * BLOCK_LEN);
+    let mut blocks = [[0; BLOCK_LEN]; M];
     let count = 1 + in_out.len().div_ceil(BLOCK_LEN);
-    kernel.few(&key.0, nonce.as_bytes(), 1, count, &mut blocks);
-    let [block_0, stream @ ..] = &blocks;
+    few.few(&key.0, nonce.as_bytes(), 1, count, &mut blocks);
+    let (block_0, stream) = (&blocks[0], &blocks[1..]);
     let mut mac = authenticator(block_0);
     mac.padded(aad);
     if !OPEN {
@@ -106,8 +127,8 @@ pub(super) fn short<const OPEN: bool, K: Few<FEW_BLOCKS>>(
 /// Any message in one pass, in groups of `N` blocks. Opening decrypts a message that is not longer than a
 /// group only after the comparison, and of any other one the end.
 #[inline(always)]
-pub(super) fn message<const OPEN: bool, const N: usize, const M: usize, K>(
-    kernel: K,
+pub(super) fn message<const OPEN: bool, const N: usize, const M: usize, K, F>(
+    (kernel, few): (K, F),
     key: &Key,
     nonce: &Nonce,
     aad: &[u8],
@@ -115,19 +136,41 @@ pub(super) fn message<const OPEN: bool, const N: usize, const M: usize, K>(
     tag: &mut [u8; TAG_LEN],
 ) -> bool
 where
-    K: Kernel<N> + Few<M>,
+    K: Kernel<N>,
+    F: Few<M>,
 {
     if OPEN {
-        return open(kernel, key, nonce, aad, in_out, tag);
+        return open(kernel, few, key, nonce, aad, in_out, tag);
     }
-    seal(kernel, key, nonce, aad, in_out, tag);
+    seal(kernel, few, key, nonce, aad, in_out, tag);
     true
+}
+
+/// [`first_blocks`] for less than `M`. On AArch64 this is a call, so that its blocks are not on the stack
+/// any more when the kernel for the groups runs.
+#[cfg_attr(target_arch = "aarch64", inline(never))]
+#[cfg_attr(not(target_arch = "aarch64"), inline(always))]
+fn first_few<const M: usize>(
+    few: impl Few<M>,
+    key: &Key,
+    nonce: &Nonce,
+    counter: u32,
+    blocks: usize,
+    stream: &mut [[u8; BLOCK_LEN]],
+) -> poly1305::State {
+    let mut made = [[0; BLOCK_LEN]; M];
+    few.few(&key.0, nonce.as_bytes(), counter, 1 + blocks, &mut made);
+    for (to, from) in stream.iter_mut().zip(&made[1..]) {
+        *to = *from;
+    }
+    authenticator(&made[0])
 }
 
 /// The one-time key and the `blocks` blocks of keystream from `counter` on, at most `N`.
 #[inline(always)]
-fn first_blocks<const N: usize, const M: usize, K: Kernel<N> + Few<M>>(
+fn first_blocks<const N: usize, const M: usize, K: Kernel<N>, F: Few<M>>(
     kernel: K,
+    few: F,
     key: &Key,
     nonce: &Nonce,
     counter: u32,
@@ -135,12 +178,7 @@ fn first_blocks<const N: usize, const M: usize, K: Kernel<N> + Few<M>>(
     stream: &mut [[u8; BLOCK_LEN]; N],
 ) -> poly1305::State {
     if blocks < M {
-        let mut few = [[0; BLOCK_LEN]; M];
-        kernel.few(&key.0, nonce.as_bytes(), counter, 1 + blocks, &mut few);
-        for (to, from) in stream.iter_mut().zip(&few[1..]) {
-            *to = *from;
-        }
-        return authenticator(&few[0]);
+        return first_few(few, key, nonce, counter, blocks, stream);
     }
     let block_0 = chacha20::initial_state(&key.0, 0, nonce.as_bytes());
     let mut state = block_0;
@@ -157,8 +195,9 @@ fn first_blocks<const N: usize, const M: usize, K: Kernel<N> + Few<M>>(
 
 /// Encrypts `in_out` and writes the tag.
 #[inline(never)]
-fn seal<const N: usize, const M: usize, K: Kernel<N> + Few<M>>(
+fn seal<const N: usize, const M: usize, K: Kernel<N>, F: Few<M>>(
     kernel: K,
+    few: F,
     key: &Key,
     nonce: &Nonce,
     aad: &[u8],
@@ -175,7 +214,7 @@ fn seal<const N: usize, const M: usize, K: Kernel<N> + Few<M>>(
     };
 
     let mut stream = [[0; BLOCK_LEN]; N];
-    let mut mac = first_blocks(kernel, key, nonce, 1, blocks, &mut stream);
+    let mut mac = first_blocks(kernel, few, key, nonce, 1, blocks, &mut stream);
     mac.padded(aad);
     let mut state = chacha20::initial_state(&key.0, 1 + blocks as u32, nonce.as_bytes());
 
@@ -202,8 +241,9 @@ fn seal<const N: usize, const M: usize, K: Kernel<N> + Few<M>>(
 /// Decrypts `in_out` and returns whether `tag` was right. The end of the message comes first, see above,
 /// and is decrypted last, after the comparison.
 #[inline(never)]
-fn open<const N: usize, const M: usize, K: Kernel<N> + Few<M>>(
+fn open<const N: usize, const M: usize, K: Kernel<N>, F: Few<M>>(
     kernel: K,
+    few: F,
     key: &Key,
     nonce: &Nonce,
     aad: &[u8],
@@ -219,7 +259,7 @@ fn open<const N: usize, const M: usize, K: Kernel<N> + Few<M>>(
 
     let mut stream = [[0; BLOCK_LEN]; N];
     let blocks = end.len().div_ceil(BLOCK_LEN);
-    let mut mac = first_blocks(kernel, key, nonce, counter, blocks, &mut stream);
+    let mut mac = first_blocks(kernel, few, key, nonce, counter, blocks, &mut stream);
     mac.padded(aad);
     let mut state = chacha20::initial_state(&key.0, 1, nonce.as_bytes());
     kernel.open(

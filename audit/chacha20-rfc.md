@@ -29,6 +29,14 @@ of 12 cycles. One block uses 4 units of an Apple M1, which has 6: 48 instruction
 blocks take 24 cycles per round, and a round of each in turn 16. The 32 words do not fit into the registers. LLVM adds
 some 20 loads and stores to the 192 instructions of a double round, which go to other units.
 
+From 65 to 256 bytes an Apple M1 had to run the eight blocks, of which it needs at most four, and the chain of 28 cycles. It
+has no SVE2, but `XAR` of the SHA-3 extension, with a latency of 2 and four per cycle. That one rotates words of 64 bits. If a word of the state
+is in both halves of them, both halves come out as the word rotated by the same distance. A register then has a word of two blocks instead of four,
+so four blocks take 64 instructions per round, and all 32 registers. The chain is 16 cycles, in which four units have time for exactly these
+64. The block with the one-time key runs on the integer units beside them. That is all of a message of up to 256 bytes, in 320 cycles for the
+rounds instead of 560, by this count. For whole groups there is no gain: eight blocks would take 32 cycles per round instead of 28. A Neoverse N2 executes one of
+these `XAR` per cycle. There it is not used, see `PREFER_XAR`.
+
 **x86_64.** Eight blocks per group. AVX2 needs a byte shuffle for the rotations by 16 and 8 and three instructions for the
 others, 64 per round. The 16 words and a temporary do not fit into 16 registers; with two quarter rounds after the other
 two, fewer words go through memory than with all four side by side. AVX-512VL has 32 registers and a rotation instruction, 48 per round, on registers of 256 bits.
@@ -66,7 +74,7 @@ authenticate yet, because the key does not exist. They compute this block instea
   that of the last ones when sealing. The keystream need not be made in the order of the message, though: opening begins with the
   keystream for its end. Then all groups before the end are authenticated beside their own keystream, and only the end alone, which is a
   rest of a group. For 1350 bytes and groups of 512 that is 326 bytes and not 512.
-- If the number of blocks is a multiple of a group and up to 5 more on x86_64, or one more with NEON, these few come
+- If the number of blocks is a multiple of a group and up to 5 more on x86_64, up to 4 more with `XAR` on Apple, or one more with NEON, these few come
   from the kernel for short messages together with the one-time key. That is less work than one more group.
 - The rest of a message that is not a whole group uses the keystream of a whole group from a buffer.
 
@@ -120,7 +128,8 @@ day for short messages. Of the Xeon 6975P-C only sealing was measured after them
 Clearing 3072 bytes takes 25 ns and 5120 bytes 40 ns on an EPYC 9V74, about 32 bytes per cycle, of 150 to 400 ns for messages of
 16 to 512 bytes. Only a smaller area would be faster. The other known reason why some sizes are still slower than ring on x86_64
 is that up to 320 bytes the authenticator runs after the keystream and not beside it. The comparison before the decryption costs opening 64 to 256 bytes 4 to 6 % on a Neoverse V3 and about 2 % on a Xeon.
-On a virtual Apple M1 messages of 16 and 64 bytes take 25 to 33 % less than before the changes. This crate is
+The numbers of the Apple M1 are all from before the kernel with `XAR` for 65 to 256 bytes, which has not been timed there yet.
+On a virtual Apple M1 messages of 16 and 64 bytes take 25 to 33 % less than before the changes. This crate was
 still slower than ring there from 128 to 320 bytes, most of all at 128 bytes (1.45 / 1.49) and when sealing 192 and 256 bytes (1.44 and
 1.41). Sealing 512 bytes takes 1.06 and opening 16 bytes 1.03.
 
@@ -143,14 +152,16 @@ included, so the crate itself uses less. "X" is XChaCha20-Poly1305, which has th
 | X, longer, AVX-512VL | 3608 | 2472 | 3952 | 4200 | 5120 |
 | X, any length, portable on x86_64 | 964 | 932 | 1092 | 1128 | 3072 or 5120 |
 | X, up to 64 bytes, NEON | 1424 | 992 | 1256 | 1528 | 2048 |
+| X, 65 to 256 bytes, NEON with `XAR` | 2504 | 1528 | 2408 | 2504 | 3328 |
 | X, NEON, 5 blocks | 2588 | 2616 | 3008 | 3368 | 5120 |
 | X, NEON, 8 blocks | 3720 | 3112 | 4168 | 4248 | 5120 |
 | X, any length, SVE2 | 1688 | 1752 | 2600 | 2888 | 5120 |
 | ChaCha20, AVX2, the most of all kernels | 2984 | 1608 | 2900 | 3160 | 4096 |
 | Poly1305, x86_64 or AArch64, the greater | 360 | 288 | 360 | 432 | 768 |
 
-With fat LTO and Rust 1.89 the longer messages take up to 4408 bytes, those of up to 64 bytes with NEON up to 1536. The
-smallest margins are therefore 712 bytes for the AEADs, 592 for their short messages on x86_64, 512 on AArch64, 824 for ChaCha20 and 336 for
+With fat LTO or Rust 1.89 the longer messages take up to 4424 bytes, those of up to 64 bytes with NEON up to 1536, and those of up to 256
+bytes with `XAR` up to 2696. The
+smallest margins are therefore 696 bytes for the AEADs, 592 for their short messages on x86_64, 512 on AArch64, 632 with `XAR`, 824 for ChaCha20 and 336 for
 Poly1305. Another compiler can need more, which the check would show. Every public operation clears once: an area inside
 another one would start and end deeper. If the clearing is switched off for a test, the same search finds the key and
 nearly all of the keystream of a short message, for example 36 of 39 pieces for 200 bytes.
@@ -165,21 +176,25 @@ from a build of the checks. What proves what:
 | AVX-512VL | where the machine has it | not possible | where the machine has it | by hand |
 | NEON, 5 blocks | every run | every run | every run | |
 | NEON, 8 blocks | every run | every run | every run | |
+| NEON with `XAR` for up to 256 bytes | where the machine has it, and on macOS | not possible | where the machine has it | by hand |
 | SVE2 | where the machine has it | not possible | where the machine has it | by hand |
 
-Valgrind can run neither AVX-512 nor SVE2. For these two there is the statistical timing test `timing -- chacha` in the manual
-workflow: random keys and messages against fixed ones, at 64, 320, 1350 and 4096 bytes. On 2026-12-25, over all but the slowest 5 % of the samples:
+Valgrind can run neither AVX-512 nor SVE2 nor `XAR` of the SHA-3 extension (3.22 stops at it). For these there is the statistical timing test `timing -- chacha` in the manual
+workflow: random keys and messages against fixed ones, at 64, 200, 320, 1350 and 4096 bytes. On 2026-12-25, over all but the slowest 5 % of the samples:
 
 | | Largest difference of the means | Largest \|t\| | Largest \|t\| for two equal inputs |
 | --- | --- | --- | --- |
 | AVX-512VL, EPYC 9V45, run [51756025596](https://github.com/deknowny/rock-crypto/actions/runs/51756025596) | 0.41 ns (opening 4096 bytes, \|t\| 2.36) | 3.24 (sealing 64, 0.04 ns), 3.13 (sealing 1350, 0.22 ns) | 1.98 |
 | SVE2, Neoverse N2, run [51757016062](https://github.com/deknowny/rock-crypto/actions/runs/51757016062) | 0.08 ns (opening 320) | 2.14 (sealing 4096, 0.07 ns) | 2.09 |
+| NEON with `XAR`, Neoverse N2, run [51829331871](https://github.com/deknowny/rock-crypto/actions/runs/51829331871) | 0.11 ns (sealing 4096) | 2.36 (sealing 4096), at 200 bytes 1.75 (0.04 ns) | 3.16 (sealing 200, 0.06 ns) |
 
+The first two runs were without 200 bytes.
 Over the faster half of the samples the largest |t| was 3.81 with AVX-512VL (opening 64 bytes, 0.04 ns) and 3.13 for two equal inputs in
 these runs; on a Xeon 8370C two equal inputs reached 4.24 (run 51794340116).
 That is weaker than Memcheck. What
-supports it: both kernels are the same Rust code as their neighbours, `keystream` and the loops around it, and differ only in
-the rotation, `VPROLD` or `XAR`, by a constant.
+supports it: the kernels with AVX-512VL and SVE2 are the same Rust code as their neighbours, `keystream` and the loops around it, and differ only in
+the rotation, `VPROLD` or `XAR`, by a constant. The one with `XAR` of the SHA-3 extension, `few_xar`, has no branch but that of the
+loop over the rounds and no address that depends on data, and Arm lists the instruction as one with data-independent timing.
 
 `scripts/kernels.py` runs the unit tests with every kernel of the machine in turn and fails if the set that the tests of the
 keystream saw is not the expected one. The tests of the AEAD call the public functions, which use the chosen kernel. If a machine lacks AVX-512VL or SVE2, it says that the kernel was not tested.
@@ -187,7 +202,7 @@ keystream saw is not the expected one. The tests of the AEAD call the public fun
 ## Unsafe code
 
 - Loads and stores of the vector kernels, each through a reference to an array of the right length.
-- Calls of functions with target features. A value of `Neon`, `Sve2`, `Avx2` or `Avx512Vl` is made only by the
+- Calls of functions with target features. A value of `Neon`, `Xar`, `Sve2`, `Avx2` or `Avx512Vl` is made only by the
   detection, and a kernel cannot be called without one.
 - One assembly block per round for `XAR`, on the low 128 bits of the SVE registers, so it is correct for every vector
   length. It has no memory operands and does not touch the stack or the flags.
@@ -225,6 +240,8 @@ Opened on 2026-12-25 for the short messages:
 
 - D. Johnson, Apple M1 Firestorm instruction tables, <https://dougallj.github.io/applecpu/firestorm-int.html> and
   <https://dougallj.github.io/applecpu/firestorm-simd.html>
+- Arm, description of `XAR` (Advanced SIMD), <https://www.scs.stanford.edu/~zyedidia/arm64/xar_advsimd.html>
+- Rust documentation of `vxarq_u64`, <https://doc.rust-lang.org/core/arch/aarch64/fn.vxarq_u64.html>
 
 No source code of another implementation of ChaCha20 or of this AEAD was opened while this one was written, neither from
 other projects nor an earlier one from this repository. `ring` and RustCrypto serve the tests through their public

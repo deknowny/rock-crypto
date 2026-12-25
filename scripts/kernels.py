@@ -25,6 +25,7 @@ else:
     KERNELS = {
         "neon5": ([], "neon5 of scalar neon4 neon5 neon8"),
         "neon8": ([], "neon8 of scalar neon4 neon5 neon8"),
+        "xar": (["sha3"], "xar of scalar neon4 neon5 neon8"),
         "sve2": (["sve2"], "sve2 of scalar neon4 neon5 neon8 sve2"),
     }
     WIDTHS = {}

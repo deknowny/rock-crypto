@@ -243,6 +243,7 @@ fn xor_on_vectors(state: &State, buffer: &mut [u8]) -> bool {
     let state = &mut { *state };
     match Best::detect() {
         Some(Best::Sve2(sve2)) => kernel::xor::<4>(sve2, state, buffer),
+        Some(Best::Xar(xar)) => kernel::xor::<NEON_BLOCKS>(xar.neon(), state, buffer),
         Some(Best::Neon(neon)) => kernel::xor::<NEON_BLOCKS>(neon, state, buffer),
         None => return false,
     }

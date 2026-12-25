@@ -116,9 +116,9 @@ fn main() {
         });
     }
     if wanted("chacha") {
-        // The kernels that Valgrind cannot run (AVX-512, SVE2) have only this. The secret is the key,
+        // The kernels that Valgrind cannot run (AVX-512, SVE2, `XAR`) have only this. The secret is the key,
         // the message and with them everything that is computed.
-        for len in [64, 320, 1350, 4096] {
+        for len in [64, 200, 320, 1350, 4096] {
             let nonce = aead::Nonce::new([7; 12]);
             secret(
                 &format!("chacha20poly1305-seal-{len}"),

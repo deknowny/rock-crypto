@@ -369,6 +369,8 @@ const POLY_CLEARED: usize = 512;
 const X86_64: bool = cfg!(target_arch = "x86_64");
 const SHORT_LEN: usize = if X86_64 { 320 } else { 64 };
 const SHORT_CLEARED: usize = if X86_64 { 2048 } else { 1024 };
+/// Up to 256 bytes with `XAR` of the SHA-3 extension.
+const XAR_CLEARED: usize = 2304;
 const LONG_CLEARED: usize = 3584;
 
 type Operation = fn(&[u8], &mut Vec<u8>);
@@ -416,6 +418,8 @@ fn chacha_depths() {
         let message = secret(len);
         let cleared = if len <= SHORT_LEN {
             SHORT_CLEARED
+        } else if len <= 256 && cfg!(rock_check_only_kernel = "xar") {
+            XAR_CLEARED
         } else {
             LONG_CLEARED
         };
