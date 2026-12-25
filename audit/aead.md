@@ -75,7 +75,8 @@ portable code, and the tests compare the two.
 
 - Group: the AES rounds of eight registers of counter blocks, with one register
   of ciphertext multiplied in each of the rounds 1 to 8 and then the reduction: in
-  round 9 on AArch64, before the last round in XMM and YMM registers. Both parts are written in turn, so also a CPU with a short
+  round 9 on AArch64, before the last round in XMM and YMM registers, in round 5 and before
+  the last round in ZMM registers. Both parts are written in turn, so also a CPU with a short
   reordering window runs them at the same time.
 - Order: opening hashes the group it is about to decrypt, sealing the group
   before. The remaining blocks (at most seven and a partial one) share a batch
