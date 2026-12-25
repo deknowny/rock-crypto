@@ -20,6 +20,9 @@ use rock::{
 };
 
 const DEPTH: usize = 256 * 1024;
+/// The far end of the stack that is looked at, where the search for the deepest used byte does not begin:
+/// [`copy_stack`] itself writes there when it makes its frame, more with Rust 1.89 on AArch64 than with others.
+const FAR_END: usize = 4096;
 const REGISTERS: usize = 32 * 16;
 
 static FAILED: AtomicBool = AtomicBool::new(false);
@@ -32,7 +35,8 @@ static LEN: AtomicUsize = AtomicUsize::new(0);
 
 #[inline(never)]
 fn paint() {
-    let mut area = [MaybeUninit::<u8>::uninit(); DEPTH];
+    // A little deeper than what is copied, because the two frames differ.
+    let mut area = [MaybeUninit::<u8>::uninit(); DEPTH + FAR_END];
     for byte in &mut area {
         // SAFETY: a valid place of the array.
         unsafe { std::ptr::write_volatile(byte.as_mut_ptr(), 0xa5) };
@@ -197,8 +201,10 @@ fn check_depth(name: &str, input: &[u8], cleared: usize, operation: fn(&[u8], &m
     copy_stack(&mut stack);
     // The deepest byte comes first. On x86_64 functions with large frames, as here for the copy,
     // write eight zeros to every page, which do not count.
-    let used = stack.windows(16).position(|bytes| !bytes.contains(&0xa5));
-    let used = used.unwrap_or(DEPTH);
+    let used = stack[FAR_END..]
+        .windows(16)
+        .position(|bytes| !bytes.contains(&0xa5));
+    let used = used.map_or(DEPTH, |used| FAR_END + used);
     let mut at = None;
     let mut zeros = 0;
     for (index, &byte) in stack.iter().enumerate().skip(used) {

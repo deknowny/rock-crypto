@@ -34,9 +34,11 @@ Files in `tests/data/` keep their own licences, listed in `tests/data/README.md`
 
 ## Code in the history of this repository
 
-ChaCha20, Poly1305 and the AEADs made of them were written anew on 2026-12-24 and 2026-12-25 from RFC 8439 and the
-XChaCha draft, without a look at other implementations or at the former code; `audit/chacha20-rfc.md` and `audit/poly1305-rfc.md`
-list the sources. The present code therefore takes nothing from the projects below. The former code was never part of a
+The kernels and the arithmetic of ChaCha20, HChaCha20, Poly1305 and ChaCha20-Poly1305 were written anew on 2026-12-24 and
+2026-12-25 from RFC 8439 and the XChaCha draft, without a look at other implementations or at the former code; `audit/chacha20-rfc.md` and `audit/poly1305-rfc.md`
+list the sources. The present code therefore takes nothing from the projects
+below. Kept from before are the public interface with its documentation and the short module that makes XChaCha20-Poly1305 out of
+HChaCha20 and ChaCha20-Poly1305. The former code was never part of a
 release, but it is in the history of this repository up to that change, and these notes belong to it.
 
 ### Former ChaCha20 (`src/chacha20/`)
@@ -102,6 +104,6 @@ The 44/44/42-bit limb split of `wide.rs` is the one of its 64-bit version; the t
 `r^2` is written for rock.
 
 Copies of that code in other libraries were read as well, at the commits named under ChaCha20:
-`crypto/poly1305/poly1305.c` of ring and AWS-LC (Copyright (c) 2014, Google Inc.; ISC, text below),
+`crypto/poly1305/poly1305.c` of ring and AWS-LC (Copyright (c) 2014, Google Inc.; ISC, text above),
 `crypto/poly1305/poly1305.cc` of BoringSSL (Copyright 2014 The BoringSSL Authors; Apache-2.0) and
 `crypto/poly1305/poly1305.c` of OpenSSL (Copyright 2015-2025 The OpenSSL Project Authors; Apache-2.0).

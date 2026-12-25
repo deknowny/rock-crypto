@@ -62,8 +62,9 @@ Not audited; not published. Licensed under MIT OR Apache-2.0.
 - Keys of AES, AES-GCM and ML-KEM are made in place, loading a private key of ML-KEM, P-256 or P-384
   clears the stack, and the wipes of the portable build end in `black_box`. The check for secrets on
   the stack runs in up to 16 compiler settings.
-- ChaCha20, HChaCha20, Poly1305 and the two AEADs made of them are written anew from RFC 8439 and the XChaCha draft,
-  without a look at other implementations; the former code, for which other libraries had been studied, is removed. New are kernels
+- The kernels and the arithmetic of ChaCha20, HChaCha20, Poly1305 and ChaCha20-Poly1305 are written anew from RFC 8439 and
+  the XChaCha draft, without a look at other implementations; the former ones, for which other libraries had been studied, are
+  removed, also where the entries above mention them. The public interface and XChaCha20-Poly1305 on top of it stay. New are kernels
   for AVX-512VL and SVE2. Up to 256 bytes the tag is compared before anything is decrypted.
 - A default build for big-endian AArch64 stops with an error: use the `portable` feature there.
 - Fixed: the time of P-256 and P-384 operations depended on the secret scalar in optimized builds.
