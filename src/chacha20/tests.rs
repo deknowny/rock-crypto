@@ -116,18 +116,26 @@ fn kernels() -> Vec<(&'static str, Xor)> {
 }
 
 /// The kernel that the public functions choose.
+#[cfg(all(
+    feature = "asm",
+    not(feature = "portable"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 fn chosen() -> &'static str {
-    #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
-    let best = aarch64::Best::detect().map(aarch64::Best::name);
-    #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
-    let best = x86_64::Best::detect().map(x86_64::Best::name);
-    #[cfg(not(all(
-        feature = "asm",
-        not(feature = "portable"),
-        any(target_arch = "aarch64", target_arch = "x86_64")
-    )))]
-    let best = None;
-    best.unwrap_or("scalar")
+    #[cfg(target_arch = "aarch64")]
+    use aarch64::Best;
+    #[cfg(target_arch = "x86_64")]
+    use x86_64::Best;
+    Best::detect().map_or("scalar", Best::name)
+}
+
+#[cfg(not(all(
+    feature = "asm",
+    not(feature = "portable"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+)))]
+fn chosen() -> &'static str {
+    "scalar"
 }
 
 /// Which kernels the tests compare and which one the public functions use. A passing test shows no
