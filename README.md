@@ -29,7 +29,7 @@ GHASH multiplication, is a Rust adaptation of BearSSL code: see [THIRD_PARTY.md]
 ## Status
 
 > **Not audited. Do not use in production, and never for money or keys of
-> value, until an external audit is done.** APIs may change without notice.
+> value, until an external audit is done.** APIs may change with every 0.x version.
 
 Known limits: the constant-time checks do not cover everything (see «Constant time»), and wiping of
 secrets is best effort. CI searches the stack for secrets after the main operations of an optimized
@@ -76,7 +76,7 @@ For a `no_std` application with architecture backends, disable default features
 and enable `asm` in your dependency declaration.
 
 ```toml
-rock = { git = "https://github.com/deknowny/rock-crypto.git", default-features = false, features = ["asm"] }
+rock = { git = "https://github.com/deknowny/rock-crypto.git", tag = "v0.1.0", default-features = false, features = ["asm"] }
 ```
 
 With `asm` alone, x86 dispatch caches CPUID and XCR0 results. The 32-bit x86
@@ -299,8 +299,8 @@ Montgomery arithmetic and a fixed-window constant-time modexp; a separately
 named variable-time path exists only for public exponents. On top of it:
 `rsa_raw` (textbook RSA public operation for the MTProto handshake), `dh`
 (MTProto DH-2048 with the documented parameter and range checks) and `srp`
-(MTProto 2FA proof; hashes come from a pluggable `SrpHash` backend until rock
-has SHA-2). For 2048, 3072 and 4096 bits Montgomery multiplication and squaring run on small
+(MTProto 2FA proof; hashes come from a pluggable `SrpHash` backend that the
+caller supplies). For 2048, 3072 and 4096 bits Montgomery multiplication and squaring run on small
 assembly kernels on AArch64 and on x86_64 with BMI2; everything else, and all of it in `portable`
 builds, is safe Rust.
 

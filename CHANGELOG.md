@@ -1,79 +1,56 @@
 # Changelog
 
 All notable changes to this crate. The format follows
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
-semantic versioning once a release is made.
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow semantic versioning:
+before 1.0 a new minor version may change the interface.
 
 ## Unreleased
 
-Not audited; not published. Licensed under MIT OR Apache-2.0.
+## 0.1.0 (2026-12-25)
 
-### Added
+The first version. **Not audited: do not use it in production, or for money or keys of value.** It is a
+tag in this repository and not on crates.io. The numbers against other libraries, better and worse, are
+in the README; they depend much on the processor.
 
-- ML-DSA-65 signature verification (FIPS 204).
-- SHA-256/384/512 with AArch64 SHA-2/SHA-512 instruction kernels; HMAC and HKDF
-  over a sealed `hash::Hash` trait.
-- ChaCha20-Poly1305 AEAD (RFC 8439) composed from the existing ChaCha20 and
-  Poly1305 backends.
-- X25519 (RFC 7748) and Ed25519 (RFC 8032) on shared curve25519 arithmetic.
-- ECDH on P-256/P-384, ECDSA verification (fixed and strict DER) and RFC 6979
-  signing, on a const-generic Montgomery implementation with complete formulas.
-- SHA-1 and HMAC-SHA1 (legacy); SHA-1 implements `hash::Hash`, so HKDF works over it.
-- MD5 (legacy), SHA-224, BLAKE3 (hash, keyed hash, key derivation),
-  XChaCha20-Poly1305 and HChaCha20.
-- AES-128/256: bitsliced constant-time portable backend and AArch64 AES
-  instruction backend; IGE, seekable CTR and CBC modes.
-- Constant-time fixed-width bignum (2048/4096-bit) with Montgomery modexp; raw
-  RSA public operation, MTProto DH-2048 with parameter checks, MTProto SRP.
-- Wycheproof, NIST CAVP, RFC and ring vectors in `tests/data/`; oracle tests
-  against ring, OpenSSL and RustCrypto.
-- dudect-style harnesses and benchmarks for every primitive (`examples/`).
-- x86_64 kernels: AES-NI, PCLMULQDQ GHASH, SHA-256 and SHA-1 on the SHA extensions. AArch64 kernels:
-  PMULL GHASH, SHA-1.
-- ChaCha20-Poly1305 in one pass on AArch64 (NEON) and x86_64 (AVX2); a faster
-  AVX2 ChaCha20. Opening a long message now decrypts while it authenticates and
-  still zeroes the buffer when the tag does not match.
-- AES-GCM on x86_64 without AVX-512: every round of a group in one `asm!` block, which keeps the
-  registers out of the stack; 16 KiB in 0.63 to 0.91 of the time before, in YMM and XMM registers.
-- AES-GCM in one pass on AArch64 and x86_64, and in registers of 256 and 512 bits on x86_64
-  CPUs with `VAES` and `VPCLMULQDQ`. Opening now decrypts while it authenticates and still
-  zeroes the buffer when the tag does not match. The MSRV is 1.89 for these intrinsics.
-- ChaCha20 messages and tails shorter than four blocks run on vector code, and
-  ChaCha20-Poly1305 encrypts the start of a message with the blocks it computes for the key of
-  the tag.
-- Faster P-256: a precomputed table of the generator (18 KiB), Jacobian formulas, and field
-  arithmetic of its own with assembly kernels on AArch64 and x86_64 (BMI2).
-- `aes::modes::ige_decrypt_sha256`: AES-IGE decryption and SHA-256 of the plaintext in one pass.
-- Faster Poly1305 on 64-bit targets, ML-KEM transform, Keccak and ECDSA verification; SHA-256 on
-  AArch64 level with ring.
-- Checks of the compiled code for jumps and addresses that depend on secrets (`ct-check`), all
-  applicable Wycheproof files and random inputs against OpenSSL and RustCrypto (`conformance`),
-  memory-access checks, Miri and fuzzing.
-- GitHub Actions: rustfmt, clippy, tests in default / no-default-features /
-  portable modes on x86_64 Linux, AArch64 Linux and AArch64 macOS (macos-latest); compile
-  checks for s390x (big-endian), i686 and wasm32; MSRV build; docs;
-  cargo-deny (advisories, bans, licences, sources); manual bench/dudect
-  workflow.
-- The timing check prepares both classes with the same memory operations, and compares two fixed
-  secrets with each other in both orders.
-- Fixed: a program with two versions of this crate did not link on AArch64 Linux, because the
-  ChaCha20 kernels had global names. They are naked functions with mangled names now.
-- Fixed: copies of keys and shared secrets stayed on the stack after many operations.
-- The stack is also cleared after signing, public key derivation, DH, SRP and standalone ChaCha20,
-  HChaCha20, Poly1305, HMAC and HKDF.
-- Keys of AES, AES-GCM and ML-KEM are made in place, loading a private key of ML-KEM, P-256 or P-384
-  clears the stack, and the wipes of the portable build end in `black_box`. The check for secrets on
-  the stack runs in up to 16 compiler settings.
-- The kernels and the arithmetic of ChaCha20, HChaCha20, Poly1305 and ChaCha20-Poly1305 are written anew from RFC 8439 and
-  the XChaCha draft, without a look at other implementations; the former ones, for which other libraries had been studied, are
-  removed, also where the entries above mention them. The public interface and XChaCha20-Poly1305 on top of it stay. New are kernels
-  for AVX-512VL and SVE2. Up to 256 bytes the tag is compared before anything is decrypted.
-- A default build for big-endian AArch64 stops with an error: use the `portable` feature there.
-- Fixed: the time of P-256 and P-384 operations depended on the secret scalar in optimized builds.
-- Dual licence MIT OR Apache-2.0 (LICENSE-MIT, LICENSE-APACHE).
-- `rust-toolchain.toml` pinned to the latest stable Rust.
+### Primitives
 
-### Earlier work (before the changelog)
+- Hashes: SHA-224, SHA-256, SHA-384, SHA-512, SHA3-256, SHA3-512, SHAKE128, SHAKE256, BLAKE3 (also keyed,
+  and key derivation); SHA-1 and MD5 for old protocols. HMAC and HKDF over them.
+- Authenticated encryption: AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305, XChaCha20-Poly1305. Opening zeroes the
+  buffer when the tag does not match.
+- AES-128 and AES-256 as a block cipher, and in the modes CTR (with seeking), CBC and IGE;
+  `aes::modes::ige_decrypt_sha256` decrypts IGE and hashes the plaintext in one pass. ChaCha20, HChaCha20 and
+  Poly1305 on their own.
+- Curves: X25519, Ed25519, ECDH and ECDSA on P-256 and P-384 (signing with RFC 6979 nonces).
+- Post-quantum: ML-KEM-768, and verification of ML-DSA-65 signatures.
+- RSA signature verification and the raw public operation, modular exponentiation with 2048 and 4096 bits, and
+  Diffie-Hellman and SRP as MTProto uses them.
 
-- ChaCha20 (portable, AArch64 NEON, x86_64 SIMD) and Poly1305 (portable) with audit notes.
-- Volatile-store zeroization helpers.
+### Processors
+
+- Kernels chosen at run time, each with a portable twin: AES, SHA-1, SHA-224, SHA-256, GHASH, ChaCha20 and the multiplication for
+  P-256 and RSA on AArch64 and x86_64, SHA-384 and SHA-512 on AArch64. The rest is portable. AES-GCM uses registers of up to 512 bits, ChaCha20 also AVX-512VL and SVE2.
+- `portable` is safe Rust only. `no_std` works. A default build for big-endian AArch64 stops with an error: use `portable` there.
+- Rust 1.89 or newer. No dependencies and no C.
+
+### Secrets
+
+- Tags are compared in constant time, and secrets are meant to choose no jumps and no addresses. `ct-check` tests the compiled
+  code for that on Linux, not every case: see the README. Keys wipe themselves on drop, and the main operations clear the stack that they used.
+- Not covered: registers are not cleared, and a value that you move leaves a copy behind.
+
+### Checks
+
+- NIST CAVP and ACVP, RFC and Wycheproof vectors; random and boundary inputs against OpenSSL, ring and RustCrypto;
+  Miri, AddressSanitizer, inaccessible pages around buffers, fuzzing.
+
+### If you used this repository before the first version
+
+- The time of P-256 and P-384 operations depended on the secret scalar in optimized builds, and copies of keys and
+  shared secrets stayed on the stack after many operations. Both are fixed: take 0.1.0 instead of an older commit.
+- A program with two versions of this crate did not link on AArch64 Linux. Fixed.
+- The kernels and the arithmetic of ChaCha20, HChaCha20, Poly1305 and ChaCha20-Poly1305 are written anew from RFC 8439 and the
+  XChaCha draft, without a look at other implementations; for the former ones other libraries had been studied. The public
+  interface and XChaCha20-Poly1305 on top of it stay. See `THIRD_PARTY.md`.
+
+Licence: MIT OR Apache-2.0.
