@@ -42,6 +42,8 @@ def main():
     settings = [setting for setting in SETTINGS if setting[0] in sys.argv[1:] or len(sys.argv) == 1]
     if not settings:
         sys.exit(f"settings: {'; '.join(name for name, *_ in SETTINGS)}")
+    # Installs the toolchain where it is missing, which several builds must not do at once.
+    subprocess.run(["cargo", "--version"], cwd=CRATE, check=True)
     with concurrent.futures.ThreadPoolExecutor(BUILDS) as pool:
         builds = list(pool.map(build, settings))
     failed = []

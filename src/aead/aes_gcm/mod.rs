@@ -104,11 +104,6 @@ const SHORT_WORK_STACK: usize = if AARCH64 { 768 } else { 1536 };
 /// between builds.
 const KEY_STACK: usize = 6144;
 
-/// Stack that the expansion of a key uses, overwritten afterwards. The frames add up to about 4.5 KiB,
-/// 3.3 of them for the key on its way to the caller; the rest is a margin, because their sizes differ
-/// between builds.
-const KEY_STACK: usize = 6144;
-
 /// Stack of the code without the one-pass kernels.
 const TWO_PASSES_WORK_STACK: usize = 3072;
 
