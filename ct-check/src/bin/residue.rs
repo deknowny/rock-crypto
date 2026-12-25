@@ -141,6 +141,67 @@ fn check_part(name: &str, input: &[u8], part: &[u8], operation: fn(&[u8], &mut V
     offsets("result", &stack, &result);
 }
 
+/// Whether the stack that `operation` leaves overwritten reaches as deep as what it used: below a run
+/// of `cleared` zeros there may only be what the clearing itself needs. Unlike the search for secrets
+/// this does not depend on what the frames of one build happen to hold.
+///
+/// What it does not see:
+/// - Up to 128 bytes directly below the zeros pass, whatever they hold: that is the allowance for the
+///   clearing itself.
+/// - Stack counts as used only from 16 consecutive bytes without the paint, 0xa5. Shorter writes
+///   below that are missed.
+/// - Dropping a key writes to the upper end of the cleared stack again, so `cleared` is 1 KiB less
+///   than what the crate clears. A constant in the crate could shrink by that much unnoticed, as long
+///   as it still covers what this build uses.
+fn check_depth(name: &str, input: &[u8], cleared: usize, operation: fn(&[u8], &mut Vec<u8>)) {
+    let operation = black_box(operation);
+    let mut stack = vec![0u8; DEPTH];
+    let mut result = Vec::with_capacity(4096);
+    paint();
+    operation(input, &mut result);
+    copy_stack(&mut stack);
+    // The deepest byte comes first. On x86_64 functions with large frames, as here for the copy,
+    // write eight zeros to every page, which do not count.
+    let used = stack.windows(16).position(|bytes| !bytes.contains(&0xa5));
+    let used = used.unwrap_or(DEPTH);
+    let mut at = None;
+    let mut zeros = 0;
+    for (index, &byte) in stack.iter().enumerate().skip(used) {
+        zeros = if byte == 0 { zeros + 1 } else { 0 };
+        if zeros == cleared {
+            at = Some(index + 1 - zeros);
+            break;
+        }
+    }
+    let total = DEPTH - used;
+    let below = at.map(|at| at - used);
+    match below {
+        Some(below) => println!("{name}: {total} bytes of stack, {below} below the cleared ones"),
+        None => println!("{name}: {total} bytes of stack, no cleared run of {cleared} bytes"),
+    }
+    if below.is_none_or(|below| below > 128) {
+        FAILED.store(true, Ordering::Relaxed);
+    }
+}
+
+/// The code that runs, and with it the stack that is used, depends on the CPU.
+fn print_cpu() {
+    let info = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
+    let line = |start: &str| info.lines().find(|line| line.starts_with(start));
+    if let Some(name) = line("model name").or(line("CPU part")) {
+        println!("{name}");
+    }
+    #[cfg(target_arch = "x86_64")]
+    println!(
+        "avx2 {}, vaes {}, avx512vl {}, avx512bw {}, avx512ifma {}",
+        is_x86_feature_detected!("avx2"),
+        is_x86_feature_detected!("vaes"),
+        is_x86_feature_detected!("avx512vl"),
+        is_x86_feature_detected!("avx512bw"),
+        is_x86_feature_detected!("avx512ifma"),
+    );
+}
+
 /// Distinct bytes everywhere, so that a match is not a coincidence.
 fn secret(len: usize) -> Vec<u8> {
     let mut state = 0x1234_5678_9abc_def1u64;
@@ -241,6 +302,7 @@ fn with_message_key(key: &[u8]) -> Vec<u8> {
 }
 
 fn main() {
+    print_cpu();
     // The search itself has to work.
     let probe = secret(32);
     let mut stack = vec![0u8; DEPTH];
@@ -424,6 +486,29 @@ fn main() {
         let prk = hkdf::Prk::<Sha256>::from_secret(s);
         prk.expand(&[b"info"], out).unwrap();
     });
+    // Only the key setup: a longer operation could overwrite what it leaves.
+    macro_rules! key_setup {
+        ($key:ty, $len:literal, $cleared:expr, $secrets:expr) => {
+            let operations: [(&str, fn(&[u8], &mut Vec<u8>)); 2] = [
+                ("new", |s, _| {
+                    black_box(&<$key>::new(s.try_into().unwrap()));
+                }),
+                ("from_slice", |s, _| {
+                    black_box(&<$key>::from_slice(s));
+                }),
+            ];
+            let key = secret($len);
+            for (name, operation) in operations {
+                let name = format!("{}::{name}", stringify!($key));
+                check_part(&name, &key, &$secrets(&key), operation);
+                check_depth(&name, &key, $cleared, operation);
+            }
+        };
+    }
+    key_setup!(aes::Aes128, 16, 3072, <[u8]>::to_vec);
+    key_setup!(aes::Aes256, 32, 3072, <[u8]>::to_vec);
+    key_setup!(aes_gcm::Aes128Gcm, 16, 5120, <[u8]>::to_vec);
+    key_setup!(aes_gcm::Aes256Gcm, 32, 5120, with_hash_key);
     check("aes256 key and block", &secret(32), |s, _| {
         let cipher = aes::Aes256::from_slice(s);
         let mut block = [7u8; 16];
@@ -595,6 +680,6 @@ fn main() {
 
     assert!(
         !FAILED.load(Ordering::Relaxed),
-        "secrets are left on the stack"
+        "secrets are left on the stack, or it is not cleared as deep as it was used: see above"
     );
 }

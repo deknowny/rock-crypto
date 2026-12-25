@@ -99,6 +99,11 @@ const fn short_most(open: bool) -> usize {
 }
 const SHORT_WORK_STACK: usize = if AARCH64 { 640 } else { 1536 };
 
+/// Stack that the expansion of a key uses, overwritten afterwards. The frames add up to about 4.5 KiB,
+/// 3.3 of them for the key on its way to the caller; the rest is a margin, because their sizes differ
+/// between builds.
+const KEY_STACK: usize = 6144;
+
 /// Stack of the code without the one-pass kernels.
 const TWO_PASSES_WORK_STACK: usize = 3072;
 
@@ -214,29 +219,44 @@ macro_rules! gcm_type {
             /// Expands `key`.
             #[must_use]
             pub fn new(key: &[u8; $key_len]) -> Self {
-                let _clear = zeroize::ClearStack::<6144>;
+                let _clear = zeroize::ClearStack::<KEY_STACK>;
                 Self::expand(key)
             }
 
+            // Not inlined, here and below: a copy of the key in these frames is cleared by the
+            // caller, one in the frame of the caller would stay.
             #[inline(never)]
             fn expand(key: &[u8; $key_len]) -> Self {
-                let cipher = $cipher::new(key);
+                let mut out = Self::empty();
+                out.fill(key);
+                out
+            }
+
+            /// Without a key: until [`Self::fill`] writes it in place, copies hold no secret.
+            fn empty() -> Self {
+                Self {
+                    cipher: $cipher::empty(),
+                    ghash: ghash::Key::empty(),
+                }
+            }
+
+            fn fill(&mut self, key: &[u8; $key_len]) {
+                self.cipher.fill(key);
                 let mut h = [0u8; 16];
-                cipher.encrypt_block(&mut h);
-                let ghash = ghash::Key::new(&h);
+                self.cipher.encrypt_block(&mut h);
+                self.ghash.fill(&h);
                 zeroize::bytes(&mut h);
-                Self { cipher, ghash }
             }
 
             /// Portable AES and GHASH regardless of CPU features, to cross-check backends.
             #[cfg(test)]
             pub(crate) fn new_portable(key: &[u8; $key_len]) -> Self {
-                let cipher = $cipher::new_portable(key);
-                let mut h = [0u8; 16];
-                cipher.encrypt_block(&mut h);
-                let ghash = ghash::Key::new_portable(&h);
-                zeroize::bytes(&mut h);
-                Self { cipher, ghash }
+                let mut out = Self {
+                    cipher: $cipher::empty_portable(),
+                    ghash: ghash::Key::empty_portable(),
+                };
+                out.fill(key);
+                out
             }
 
             /// Whether both AES and GHASH run on hardware instructions (public: depends only
@@ -249,14 +269,16 @@ macro_rules! gcm_type {
 
             /// Expands a key given as a slice of exactly the key length.
             pub fn from_slice(key: &[u8]) -> Result<Self, aes::InvalidKeyLength> {
-                let _clear = zeroize::ClearStack::<6144>;
+                let _clear = zeroize::ClearStack::<KEY_STACK>;
                 Self::expand_slice(key)
             }
 
             #[inline(never)]
             fn expand_slice(key: &[u8]) -> Result<Self, aes::InvalidKeyLength> {
                 let key: &[u8; $key_len] = key.try_into().map_err(|_| aes::InvalidKeyLength)?;
-                Ok(Self::expand(key))
+                let mut out = Self::empty();
+                out.fill(key);
+                Ok(out)
             }
 
             /// Encrypts `in_out` in place; returns the tag over `aad` and the ciphertext.

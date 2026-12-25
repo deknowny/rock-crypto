@@ -77,6 +77,16 @@ fn main() {
     let nonce = [7u8; 12];
     let aad = [0x17u8, 0x03, 0x03, 0x40, 0x11];
 
+    bench("aes256-key", 0, || {
+        black_box(&Aes256::new(black_box(&[0x42; 32])));
+    });
+    bench("aes128gcm-key", 0, || {
+        black_box(&Aes128Gcm::new(black_box(&[0x42; 16])));
+    });
+    bench("aes256gcm-key", 0, || {
+        black_box(&Aes256Gcm::new(black_box(&[0x42; 32])));
+    });
+
     let gcm128 = Aes128Gcm::new(&[0x42; 16]);
     let gcm256 = Aes256Gcm::new(&[0x42; 32]);
     let chacha = chacha20poly1305::Key::new([0x42; 32]);

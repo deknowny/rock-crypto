@@ -72,10 +72,11 @@ full four-block cost per block; CTR, CBC decryption and ECB fill all lanes.
 once the kernel is monomorphised on the round count; there is no
 sequence here LLVM gets wrong that hand assembly would fix.
 
-Dispatch: `Keys::new` returns `None` unless
+Dispatch: `Keys::empty` returns `None` unless
 `cfg!(target_feature = "aes") || is_aarch64_feature_detected!("aes")`. A `Keys`
 value is therefore a proof of availability and every `unsafe` call into a
-`target_feature` function relies on that (one SAFETY comment per call site).
+`target_feature` function, as in `Keys::fill`, relies on that (one SAFETY comment
+per call site).
 Selection happens once per key from public CPU features. Portable-only builds
 (`--no-default-features`, `--features portable`) do not compile the module.
 
@@ -108,6 +109,14 @@ public offsets.
   each four-block group; portable CTR wipes its keystream group; IGE wipes the
   previous-plaintext copy.
 - `modes::Ctr` wipes its buffered keystream on drop and on `seek`.
+- Key setup: `Schedule::empty` chooses the backend and holds no secret; `fill` then expands
+  the key through a reference. Copies made while the value goes through constructors are
+  copies of zeros, only the finished key is moved to the caller, and that inside the
+  frames that are overwritten afterwards (`KEY_STACK`). AES-GCM does the same with the
+  GHASH key and overwrites once for both. How large these frames are depends on what the
+  compiler inlines, so `residue` also checks, for `new` and `from_slice`, that nothing
+  below the overwritten part was used. The version before used about 3.5 KiB in `new` on
+  AArch64 and overwrote 2560 bytes; now it is 4096 for both functions.
 - The stack is overwritten after every operation on more than one block; `ct-check`
   (`residue`) looks for the key there after each mode.
 - Not wiped: vector registers, the stack after a single block, values moved by the compiler or the
@@ -198,7 +207,7 @@ The hardware key-setup experiment exceeds it: the fixed key is about 1.8 ns
 branch or address. A fixed-class slowdown of that size on a loaded machine
 looks like a measurement or allocation-pattern artifact rather than a key
 dependence, but it is open. Re-run with a large sample count on an idle,
-pinned machine and inspect the produced assembly of `Keys::new` before
+pinned machine and inspect the produced assembly of `Keys::fill` before
 treating it as cleared.
 
 ## IGE decryption fused with SHA-256

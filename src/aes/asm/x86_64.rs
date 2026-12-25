@@ -2,7 +2,7 @@
 //!
 //! The kernels are `#[target_feature(enable = "aes")]` Rust functions over
 //! `core::arch::x86_64` intrinsics, mirroring the AArch64 backend. A [`Keys`]
-//! value can only be built by [`Keys::new`], which first confirms the CPU has
+//! value can only be built by [`Keys::empty`], which first confirms the CPU has
 //! AES-NI (together with `PCLMULQDQ` and `SSSE3`, which AES-GCM needs; every
 //! AES-NI CPU has them) through `crate::cpu::aes_clmul()`, so every `unsafe`
 //! call below rests on one fact: a `Keys` exists.
@@ -41,21 +41,25 @@ pub(crate) struct Keys {
 }
 
 impl Keys {
-    /// Expands `key` (16 or 32 bytes), or returns `None` without AES-NI.
-    pub(crate) fn new(key: &[u8]) -> Option<Self> {
+    /// Room for the round keys of a key of 16 or 32 bytes, or `None` without AES-NI. To be
+    /// followed by [`Self::fill`].
+    pub(crate) fn empty(key_len: usize) -> Option<Self> {
         if !crate::cpu::aes_clmul() {
             return None;
         }
-        let rounds = match key.len() {
-            16 => 10,
-            32 => 14,
-            _ => unreachable!("typed AES keys are 16 or 32 bytes"),
-        };
-        let enc = portable::expand_key(key, rounds);
-        let mut dec = [[0u8; 16]; MAX_ROUNDS + 1];
-        // SAFETY: AES-NI was confirmed just above.
-        unsafe { invert(&enc, rounds, &mut dec) };
-        Some(Self { enc, dec, rounds })
+        Some(Self {
+            enc: [[0u8; 16]; MAX_ROUNDS + 1],
+            dec: [[0u8; 16]; MAX_ROUNDS + 1],
+            rounds: crate::aes::rounds(key_len),
+        })
+    }
+
+    /// Expands `key` in place.
+    #[inline(never)]
+    pub(crate) fn fill(&mut self, key: &[u8]) {
+        portable::expand_key(key, self.rounds, &mut self.enc);
+        // SAFETY: a `Keys` value proves AES-NI (see module docs).
+        unsafe { invert(&self.enc, self.rounds, &mut self.dec) };
     }
 
     /// The encryption round keys and the number of rounds.

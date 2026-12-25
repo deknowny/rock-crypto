@@ -59,9 +59,10 @@ const RCON: [u8; 10] = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x
 /// `key` must be 16, 24 or 32 bytes and `rounds` the matching 10, 12 or 14;
 /// callers construct both from typed keys. `SubWord` goes through the
 /// bitsliced S-box circuit, so the expansion has no secret-indexed table
-/// either. The word buffer is wiped before returning; the returned round keys
-/// are owned by the caller, which must wipe them.
-pub(super) fn expand_key(key: &[u8], rounds: usize) -> RoundKeys {
+/// either. The word buffer is wiped before returning; `round_keys` belongs to
+/// the caller, which must wipe it.
+#[inline(never)]
+pub(super) fn expand_key(key: &[u8], rounds: usize, round_keys: &mut RoundKeys) {
     let nk = key.len() / 4;
     debug_assert!(matches!((nk, rounds), (4, 10) | (6, 12) | (8, 14)));
     let total_words = 4 * (rounds + 1);
@@ -88,7 +89,6 @@ pub(super) fn expand_key(key: &[u8], rounds: usize) -> RoundKeys {
         zeroize::bytes(&mut previous);
     }
 
-    let mut round_keys = [[0u8; 16]; MAX_ROUNDS + 1];
     for (round_key, group) in round_keys
         .iter_mut()
         .zip(words.as_chunks::<4>().0)
@@ -97,7 +97,6 @@ pub(super) fn expand_key(key: &[u8], rounds: usize) -> RoundKeys {
         *round_key = group.as_flattened().try_into().expect("four words");
     }
     zeroize::bytes(words.as_flattened_mut());
-    round_keys
 }
 
 /// Applies the S-box to the four bytes of a key schedule word.
@@ -131,13 +130,24 @@ pub(super) struct Sliced {
 }
 
 impl Sliced {
-    /// Bitslices `rounds + 1` byte round keys.
-    pub(super) fn new(round_keys: &RoundKeys, rounds: usize) -> Self {
-        let mut keys = [[0u64; 8]; MAX_ROUNDS + 1];
-        for (sliced, round_key) in keys.iter_mut().zip(round_keys).take(rounds + 1) {
+    /// Without a key, to be followed by [`Self::fill`].
+    pub(super) fn empty(rounds: usize) -> Self {
+        Self {
+            keys: [[0u64; 8]; MAX_ROUNDS + 1],
+            rounds,
+        }
+    }
+
+    /// Expands `key` and bitslices the round keys. Not inlined: the hardware backends share the
+    /// callers, and their frames need no room for this.
+    #[inline(never)]
+    pub(super) fn fill(&mut self, key: &[u8]) {
+        let mut round_keys = [[0u8; 16]; MAX_ROUNDS + 1];
+        expand_key(key, self.rounds, &mut round_keys);
+        for (sliced, round_key) in self.keys.iter_mut().zip(&round_keys).take(self.rounds + 1) {
             *sliced = pack(&[*round_key; 4]);
         }
-        Self { keys, rounds }
+        zeroize::bytes(round_keys.as_flattened_mut());
     }
 
     /// Encrypts any number of blocks in place, four per bitsliced pass.
