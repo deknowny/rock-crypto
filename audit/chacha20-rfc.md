@@ -214,8 +214,51 @@ The first two runs were without 200 bytes. On an Apple M1 (run [51843943457](htt
 and 2.16 for two equal inputs, over the faster half of the samples 4.15 (sealing 320 bytes) and 2.26. The largest difference of
 the means was 24.64 ns (sealing 4096 bytes, |t| 2.99), and up to 16.30 ns for two equal inputs (opening 4096). The two values of |t| came from comparing two
 fixed inputs in one order, and with the other order there was nothing (0.94 and 0.31).
+
+Sealing 200 and 320 bytes was therefore repeated on a virtual Apple M1 with four times as many samples (run
+[51851308763](https://github.com/deknowny/rock-crypto/actions/runs/51851308763)): with three new seeds, each of which gives other fixed inputs, and three times with
+the inputs of the first run. Before the run it was laid down what counts as a dependence on the input: in all three repeats the
+same sign for the two fixed inputs, the opposite one after they are exchanged, and |t| of 4.5 or more at least once. The values are t over the
+faster half / over 95 % of the samples, and the difference of the means:
+
+| | Seed | Two fixed inputs | The same, exchanged | Two equal inputs |
+| --- | --- | --- | --- | --- |
+| 200 B | 101 | -0.91 / -0.02 (-0.01 ns) | 0.46 / 0.61 (0.08 ns) | 0.54 / -0.90 (-0.26 ns) |
+| 200 B | 102 | 3.46 / 0.86 (0.46 ns) | 1.57 / 0.19 (0.10 ns) | 0.88 / 0.69 (0.35 ns) |
+| 200 B | 103 | -2.06 / 0.23 (0.13 ns) | 1.42 / 0.85 (0.50 ns) | 0.56 / 1.00 (0.35 ns) |
+| 200 B | first run's, 1 | 0.80 / -0.28 (-0.16 ns) | 1.12 / 1.51 (0.92 ns) | 1.66 / 1.43 (0.56 ns) |
+| 200 B | first run's, 2 | -0.40 / -0.58 (-0.26 ns) | 0.08 / 0.47 (0.21 ns) | -0.81 / 1.81 (0.66 ns) |
+| 200 B | first run's, 3 | -2.10 / 0.66 (0.20 ns) | -0.88 / -0.74 (-0.25 ns) | -0.66 / 0.01 (0.01 ns) |
+| 320 B | 101 | -7.56 / -2.66 (-3.18 ns) | -1.00 / -0.03 (-0.03 ns) | -1.20 / -0.59 (-0.42 ns) |
+| 320 B | 102 | 1.50 / 1.72 (1.67 ns) | -2.63 / -0.49 (-0.40 ns) | -3.55 / -1.67 (-1.71 ns) |
+| 320 B | 103 | 0.33 / -0.78 (-0.68 ns) | -1.40 / -1.53 (-1.61 ns) | -1.18 / -2.89 (-1.71 ns) |
+| 320 B | first run's, 1 | 3.28 / 3.23 (1.27 ns) | -0.70 / -0.75 (-0.53 ns) | -0.63 / 0.17 (0.19 ns) |
+| 320 B | first run's, 2 | 4.37 / 2.04 (1.94 ns) | -0.65 / -0.85 (-0.88 ns) | -1.08 / -1.02 (-0.98 ns) |
+| 320 B | first run's, 3 | 0.58 / -0.68 (-0.38 ns) | 0.20 / 0.30 (0.19 ns) | -0.92 / -1.14 (-1.20 ns) |
+
+By that rule no dependence was found, but the rule was weak: another seed gives other inputs, so the signs of different seeds say
+nothing about each other. And one value is far above 4.5: -7.56 for 320 bytes with seed 101, though a dependence on these inputs would have
+shown with the opposite sign and about the same size after the exchange, where t was -1.00.
+
+Sealing 320 bytes was therefore measured once more, with the spread between repeats and not inside one, since bursts on a shared machine
+make t inside a repeat too large (run [51852712422](https://github.com/deknowny/rock-crypto/actions/runs/51852712422)). Ten repeats of 3.2 million samples each, with the
+order of the samples drawn anew in each, and the groups in turn. For every repeat, d is half of the difference between the result for two fixed inputs and
+that after their exchange: a dependence on the input stays in it, and what comes from the place or the order cancels out. The rule,
+again from before the run: t of the ten d (9 degrees of freedom) above 4.8 in either view is a dependence, below 2.3 in both is none found, and
+two equal inputs, treated the same way, must stay below 2.3. The last column is the largest |t| inside a single repeat, for fixed / equal inputs.
+
+| Sealing 320 bytes | t, faster half | d, 95 % interval | t, 95 % of the samples | d, 95 % interval | t for equal inputs | Inside a repeat |
+| --- | --- | --- | --- | --- | --- | --- |
+| this code, seed 101 | -0.66 | -0.027 to 0.015 ns | -0.29 | -0.148 to 0.114 ns | -0.38, -0.86 | 3.24 / 3.44 |
+| this code, inputs of the first run | 0.23 | -0.029 to 0.036 ns | 0.80 | -0.043 to 0.090 ns | -1.62, -0.63 | 5.94 / 3.96 |
+| the code before `XAR`, seed 101 | 0.53 | -0.015 to 0.024 ns | -0.71 | -0.132 to 0.069 ns | -0.09, -0.28 | 4.92 / 11.74 |
+
+No dependence was found. For these two pairs of inputs a difference of more than 0.04 ns in the faster half, or 0.15 ns over 95 % of the samples,
+is outside the intervals. Equal inputs reached 11.74 inside a repeat, so on this machine a value like 7.56 is no sign of a dependence by
+itself. Other inputs and lengths were not measured this way.
+
 Over the faster half of the samples the largest |t| was 3.81 with AVX-512VL (opening 64 bytes, 0.04 ns) and 3.13 for two equal inputs in
-these runs; on a Xeon 8370C two equal inputs reached 4.24 (run 51794340116).
+the runs on Linux in the first of these tables; on a Xeon 8370C two equal inputs reached 4.24 (run 51794340116).
 That is weaker than Memcheck. What
 supports it: the kernels with AVX-512VL and SVE2 are the same Rust code as their neighbours, `keystream` and the loops around it, and differ only in
 the rotation, `VPROLD` or `XAR`, by a constant. The one with `XAR` of the SHA-3 extension, `few_xar`, was read as machine code from its first instruction to its last, as
