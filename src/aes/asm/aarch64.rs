@@ -2,7 +2,7 @@
 //!
 //! The kernels are `#[target_feature(enable = "aes")]` Rust functions over
 //! `core::arch::aarch64` intrinsics. A [`Keys`] value can only be built by
-//! [`Keys::new`], which first confirms the CPU has the `aes` feature (at
+//! [`Keys::empty`], which first confirms the CPU has the `aes` feature (at
 //! compile time via `cfg(target_feature = "aes")`, which every Apple arm64
 //! target has, or at run time when `std` is enabled). Every
 //! `unsafe` call below therefore rests on one fact: a `Keys` exists, so the
@@ -44,29 +44,31 @@ pub(crate) struct Keys {
 }
 
 impl Keys {
-    /// Expands `key` (16 or 32 bytes) with the hardware path, or returns
-    /// `None` when the CPU lacks the `aes` feature.
-    pub(crate) fn new(key: &[u8]) -> Option<Self> {
+    /// Room for the round keys of a key of 16 or 32 bytes, or `None` when the CPU lacks the `aes`
+    /// feature. To be followed by [`Self::fill`].
+    pub(crate) fn empty(key_len: usize) -> Option<Self> {
         if !crate::cpu::aes() {
             return None;
         }
-        let rounds = match key.len() {
-            16 => 10,
-            32 => 14,
-            _ => unreachable!("typed AES keys are 16 or 32 bytes"),
-        };
-        let mut enc = [[0u8; 16]; MAX_ROUNDS + 1];
-        let mut dec = [[0u8; 16]; MAX_ROUNDS + 1];
-        // SAFETY: the `aes` feature was confirmed just above.
+        Some(Self {
+            enc: [[0u8; 16]; MAX_ROUNDS + 1],
+            dec: [[0u8; 16]; MAX_ROUNDS + 1],
+            rounds: crate::aes::rounds(key_len),
+        })
+    }
+
+    /// Expands `key` in place with the hardware path.
+    #[inline(never)]
+    pub(crate) fn fill(&mut self, key: &[u8]) {
+        // SAFETY: a `Keys` value proves the `aes` feature (see module docs).
         unsafe {
-            if rounds == 10 {
-                expand128(key.try_into().expect("16 bytes"), &mut enc);
+            if self.rounds == 10 {
+                expand128(key.try_into().expect("16 bytes"), &mut self.enc);
             } else {
-                expand256(key.try_into().expect("32 bytes"), &mut enc);
+                expand256(key.try_into().expect("32 bytes"), &mut self.enc);
             }
-            invert(&enc, rounds, &mut dec);
+            invert(&self.enc, self.rounds, &mut self.dec);
         }
-        Some(Self { enc, dec, rounds })
     }
 
     /// Byte round keys, for cross-checking against the portable expansion.
@@ -83,6 +85,12 @@ impl Keys {
     pub(crate) fn encrypt_blocks(&self, blocks: &mut [[u8; 16]]) {
         // SAFETY: a `Keys` value proves the `aes` feature (see module docs).
         unsafe {
+            if let [block] = blocks {
+                return match self.rounds {
+                    10 => encrypt_one::<10>(&self.enc, block),
+                    _ => encrypt_one::<14>(&self.enc, block),
+                };
+            }
             match self.rounds {
                 10 => encrypt_blocks::<10>(&self.enc, blocks),
                 _ => encrypt_blocks::<14>(&self.enc, blocks),
@@ -93,6 +101,12 @@ impl Keys {
     pub(crate) fn decrypt_blocks(&self, blocks: &mut [[u8; 16]]) {
         // SAFETY: a `Keys` value proves the `aes` feature (see module docs).
         unsafe {
+            if let [block] = blocks {
+                return match self.rounds {
+                    10 => decrypt_one::<10>(&self.dec, block),
+                    _ => decrypt_one::<14>(&self.dec, block),
+                };
+            }
             match self.rounds {
                 10 => decrypt_blocks::<10>(&self.dec, blocks),
                 _ => decrypt_blocks::<14>(&self.dec, blocks),
@@ -295,6 +309,31 @@ fn decrypt1<const R: usize>(keys: &Vectors, mut x: uint8x16_t) -> uint8x16_t {
         x = vaesimcq_u8(vaesdq_u8(x, *key));
     }
     veorq_u8(vaesdq_u8(x, keys[R - 1]), keys[R])
+}
+
+/// One block. Loads each round key when its round needs it: [`load_keys`] makes an array of them,
+/// which stays on the stack in builds that do not unroll its loop.
+#[inline(never)]
+#[target_feature(enable = "aes")]
+fn encrypt_one<const R: usize>(round_keys: &RoundKeys, block: &mut [u8; 16]) {
+    let mut x = load(block);
+    for key in &round_keys[..R - 1] {
+        x = vaesmcq_u8(vaeseq_u8(x, load(key)));
+    }
+    let x = vaeseq_u8(x, load(&round_keys[R - 1]));
+    store(block, veorq_u8(x, load(&round_keys[R])));
+}
+
+/// The inverse of [`encrypt_one`], also without keys on the stack.
+#[inline(never)]
+#[target_feature(enable = "aes")]
+fn decrypt_one<const R: usize>(round_keys: &RoundKeys, block: &mut [u8; 16]) {
+    let mut x = load(block);
+    for key in &round_keys[..R - 1] {
+        x = vaesimcq_u8(vaesdq_u8(x, load(key)));
+    }
+    let x = vaesdq_u8(x, load(&round_keys[R - 1]));
+    store(block, veorq_u8(x, load(&round_keys[R])));
 }
 
 /// Runs `R` rounds over [`LANES`] independent blocks, round-major so each

@@ -30,13 +30,14 @@ portable = []
 nightly-bench = []
 
 [dev-dependencies]
-aes = "0.9"
+aes = "0.9.3"
 aws-lc-rs = "1.17.0"
 aws-lc-sys = "0.41.0"
 cbc = "0.2.1"
 chacha20 = "0.9.1"
 chacha20poly1305 = "0.10.1"
 cipher = { version = "0.5.2", features = ["dev"] }
+ctr = "0.10.1"
 num-bigint = "0.4"
 num-traits = "0.2"
 openssl = "0.10.80"

@@ -54,7 +54,7 @@ primitive are in `audit/*.md`.
 | `ed25519` | Ed25519 sign/verify (RFC 8032) | portable | verification accepts exactly what ring 0.17 accepts |
 | `ecdh` | ECDH P-256, P-384 | portable; P-256 field also on AArch64 and x86_64 (BMI2) | constant-time scalar mult |
 | `ecdsa` | ECDSA P-256/P-384 verify (fixed and DER), RFC 6979 signing | as `ecdh` | |
-| `bignum` | fixed-width integers (2048/4096), constant-time Montgomery modexp | portable | |
+| `bignum` | fixed-width integers (2048/4096), constant-time Montgomery modexp | portable; Montgomery multiplication and squaring also on AArch64 and x86_64 (BMI2) | |
 | `sha3` | SHA3-256, SHA3-512, SHAKE128, SHAKE256 (FIPS 202) | portable | incremental absorb/squeeze |
 | `mlkem` | ML-KEM-768 (FIPS 203): key generation, encapsulation, decapsulation with implicit rejection, key checks | portable, on `sha3` | no division on secrets (KyberSlash); NIST ACVP vectors |
 | `mldsa` | ML-DSA-65 signature verification (FIPS 204), pure variant with a context | portable, on `sha3` | public inputs only, no signing; Wycheproof vectors |
@@ -110,68 +110,73 @@ omit `asm` or enable `portable`.
 
 ## Performance
 
-Measured by the `bench.yml` workflow on GitHub runners (Rust 1.100.1, `--release`): x86_64 — `ubuntu-latest`,
-AArch64 Linux — `ubuntu-24.04-arm`, Apple Silicon — `macos-latest` (macos-26-arm64). The Linux columns
-show 2026-12-13 → 2026-12-23, the P-256 rows 2026-12-13 → 2026-12-24. The Apple Silicon column is from 2026-12-13, before the hardware
-kernels of 2026-12-23, except for the second numbers of the P-256 rows. The x86_64 runners of the two dates had different CPUs, so a small change in
-that column means nothing.
+Each number is **rock time / reference time**: below 1 rock is faster, above 1 it is slower. The
+reference is `ring` 0.17.14 where it has the primitive. For AES-CTR and AES-IGE, which `ring` lacks, it
+is the `aes` crate 0.9.3, with CTR from the `ctr` crate 0.10.1 and IGE written over the block API of
+`aes`, and OpenSSL (the `openssl` crate); for modexp it is OpenSSL. HMAC is not measured separately:
+it is SHA-256 of the message and of up to three blocks more.
 
-Each number is **rock time / reference time** (below 1 — rock is faster, above
-1 — slower). Reference: `ring` 0.17.14 where it has the primitive; OpenSSL (the
-`openssl` crate) for AES-IGE/CTR and modexp, which `ring` lacks. HMAC is not
-measured separately: its cost is the cost of SHA-256 over the same length. Raw
-CSVs are in the `bench.yml` run logs.
+<!-- benchmarks: written by scripts/bench-table.py -->
+Measured on 2026-12-25: the library as of commit `e04187a`, Rust 1.100.1, median of 3 passes,
+[run 51713070285](https://github.com/deknowny/rock-crypto/actions/runs/51713070285).
 
-| Primitive | vs | x86_64 (ubuntu-latest) | AArch64 Linux (ubuntu-24.04-arm) | Apple Silicon (macos-latest) |
+| Primitive | vs | x86_64 Linux (Intel(R) Xeon(R) 6973P-C) | AArch64 Linux (Neoverse-N2) | Apple Silicon (Apple M1 (Virtual)) |
 | --- | --- | ---: | ---: | ---: |
-| SHA-256, 16 KiB | ring | 7.37× → 1.00× | 1.30× → 1.02× | 1.14× |
-| SHA-512, 16 KiB | ring | 1.49× → 1.37× | 1.02× → 1.03× | 0.99× |
-| ChaCha20-Poly1305 seal, 64 B | ring | 1.29× → 1.85× | 1.82× → 1.74× | — |
-| ChaCha20-Poly1305 seal, 16 KiB | ring | 1.57× → 1.36× | 1.39× → 1.09× | — |
-| AES-256-CTR, 16 KiB | OpenSSL | 44.06× → 0.84× | 0.73× → 0.66× | 0.72× |
-| AES-256-IGE decrypt, 16 KiB | OpenSSL | 3.19× → 0.06× | 0.16× → 0.13× | 0.18× |
-| AES-256-IGE encrypt, 16 KiB | OpenSSL | 4.02× → 0.10× | 0.15× → 0.13× | 0.20× |
-| X25519 agree | ring | 1.12× → 1.00× | 1.26× → 1.19× | 0.98× |
-| Ed25519 sign | ring | 1.01× → 0.96× | 0.86× → 0.91× | 1.01× |
-| Ed25519 verify | ring | 1.25× → 1.23× | 1.26× → 1.23× | 1.11× |
-| P-256 ECDH agree | ring | 2.49× → 1.34× | 2.47× → 1.03× | 2.34× → 1.17× |
-| P-256 public key (base mult) | ring | 10.01× → 1.51× | 9.05× → 1.25× | 8.67× → 1.10× |
-| ECDSA P-256 sign | ring | 7.47× → 1.47× | 6.42× → 1.24× | 6.36× → 1.20× |
-| ECDSA P-256 verify | ring | 2.69× → 1.19× | 2.61× → 0.92× | 2.65× → 0.95× |
-| P-384 ECDH agree | ring | 1.17× → 1.43× | 1.18× → 1.18× | 1.26× |
-| ECDSA P-384 verify | ring | 0.74× → 0.64× | 0.76× → 0.50× | 0.82× |
-| modexp 2048, secret exponent (DH/SRP) | OpenSSL | 2.46× → 1.90× | 2.08× → 2.01× | 2.16× |
-| modexp 2048, e=65537 (RSA public) | OpenSSL | 1.72× → 1.32× | 1.32× → 1.31× | 1.47× |
+| AES-128-GCM seal, 16 KiB | ring | 0.78× | 0.87× | 1.00× |
+| AES-256-GCM seal, 16 KiB | ring | 0.84× | 0.91× | 0.98× |
+| AES-256-CTR, 16 KiB | `aes`, `ctr` | 0.87× | 0.61× | 0.59× |
+| AES-256-IGE decrypt, 16 KiB | `aes` | 0.32× | 0.58× | 0.61× |
+| AES-256-IGE encrypt, 16 KiB | `aes` | 0.30× | 0.58× | 0.62× |
+| SHA-256, 16 KiB | ring | 1.00× | 1.02× | 1.01× |
+| SHA-512, 16 KiB | ring | 1.56× | 1.02× | 0.96× |
+| ChaCha20-Poly1305 seal, 64 B | ring | 1.43× | 1.41× | 1.22× |
+| ChaCha20-Poly1305 seal, 16 KiB | ring | 1.41× | 1.15× | 1.15× |
+| AES-256-CTR, 16 KiB | OpenSSL | 1.22× | 0.96× | 1.16× |
+| AES-256-IGE decrypt, 16 KiB | OpenSSL | 0.06× | 0.14× | 0.20× |
+| AES-256-IGE encrypt, 16 KiB | OpenSSL | 0.10× | 0.13× | 0.20× |
+| X25519 agree | ring | 1.00× | 1.19× | 1.02× |
+| Ed25519 sign | ring | 0.96× | 0.90× | 1.08× |
+| Ed25519 verify | ring | 1.22× | 1.23× | 1.08× |
+| P-256 ECDH agree | ring | 1.05× | 1.03× | 1.13× |
+| P-256 public key | ring | 1.25× | 1.25× | 1.22× |
+| ECDSA P-256 sign | ring | 1.29× | 1.24× | 1.15× |
+| ECDSA P-256 verify | ring | 0.98× | 0.94× | 0.95× |
+| P-384 ECDH agree | ring | 1.36× | 1.20× | 1.12× |
+| ECDSA P-384 verify | ring | 0.59× | 0.51× | 0.52× |
+| modexp 2048, secret exponent (DH/SRP) | OpenSSL | 1.20× | 1.12× | 1.14× |
+| modexp 2048, e=65537 (RSA public) | OpenSSL | 0.94× | 0.99× | 0.93× |
 
-Without a reference in the same run, 16 KiB, 2026-12-23:
+The highest of the passes was above the lowest by this much, in the order of the columns:
+typically 7%, 0%, 19%; at most 32%, 3%, 44%.
 
-| Operation | x86_64 (Xeon 6975P-C) | AArch64 Linux |
-| --- | ---: | ---: |
-| AES-128-GCM seal | 5.6 GB/s | 3.7 GB/s |
-| AES-256-GCM seal | 4.7 GB/s | 3.2 GB/s |
-| AES-256-IGE decrypt, then SHA-256 | 21.3 µs | 17.2 µs |
-| the same in one pass (`ige_decrypt_sha256`) | 13.3 µs | 11.6 µs |
+The same run in absolute numbers, 16 KiB:
 
-Takeaways:
+| Operation | x86_64 Linux | AArch64 Linux | Apple Silicon |
+| --- | ---: | ---: | ---: |
+| AES-128-GCM seal | 16.3 GB/s | 4.0 GB/s | 6.4 GB/s |
+| AES-256-GCM seal | 12.6 GB/s | 3.4 GB/s | 5.1 GB/s |
+| AES-256-IGE decrypt, then SHA-256 | 19.8 µs | 17.2 µs | 24.8 µs |
+| the same in one pass (`ige_decrypt_sha256`) | 12.3 µs | 11.7 µs | 17.1 µs |
+<!-- end of benchmarks -->
 
-- AES and SHA-256 run on CPU instructions on both architectures; SHA-256 is level with ring.
-- The IGE gap says more about OpenSSL than about rock: OpenSSL's IGE does not use the AES
-  instructions. The `aes` crate, which does, is 1.2–1.4× slower than rock on the same runners.
-- P-256 on x86_64 was measured on an EPYC 7763; on another CPU (EPYC 9V74) the ratios were 1.30×, 1.46×,
-  1.43× and 1.19×, in the order of the table. Against the version before in the same runs, the public key
-  is 7–8.5× faster, signing 5–6×, agreement 2.0–2.5× and verification 1.5–2.0×.
-- Keeping the masks of the field arithmetic out of the optimizer's sight, which closed the leak
-  described below, costs 5% in P-384 agreement (Apple Silicon, both versions in one program). It cost
-  16–19% in P-256 agreement before the assembly kernels, which need no such barrier.
-- Clearing the stack after an operation is part of these times. In one program on one x86_64 machine
-  (Xeon 6975P-C), before and after: a new AES-256 key 0.83 → 0.94 µs, a new
-  AES-256-GCM key 0.91 → 1.06 µs, X25519, P-256, P-384 and ML-KEM within 1%. ChaCha20-Poly1305 of
-  64 B did not change by more than 1% there either, so the larger ratio in the table is probably
-  due to the other CPU of that run.
-- ChaCha20-Poly1305 computes both parts in one pass on messages of 512 bytes (AArch64) or 1 KiB
-  (x86_64, AVX2) and more. The earlier figures for it here were wrong: the benchmark also timed a
-  copy and a checksum of the whole buffer. The table has the corrected ones; Apple Silicon was not
-  measured again.
+How to read it:
+
+- These are shared GitHub runners, and `ubuntu-latest` gets different processors from day to day, so a
+  few percent mean nothing. The Apple machine is a virtual one and much noisier than the others: take
+  that column as approximate. The three passes of every number are in `audit/benchmarks.json`; earlier
+  figures are in `audit/benchmarks.md`.
+- Clearing the stack after an operation is part of the time of rock. AES keys are set up before the
+  measured time, on both sides.
+- The keys of `ring` for ECDH serve one agreement, so its times for the P-256 and P-384 agreement, the
+  P-256 public key and X25519 include making a key.
+- The large gap to `aes` in IGE is in part a matter of its version: on some processors 0.9.3 is slower
+  than 0.9.1 when it gets one block at a time, as IGE must. Against 0.9.1 (2026-12-25), IGE of 16 KiB
+  took 0.84× its time and CTR 0.64× on a Xeon 6975P-C, 0.70× and 0.94× on AArch64 Linux. On an
+  older x86_64 processor, without VAES, both versions take the same time for IGE, and rock 0.6× of it.
+- OpenSSL's IGE does not use the AES instructions, so that gap says more about OpenSSL than about rock.
+- For modexp OpenSSL uses a constant-time exponent in the first row, as rock does, and a prepared
+  modulus in the second; the modulus of rock is prepared in both.
+- Rock signs ECDSA with a deterministic nonce (RFC 6979), `ring` with a random one.
 
 ### Constant time
 
@@ -302,7 +307,9 @@ named variable-time path exists only for public exponents. On top of it:
 `rsa_raw` (textbook RSA public operation for the MTProto handshake), `dh`
 (MTProto DH-2048 with the documented parameter and range checks) and `srp`
 (MTProto 2FA proof; hashes come from a pluggable `SrpHash` backend until rock
-has SHA-2). These modules are portable safe Rust in every build mode.
+has SHA-2). For 2048, 3072 and 4096 bits Montgomery multiplication and squaring run on small
+assembly kernels on AArch64 and on x86_64 with BMI2; everything else, and all of it in `portable`
+builds, is safe Rust.
 
 See `audit/bignum.md`.
 

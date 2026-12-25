@@ -53,6 +53,10 @@ impl fmt::Display for Error {
 
 impl core::error::Error for Error {}
 
+/// Stack that the checks of a new private key use, overwritten afterwards: up to 576 bytes in the
+/// builds of `scripts/residue.py`.
+const LOAD_STACK: usize = 1024;
+
 /// Decodes a private scalar: the canonical limbs iff `1 <= d < n`. The
 /// range check is constant time; only its outcome (public: it decides
 /// acceptance) is branched on. The caller wipes the returned limbs.
@@ -113,7 +117,7 @@ macro_rules! ecdh_curve {
     ) => {
         $(#[$meta])*
         pub mod $module {
-            use super::{Error, agree_core, decode_private, public_key_core, validate_public};
+            use super::{LOAD_STACK, Error, agree_core, decode_private, public_key_core, validate_public};
             use crate::zeroize::{self, Wiped};
 
             #[doc = concat!("Length of a ", $name, " private key (big-endian scalar) in bytes.")]
@@ -152,6 +156,12 @@ macro_rules! ecdh_curve {
                 /// revealed). Draw the bytes from a CSPRNG and retry with
                 /// fresh bytes on error.
                 pub fn from_bytes(bytes: &[u8; PRIVATE_KEY_LEN]) -> Result<Self, Error> {
+                    let _clear = zeroize::ClearStack::<LOAD_STACK>;
+                    Self::load(bytes)
+                }
+
+                #[inline(never)]
+                fn load(bytes: &[u8; PRIVATE_KEY_LEN]) -> Result<Self, Error> {
                     let mut limbs = [0u64; $limbs];
                     let valid = decode_private::<$curve, $limbs>(bytes, &mut limbs);
                     zeroize::u64s(&mut limbs);

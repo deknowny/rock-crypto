@@ -55,22 +55,33 @@ pub(super) enum Key {
 }
 
 impl Key {
-    /// Prepares `h` for the fastest backend this CPU supports.
-    pub(super) fn new(h: &[u8; 16]) -> Self {
+    /// A key for the fastest backend this CPU supports, without `h` yet: see [`Self::fill`].
+    pub(super) fn empty() -> Self {
         #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
-        if let Some(key) = aarch64::Key::new(h) {
+        if let Some(key) = aarch64::Key::empty() {
             return Self::Pmull(key);
         }
         #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
-        if let Some(key) = x86_64::Key::new(h) {
+        if let Some(key) = x86_64::Key::empty() {
             return Self::Clmul(key);
         }
-        Self::new_portable(h)
+        Self::empty_portable()
     }
 
-    /// Prepares `h` for the portable backend regardless of CPU features.
-    pub(super) fn new_portable(h: &[u8; 16]) -> Self {
-        Self::Portable(Portable::new(h))
+    /// [`Self::empty`] for the portable backend regardless of CPU features.
+    pub(super) fn empty_portable() -> Self {
+        Self::Portable(Portable::default())
+    }
+
+    /// Prepares `h` in place, so that no copies of the key are made.
+    pub(super) fn fill(&mut self, h: &[u8; 16]) {
+        match self {
+            Self::Portable(key) => key.fill(h),
+            #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
+            Self::Pmull(key) => key.fill(h),
+            #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+            Self::Clmul(key) => key.fill(h),
+        }
     }
 
     /// `GHASH_H(A || 0^v || C || 0^u || [len(A)]_64 || [len(C)]_64)`.
@@ -128,7 +139,7 @@ fn bmul64(x: u64, y: u64) -> u64 {
 }
 
 /// Portable GHASH key (BearSSL `br_ghash_ctmul64` layout).
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(super) struct Portable {
     h0: u64,
     h1: u64,
@@ -139,19 +150,13 @@ pub(super) struct Portable {
 }
 
 impl Portable {
-    fn new(h: &[u8; 16]) -> Self {
-        let h1 = u64::from_be_bytes(h[..8].try_into().expect("8 bytes"));
-        let h0 = u64::from_be_bytes(h[8..].try_into().expect("8 bytes"));
-        let h0r = h0.reverse_bits();
-        let h1r = h1.reverse_bits();
-        Self {
-            h0,
-            h1,
-            h0r,
-            h1r,
-            h2: h0 ^ h1,
-            h2r: h0r ^ h1r,
-        }
+    fn fill(&mut self, h: &[u8; 16]) {
+        self.h1 = u64::from_be_bytes(h[..8].try_into().expect("8 bytes"));
+        self.h0 = u64::from_be_bytes(h[8..].try_into().expect("8 bytes"));
+        self.h0r = self.h0.reverse_bits();
+        self.h1r = self.h1.reverse_bits();
+        self.h2 = self.h0 ^ self.h1;
+        self.h2r = self.h0r ^ self.h1r;
     }
 
     fn blocks(&self, y: &mut [u8; 16], blocks: &[[u8; 16]]) {

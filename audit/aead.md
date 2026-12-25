@@ -132,14 +132,16 @@ portable code, and the tests compare the two.
   code; Valgrind does not know `VAES` and AVX-512, so for the wide kernels it
   rests on the source, which has the same structure.
 - Memory: secrets that the compiler keeps on the stack are overwritten by
-  `ClearStack` after the call. The frames of the wide kernels add up to about
-  2 KiB, so 3 KiB are cleared, and 1.5 KiB below 256 bytes, where those kernels
-  do not run. On AArch64 short messages, below 128 bytes to seal and up to 256
-  to open, have a kernel of their own with a small frame, for which 640 bytes
-  are enough; longer ones clear 1 KiB. For a short message clearing costs as much
+  `ClearStack` after the call. The wide kernels use up to
+  2.9 KiB, depending on the compiler, so 3200 bytes are cleared, and 1664 below 256
+  bytes, where those kernels do not run. On AArch64 short messages, below 128 bytes to seal and up to 256
+  to open, have a kernel of their own with a small frame, for which 1088 bytes
+  are enough; longer ones clear 1216. The end of a message is a function of its own,
+  so that its buffers are not on the stack together with those of the groups. For a short message clearing costs as much
   as the encryption, so AArch64 zeroes whole cache lines with `DC ZVA` where
   `DCZID_EL0` permits it for 64 bytes, else and on Apple systems it uses plain
-  stores, not `memset`.
+  stores, not `memset`. That code starts right at the caller's stack pointer: a compiled
+  function may leave a gap of 8 bytes next to the register that it saves.
   `ct-check` (`residue`) looks for the key after sealing and opening at twelve
   lengths that reach every kernel.
 - Unauthenticated plaintext: opening decrypts in the caller's buffer before the

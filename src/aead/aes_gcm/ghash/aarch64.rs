@@ -36,20 +36,24 @@ pub(crate) struct Key {
 }
 
 impl Key {
-    /// Precomputes the powers, or returns `None` without `PMULL`.
-    pub(crate) fn new(h: &[u8; 16]) -> Option<Self> {
+    /// Room for the powers, or `None` without `PMULL`. To be followed by [`Self::fill`].
+    pub(crate) fn empty() -> Option<Self> {
         if !crate::cpu::aes() {
             return None;
         }
-        let mut h1 = super::polyval_key(h).to_le_bytes();
-        let mut key = Self {
+        Some(Self {
             powers: [[0u8; 16]; WIDTH],
             folds: [[0u8; 16]; WIDTH],
-        };
-        // SAFETY: the `aes` feature (which includes PMULL) was confirmed above.
-        unsafe { compute_powers(&h1, &mut key) };
+        })
+    }
+
+    /// Precomputes the powers in place.
+    #[inline(never)]
+    pub(crate) fn fill(&mut self, h: &[u8; 16]) {
+        let mut h1 = super::polyval_key(h).to_le_bytes();
+        // SAFETY: a `Key` exists only after the PMULL check in `empty`.
+        unsafe { compute_powers(&h1, self) };
         zeroize::bytes(&mut h1);
-        Some(key)
     }
 
     /// The powers and folds for a whole group with one reduction.
@@ -70,7 +74,7 @@ impl Key {
     }
 
     pub(crate) fn blocks(&self, y: &mut [u8; 16], blocks: &[[u8; 16]]) {
-        // SAFETY: a `Key` exists only after the PMULL check in `new`.
+        // SAFETY: a `Key` exists only after the PMULL check in `empty`.
         unsafe { update(self, y, blocks) }
     }
 }

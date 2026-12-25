@@ -1,6 +1,6 @@
 //! Benchmark of the primitives on the MTProto message path and the TLS hot path (TLS 1.3 record
 //! layer and handshake): AEADs, SHA-2/HMAC/HKDF, X25519, ML-KEM-768,
-//! SHA-3/SHAKE, ECDH and ECDSA on P-256 and P-384, RSA-2048 verification.
+//! SHA-3/SHAKE, ECDH and ECDSA on P-256 and P-384, RSA-2048 verification, modular powers.
 //!
 //! Prints one CSV row per case: `case,size,ns_per_op,mb_per_s,ops_per_s`.
 //! `ROCK_BENCH_MIN_MS` (default 300) sets the time per row, `ROCK_BENCH_ONLY`
@@ -77,6 +77,24 @@ fn main() {
     let nonce = [7u8; 12];
     let aad = [0x17u8, 0x03, 0x03, 0x40, 0x11];
 
+    bench("aes256-key", 0, || {
+        black_box(&Aes256::new(black_box(&[0x42; 32])));
+    });
+    let aes = Aes256::new(&[0x42; 32]);
+    let mut block = [7u8; 16];
+    bench("aes256-encrypt-block", 16, || {
+        aes.encrypt_block(black_box(&mut block));
+    });
+    bench("aes256-decrypt-block", 16, || {
+        aes.decrypt_block(black_box(&mut block));
+    });
+    bench("aes128gcm-key", 0, || {
+        black_box(&Aes128Gcm::new(black_box(&[0x42; 16])));
+    });
+    bench("aes256gcm-key", 0, || {
+        black_box(&Aes256Gcm::new(black_box(&[0x42; 32])));
+    });
+
     let gcm128 = Aes128Gcm::new(&[0x42; 16]);
     let gcm256 = Aes256Gcm::new(&[0x42; 32]);
     let chacha = chacha20poly1305::Key::new([0x42; 32]);
@@ -131,6 +149,24 @@ fn main() {
         bench("poly1305", size, || {
             black_box(poly1305::sign([0x24u8; 32], black_box(&buffer)));
         });
+    }
+
+    // ring on the same machine, for the ratios in README.md.
+    for (name, algorithm, key) in [
+        ("aes128gcm", &ring::aead::AES_128_GCM, &[0x42u8; 32][..16]),
+        ("aes256gcm", &ring::aead::AES_256_GCM, &[0x42; 32][..]),
+    ] {
+        use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey};
+        let key = LessSafeKey::new(UnboundKey::new(algorithm, key).expect("key"));
+        for &size in &sizes {
+            let mut buffer = vec![0x5au8; size];
+            bench(&format!("ring {name}-seal"), size, || {
+                let nonce = Nonce::assume_unique_for_key(nonce);
+                let data = black_box(&mut buffer);
+                let tag = key.seal_in_place_separate_tag(nonce, Aad::from(&aad), data);
+                black_box(tag.expect("seal").as_ref()[0]);
+            });
+        }
     }
 
     for &size in &[64usize, 1024, 16384] {
@@ -222,6 +258,11 @@ fn main() {
         black_box(mlkem::generate(black_box(&seed)));
     });
     let (dk, ek) = mlkem::generate(&seed);
+    bench("mlkem768-load", 0, || {
+        black_box(&mlkem::DecapsulationKey::from_bytes(black_box(
+            dk.as_bytes(),
+        )));
+    });
     bench("mlkem768-encaps", 0, || {
         black_box(ek.encapsulate(black_box(&[9u8; 32])));
     });
@@ -249,6 +290,9 @@ fn main() {
     let peer = ecdh::p256::PrivateKey::from_bytes(&[0x44; 32])
         .expect("key")
         .public_key();
+    bench("p256-private-key", 0, || {
+        black_box(&ecdh::p256::PrivateKey::from_bytes(black_box(&[0x33; 32])));
+    });
     bench("p256-public-key", 0, || {
         black_box(black_box(&private).public_key());
     });
@@ -307,6 +351,9 @@ fn main() {
     let peer = ecdh::p384::PrivateKey::from_bytes(&[0x44; 48])
         .expect("key")
         .public_key();
+    bench("p384-private-key", 0, || {
+        black_box(&ecdh::p384::PrivateKey::from_bytes(black_box(&[0x33; 48])));
+    });
     bench("p384-agree", 0, || {
         black_box(black_box(&private).agree(&peer));
     });
@@ -338,6 +385,71 @@ fn main() {
                 .expect("verify");
         });
     }
+
+    modular_powers::<32>();
+    modular_powers::<48>();
+    modular_powers::<64>();
+}
+
+/// Powers modulo a number of `L` words: the exponent 65537 of RSA and a secret one of full length.
+/// OpenSSL, which is only the reference here, keeps what it computed about the modulus for the
+/// first one, as `Modulus` does.
+fn modular_powers<const L: usize>() {
+    use openssl::bn::{BigNum, BigNumContext};
+    use openssl::rsa::{Padding, Rsa};
+    use rock::bignum::{Modulus, Uint};
+
+    let bits = 64 * L;
+    // SplitMix64: any odd modulus does.
+    let mut state = 0x5eed_u64;
+    let mut next = || {
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let z = (state ^ (state >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    };
+    let mut integer = || Uint::<L>::from_limbs(std::array::from_fn(|_| next()));
+    let bytes = |x: &Uint<L>| {
+        let mut out = vec![0u8; 8 * L];
+        x.write_be_bytes(&mut out).expect("length");
+        out
+    };
+    let mut limbs = *integer().limbs();
+    limbs[0] |= 1;
+    limbs[L - 1] |= 1 << 63;
+    let n = Uint::from_limbs(limbs);
+    let modulus = Modulus::new(n).expect("odd");
+    let (base, exponent) = (integer().shr1(), bytes(&integer()));
+
+    let n_openssl = BigNum::from_slice(&bytes(&n)).expect("bn");
+    let base_bytes = bytes(&base);
+    let e = BigNum::from_u32(65537).expect("bn");
+    let key = Rsa::from_public_components(n_openssl.to_owned().expect("bn"), e).expect("key");
+    let mut out = vec![0u8; 8 * L];
+    bench(&format!("power{bits}-e65537"), 0, || {
+        let power = modulus.pow_public_vartime(black_box(&base), &[1, 0, 1]);
+        black_box(power.expect("reduced"));
+    });
+    bench(&format!("openssl power{bits}-e65537"), 0, || {
+        key.public_encrypt(black_box(&base_bytes), &mut out, Padding::NONE)
+            .expect("power");
+        black_box(&out);
+    });
+
+    bench(&format!("power{bits}-secret"), 0, || {
+        black_box(modulus.pow_ct(black_box(&base), black_box(&exponent))).expect("reduced");
+    });
+    let mut context = BigNumContext::new().expect("bn");
+    let base = BigNum::from_slice(&base_bytes).expect("bn");
+    let mut secret = BigNum::from_slice(&exponent).expect("bn");
+    secret.set_const_time();
+    let mut power = BigNum::new().expect("bn");
+    bench(&format!("openssl power{bits}-secret"), 0, || {
+        power
+            .mod_exp(black_box(&base), &secret, &n_openssl, &mut context)
+            .expect("power");
+        black_box(&power);
+    });
 }
 
 /// Splits a DER `RSAPublicKey` into modulus and exponent.

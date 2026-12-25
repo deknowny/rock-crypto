@@ -84,12 +84,14 @@ fn counter_block(nonce: &[u8; NONCE_LEN], counter: u32) -> [u8; BLOCK_LEN] {
 const AARCH64: bool = cfg!(target_arch = "aarch64");
 
 /// Stack that sealing and opening use, overwritten afterwards: the kernels keep round keys, key
-/// powers and the keystream there. The frames of the wide kernels, which only x86_64 has, add up to
-/// about 2 KiB.
-const WORK_STACK: usize = if AARCH64 { 1024 } else { 3072 };
+/// powers and the keystream there. Measured in the builds of `scripts/residue.py`: about 1090
+/// bytes on AArch64 and 2860 on x86_64, which has the wide kernels, both at `opt-level` `z`; at 3 it is
+/// 736 and 1672. Other compilers need more, Rust 1.89 up to 1140 and 2990, so there is a margin.
+const WORK_STACK: usize = if AARCH64 { 1216 } else { 3200 };
 
 /// Payloads up to this length take the kernel for short messages on AArch64 and stay below the wide
-/// kernels on x86_64. They need less stack.
+/// kernels on x86_64. They need less stack: about 960 bytes on AArch64 and
+/// 1310 on x86_64, with Rust 1.89 up to 990 and 1560.
 const fn short_most(open: bool) -> usize {
     match (AARCH64, open) {
         (true, true) => 256,
@@ -97,10 +99,54 @@ const fn short_most(open: bool) -> usize {
         (false, _) => 255,
     }
 }
-const SHORT_WORK_STACK: usize = if AARCH64 { 640 } else { 1536 };
+const SHORT_WORK_STACK: usize = if AARCH64 { 1088 } else { 1664 };
 
-/// Stack of the code without the one-pass kernels.
+/// Stack that the expansion of a key uses, overwritten afterwards. The frames add up to about 4.5 KiB,
+/// 3.3 of them for the key on its way to the caller; the rest is a margin, because their sizes differ
+/// between builds.
+const KEY_STACK: usize = 6144;
+
+/// Stack of the code without the one-pass kernels, which uses up to 1168 bytes and clears 2 KiB below
+/// its own frames after the counter mode.
 const TWO_PASSES_WORK_STACK: usize = 3072;
+
+/// Runs `work`, whose frames must not be part of the caller's, and overwrites the stack that it used:
+/// one area for the code that runs, because an area inside another one would reach below it.
+#[inline(always)]
+fn cleared<T>(
+    open: bool,
+    cipher: &impl BlockCipher,
+    ghash: &ghash::Key,
+    len: usize,
+    work: impl FnOnce() -> T,
+) -> T {
+    if !one_pass(cipher, ghash) {
+        let _clear = zeroize::ClearStack::<TWO_PASSES_WORK_STACK>;
+        return work();
+    }
+    if len <= short_most(open) {
+        let _clear = zeroize::ClearStack::<SHORT_WORK_STACK>;
+        return work();
+    }
+    let _clear = zeroize::ClearStack::<WORK_STACK>;
+    work()
+}
+
+/// Whether the one-pass kernels run with these keys.
+#[cfg(all(
+    feature = "asm",
+    not(feature = "portable"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+use fused::available as one_pass;
+#[cfg(not(all(
+    feature = "asm",
+    not(feature = "portable"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+)))]
+fn one_pass(_: &impl BlockCipher, _: &ghash::Key) -> bool {
+    false
+}
 
 /// Encrypts or decrypts `in_out` and returns the tag over `aad` and the ciphertext. The caller
 /// has checked the length.
@@ -120,7 +166,6 @@ fn crypt<const OPEN: bool>(
     if let Some(tag) = fused::crypt::<OPEN>(cipher, ghash, nonce, aad, in_out) {
         return tag;
     }
-    let _clear = zeroize::ClearStack::<TWO_PASSES_WORK_STACK>;
     two_passes::<OPEN>(cipher, ghash, nonce, aad, in_out)
 }
 
@@ -154,12 +199,9 @@ fn seal(
     in_out: &mut [u8],
 ) -> Result<Tag, Error> {
     check_len(in_out)?;
-    if in_out.len() <= short_most(false) {
-        let _clear = zeroize::ClearStack::<SHORT_WORK_STACK>;
-        return Ok(Tag(crypt::<false>(cipher, ghash, nonce, aad, in_out)));
-    }
-    let _clear = zeroize::ClearStack::<WORK_STACK>;
-    Ok(Tag(crypt::<false>(cipher, ghash, nonce, aad, in_out)))
+    Ok(Tag(cleared(false, cipher, ghash, in_out.len(), || {
+        crypt::<false>(cipher, ghash, nonce, aad, in_out)
+    })))
 }
 
 fn open(
@@ -171,12 +213,9 @@ fn open(
     tag: &Tag,
 ) -> Result<(), Error> {
     check_len(in_out)?;
-    if in_out.len() <= short_most(true) {
-        let _clear = zeroize::ClearStack::<SHORT_WORK_STACK>;
-        return open_checked(cipher, ghash, nonce, aad, in_out, tag);
-    }
-    let _clear = zeroize::ClearStack::<WORK_STACK>;
-    open_checked(cipher, ghash, nonce, aad, in_out, tag)
+    cleared(true, cipher, ghash, in_out.len(), || {
+        open_checked(cipher, ghash, nonce, aad, in_out, tag)
+    })
 }
 
 #[inline(never)]
@@ -214,29 +253,44 @@ macro_rules! gcm_type {
             /// Expands `key`.
             #[must_use]
             pub fn new(key: &[u8; $key_len]) -> Self {
-                let _clear = zeroize::ClearStack::<6144>;
+                let _clear = zeroize::ClearStack::<KEY_STACK>;
                 Self::expand(key)
             }
 
+            // Not inlined, here and below: a copy of the key in these frames is cleared by the
+            // caller, one in the frame of the caller would stay.
             #[inline(never)]
             fn expand(key: &[u8; $key_len]) -> Self {
-                let cipher = $cipher::new(key);
+                let mut out = Self::empty();
+                out.fill(key);
+                out
+            }
+
+            /// Without a key: until [`Self::fill`] writes it in place, copies hold no secret.
+            fn empty() -> Self {
+                Self {
+                    cipher: $cipher::empty(),
+                    ghash: ghash::Key::empty(),
+                }
+            }
+
+            fn fill(&mut self, key: &[u8; $key_len]) {
+                self.cipher.fill(key);
                 let mut h = [0u8; 16];
-                cipher.encrypt_block(&mut h);
-                let ghash = ghash::Key::new(&h);
+                self.cipher.encrypt_block(&mut h);
+                self.ghash.fill(&h);
                 zeroize::bytes(&mut h);
-                Self { cipher, ghash }
             }
 
             /// Portable AES and GHASH regardless of CPU features, to cross-check backends.
             #[cfg(test)]
             pub(crate) fn new_portable(key: &[u8; $key_len]) -> Self {
-                let cipher = $cipher::new_portable(key);
-                let mut h = [0u8; 16];
-                cipher.encrypt_block(&mut h);
-                let ghash = ghash::Key::new_portable(&h);
-                zeroize::bytes(&mut h);
-                Self { cipher, ghash }
+                let mut out = Self {
+                    cipher: $cipher::empty_portable(),
+                    ghash: ghash::Key::empty_portable(),
+                };
+                out.fill(key);
+                out
             }
 
             /// Whether both AES and GHASH run on hardware instructions (public: depends only
@@ -249,14 +303,16 @@ macro_rules! gcm_type {
 
             /// Expands a key given as a slice of exactly the key length.
             pub fn from_slice(key: &[u8]) -> Result<Self, aes::InvalidKeyLength> {
-                let _clear = zeroize::ClearStack::<6144>;
+                let _clear = zeroize::ClearStack::<KEY_STACK>;
                 Self::expand_slice(key)
             }
 
             #[inline(never)]
             fn expand_slice(key: &[u8]) -> Result<Self, aes::InvalidKeyLength> {
                 let key: &[u8; $key_len] = key.try_into().map_err(|_| aes::InvalidKeyLength)?;
-                Ok(Self::expand(key))
+                let mut out = Self::empty();
+                out.fill(key);
+                Ok(out)
             }
 
             /// Encrypts `in_out` in place; returns the tag over `aad` and the ciphertext.
