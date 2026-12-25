@@ -164,6 +164,21 @@ jobs:
           persist-credentials: false
       - run: cargo run --release --bin memory
       - run: cargo run --release --bin memory --no-default-features --features portable
+      - name: the width that rock_gcm_width gives
+        if: runner.arch == 'X64'
+        working-directory: .
+        run: python3 -I scripts/kernels.py xmm ymm
+      # Where the registers are wider, a message has one group at most for these AES-GCM kernels.
+      - if: runner.arch == 'X64'
+        run: cargo run --release --bin memory
+        env:
+          RUSTFLAGS: --cfg rock_gcm_width="xmm"
+          ROCK_EXPECTED_WIDTH: xmm
+      - if: runner.arch == 'X64'
+        run: cargo run --release --bin memory
+        env:
+          RUSTFLAGS: --cfg rock_gcm_width="ymm"
+          ROCK_EXPECTED_WIDTH: ymm
       - run: rustup toolchain install "$NIGHTLY" --profile minimal
       - name: AddressSanitizer
         run: cargo "+$NIGHTLY" run --release --target "$(uname -m)-unknown-linux-gnu" --bin memory
@@ -196,12 +211,15 @@ jobs:
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
           rustc --version
           python3 -I scripts/residue.py "level 1" size "level z" "level z, fat LTO"
+          if [ "$(uname -m)" = x86_64 ]; then
+            python3 -I scripts/residue.py "xmm, level z" "ymm, level z"
+          fi
         env:
           RESIDUE_OFFSETS: 1
 
   miri:
     # Miri runs intrinsics but not assembly, so it covers x86_64: without AVX2, with it, and with
-    # the AES instructions, of which the 256-bit ones too.
+    # the AES instructions, first those of 128 bits only.
     if: github.event.pull_request.draft != true && !inputs.groups
     name: Miri
     runs-on: ubuntu-latest
@@ -218,6 +236,9 @@ jobs:
       - run: cargo "+$NIGHTLY" miri run --bin memory
         env:
           RUSTFLAGS: -C target-feature=+avx2,+bmi2
+      - run: cargo "+$NIGHTLY" miri run --bin memory
+        env:
+          RUSTFLAGS: -C target-feature=+aes,+pclmulqdq,+ssse3
       - run: cargo "+$NIGHTLY" miri run --bin memory
         env:
           RUSTFLAGS: -C target-feature=+avx2,+bmi2,+aes,+pclmulqdq,+ssse3,+vaes,+vpclmulqdq

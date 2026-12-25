@@ -78,7 +78,7 @@ every kernel.
 | Xeon 8370C, AVX-512VL | 1.00 / 1.02 | 1.07 / 1.08 | 1.04 / 1.13 | 1.02 / 1.02 |
 | EPYC 7763, AVX2 | 1.14 / 1.17 | 1.19 / 1.18 | 1.03 / 1.18 | 1.02 / 1.01 |
 
-On x86_64 short messages are slower than ring. Two reasons are known: the stack is cleared after every message, and up
+On most x86_64 machines measured, short messages are slower than ring. Two reasons are known: the stack is cleared after every message, and up
 to 320 bytes the authenticator runs after the keystream and not beside it. Opening 1350 bytes authenticates the first 512
 alone. The comparison before the decryption costs opening 64 to 256 bytes 4 to 6 % on a Neoverse V3 and about 2 % on a Xeon.
 On a virtual Apple M1 sealing takes 0.85 of the time of ring for 16 KiB, but 1.44 for 64 bytes, see `audit/benchmarks.md`.

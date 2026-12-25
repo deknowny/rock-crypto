@@ -19,5 +19,9 @@ rock = { path = "..", default-features = false }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ['cfg(rock_gcm_width, values("xmm", "ymm"))']
+
 [profile.release]
 debug = "line-tables-only"

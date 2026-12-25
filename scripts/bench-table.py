@@ -173,7 +173,7 @@ def write(*runs):
     machines = {}
     for title, runner, avx512 in MACHINES:
         # The first one that fits, not the best one.
-        fitting = [result for name, result in measured if name == runner and result["avx512"] == avx512]
+        fitting = [result for name, result in measured if name == runner and result.get("avx512") == avx512]
         if not fitting:
             found = "; ".join(result["cpu"] for _, result in measured) or "nothing"
             sys.exit(f"no result for {title}, only {found}: run bench.yml again and name both runs")

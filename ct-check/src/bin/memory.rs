@@ -8,6 +8,9 @@ use rock::aead::{aes_gcm, chacha20poly1305 as chapoly};
 use rock::aes::{Aes128, Aes256, modes};
 use rock::{chacha20, sha1, sha2, sha3};
 
+#[path = "../width.rs"]
+mod width;
+
 #[cfg(all(unix, not(miri)))]
 mod guarded {
     /// Accessible memory with an inaccessible page on both sides.
@@ -71,6 +74,7 @@ fn pattern(len: usize) -> Vec<u8> {
 }
 
 fn main() {
+    width::check();
     let lengths: Vec<usize> = if cfg!(miri) {
         vec![0, 1, 15, 16, 17, 63, 64, 65, 129, 257, 513, 700]
     } else {
