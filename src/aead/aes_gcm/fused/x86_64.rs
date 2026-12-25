@@ -207,9 +207,8 @@ fn groups128<const R: usize, const OPEN: bool>(
     groups: &mut [[[u8; 16]; LANES]],
 ) -> __m128i {
     let (powers, folds) = hash.operands::<LANES>();
-    // One array for all groups, filled and read in place. A closure that returns it, or a loop that
+    // The array of registers is filled and read in place. A closure that returns it, or a loop that
     // takes it by value, adds copies to the frame in builds for size. The same in the wider kernels.
-    let mut x = [_mm_setzero_si128(); LANES];
     let mut next_counters = |x: &mut [__m128i; LANES]| {
         for (step, lane) in x.iter_mut().enumerate() {
             *lane = reverse(_mm_add_epi32(*counter, _mm_set_epi32(0, 0, 0, step as i32)));
@@ -217,6 +216,7 @@ fn groups128<const R: usize, const OPEN: bool>(
         *counter = _mm_add_epi32(*counter, _mm_set_epi32(0, 0, 0, LANES as i32));
     };
     if !OPEN && let Some(group) = groups.first_mut() {
+        let mut x = [_mm_setzero_si128(); LANES];
         next_counters(&mut x);
         encrypt::<R, LANES>(round_keys, &mut x);
         for (block, stream) in group.iter_mut().zip(&x) {
@@ -227,6 +227,7 @@ fn groups128<const R: usize, const OPEN: bool>(
         let (before, rest) = groups.split_at_mut(index);
         let group = &mut rest[0];
         let source = if OPEN { &*group } else { &before[index - 1] };
+        let mut x = [_mm_setzero_si128(); LANES];
         next_counters(&mut x);
         let key = load(&round_keys[0]);
         for lane in &mut x {
@@ -282,7 +283,6 @@ fn groups256<const R: usize, const OPEN: bool>(
         *counter,
         _mm_set_epi32(0, 0, 0, (groups.len() * 16) as u32 as i32),
     );
-    let mut x = [_mm256_setzero_si256(); LANES];
     let mut next_counters = |x: &mut [__m256i; LANES]| {
         for (step, lane) in x.iter_mut().enumerate() {
             let step = 2 * step as i32;
@@ -294,6 +294,7 @@ fn groups256<const R: usize, const OPEN: bool>(
         base = _mm256_add_epi32(base, _mm256_set_epi32(0, 0, 0, 16, 0, 0, 0, 16));
     };
     if !OPEN && let Some(group) = groups.first_mut() {
+        let mut x = [_mm256_setzero_si256(); LANES];
         next_counters(&mut x);
         encrypt256::<R>(round_keys, &mut x);
         for (lane, part) in x.iter().zip(group.as_chunks_mut::<2>().0) {
@@ -305,6 +306,7 @@ fn groups256<const R: usize, const OPEN: bool>(
         let group = &mut rest[0];
         let source = if OPEN { &*group } else { &before[index - 1] };
         let source = source.as_chunks::<2>().0;
+        let mut x = [_mm256_setzero_si256(); LANES];
         next_counters(&mut x);
 
         let key = _mm256_broadcastsi128_si256(load(&round_keys[0]));
@@ -463,7 +465,6 @@ fn groups512<const R: usize, const OPEN: bool>(
         *counter,
         _mm_set_epi32(0, 0, 0, (groups.len() * 32) as u32 as i32),
     );
-    let mut x = [_mm512_setzero_si512(); LANES];
     let mut next_counters = |x: &mut [__m512i; LANES]| {
         for (step, lane) in x.iter_mut().enumerate() {
             *lane = reverse512(_mm512_add_epi32(base, splat_counter(4 * step as i32)));
@@ -471,6 +472,7 @@ fn groups512<const R: usize, const OPEN: bool>(
         base = _mm512_add_epi32(base, splat_counter(32));
     };
     if !OPEN && let Some(group) = groups.first_mut() {
+        let mut x = [_mm512_setzero_si512(); LANES];
         next_counters(&mut x);
         encrypt512::<R>(round_keys, &mut x);
         for (lane, part) in x.iter().zip(group.as_chunks_mut::<4>().0) {
@@ -482,6 +484,7 @@ fn groups512<const R: usize, const OPEN: bool>(
         let group = &mut rest[0];
         let source = if OPEN { &*group } else { &before[index - 1] };
         let source = source.as_chunks::<4>().0;
+        let mut x = [_mm512_setzero_si512(); LANES];
         next_counters(&mut x);
 
         let key = _mm512_broadcast_i32x4(load(&round_keys[0]));
