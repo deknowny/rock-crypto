@@ -176,6 +176,17 @@ jobs:
       - run: python3 -I scripts/residue.py
         env:
           RESIDUE_OFFSETS: 1
+      # The oldest compiler makes larger frames than the pinned one.
+      - name: the same with the oldest supported Rust, in the settings with the largest frames
+        run: |
+          set -eu
+          RUSTUP_TOOLCHAIN=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
+          export RUSTUP_TOOLCHAIN
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          rustc --version
+          python3 -I scripts/residue.py "level 1" size "level z" "level z, fat LTO"
+        env:
+          RESIDUE_OFFSETS: 1
 
   miri:
     # Miri runs intrinsics but not assembly, so it covers x86_64: without AVX2, with it, and with

@@ -84,13 +84,14 @@ fn counter_block(nonce: &[u8; NONCE_LEN], counter: u32) -> [u8; BLOCK_LEN] {
 const AARCH64: bool = cfg!(target_arch = "aarch64");
 
 /// Stack that sealing and opening use, overwritten afterwards: the kernels keep round keys, key
-/// powers and the keystream there. Measured in the builds of `scripts/residue.py`: up to 1056 bytes
-/// on AArch64 and 2856 on x86_64, which has the wide kernels, both at `opt-level` `z`; at 3 it is 736
-/// and 1672.
-const WORK_STACK: usize = if AARCH64 { 1216 } else { 3072 };
+/// powers and the keystream there. Measured in the builds of `scripts/residue.py`: about 1090
+/// bytes on AArch64 and 2860 on x86_64, which has the wide kernels, both at `opt-level` `z`; at 3 it is
+/// 736 and 1672. Other compilers need more, Rust 1.89 up to 1140 and 2990, so there is a margin.
+const WORK_STACK: usize = if AARCH64 { 1216 } else { 3200 };
 
 /// Payloads up to this length take the kernel for short messages on AArch64 and stay below the wide
-/// kernels on x86_64. They need less stack: up to 864 bytes on AArch64 and 1216 on x86_64.
+/// kernels on x86_64. They need less stack: about 960 bytes on AArch64 and
+/// 1310 on x86_64, with Rust 1.89 up to 990 and 1560.
 const fn short_most(open: bool) -> usize {
     match (AARCH64, open) {
         (true, true) => 256,
@@ -98,7 +99,7 @@ const fn short_most(open: bool) -> usize {
         (false, _) => 255,
     }
 }
-const SHORT_WORK_STACK: usize = if AARCH64 { 960 } else { 1536 };
+const SHORT_WORK_STACK: usize = if AARCH64 { 1088 } else { 1664 };
 
 /// Stack that the expansion of a key uses, overwritten afterwards. The frames add up to about 4.5 KiB,
 /// 3.3 of them for the key on its way to the caller; the rest is a margin, because their sizes differ

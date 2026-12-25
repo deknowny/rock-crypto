@@ -133,9 +133,9 @@ portable code, and the tests compare the two.
   rests on the source, which has the same structure.
 - Memory: secrets that the compiler keeps on the stack are overwritten by
   `ClearStack` after the call. The wide kernels use up to
-  2.8 KiB, so 3 KiB are cleared, and 1.5 KiB below 256 bytes, where those kernels
-  do not run. On AArch64 short messages, below 128 bytes to seal and up to 256
-  to open, have a kernel of their own with a small frame, for which 960 bytes
+  2.9 KiB, depending on the compiler, so 3200 bytes are cleared, and 1664 below 256
+  bytes, where those kernels do not run. On AArch64 short messages, below 128 bytes to seal and up to 256
+  to open, have a kernel of their own with a small frame, for which 1088 bytes
   are enough; longer ones clear 1216. The end of a message is a function of its own,
   so that its buffers are not on the stack together with those of the groups. For a short message clearing costs as much
   as the encryption, so AArch64 zeroes whole cache lines with `DC ZVA` where
