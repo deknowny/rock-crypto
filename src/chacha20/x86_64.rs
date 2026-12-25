@@ -17,10 +17,10 @@
 
 use core::arch::x86_64::{
     __m256i, _mm256_add_epi32, _mm256_loadu_si256, _mm256_or_si256, _mm256_permute2x128_si256,
-    _mm256_rol_epi32, _mm256_set1_epi32, _mm256_setr_epi8, _mm256_setr_epi32, _mm256_setzero_si256,
-    _mm256_shuffle_epi8, _mm256_shuffle_epi32, _mm256_slli_epi32, _mm256_srli_epi32,
-    _mm256_storeu_si256, _mm256_unpackhi_epi32, _mm256_unpackhi_epi64, _mm256_unpacklo_epi32,
-    _mm256_unpacklo_epi64, _mm256_xor_si256,
+    _mm256_rol_epi32, _mm256_set1_epi32, _mm256_setr_epi32, _mm256_setzero_si256,
+    _mm256_shuffle_epi32, _mm256_slli_epi32, _mm256_srli_epi32, _mm256_storeu_si256,
+    _mm256_unpackhi_epi32, _mm256_unpackhi_epi64, _mm256_unpacklo_epi32, _mm256_unpacklo_epi64,
+    _mm256_xor_si256,
 };
 
 use super::kernel::{Idle, Kernel, ROUNDS, ScalarBlock, Side};
@@ -103,49 +103,63 @@ fn by_shifts<const N: i32, const REST: i32>(x: __m256i) -> __m256i {
     _mm256_or_si256(_mm256_slli_epi32::<N>(x), _mm256_srli_epi32::<REST>(x))
 }
 
-/// The rotations to the left by 16 and by 8 as moves of bytes, for [`_mm256_shuffle_epi8`].
+/// Moves the bytes of every lane. `$from` has, for each byte of the result, the place it comes from.
 ///
-/// The compiler must not know these constants. It replaced the first one by two shuffles of 16-bit
-/// halves, and moved the second one from the result of an XOR to both of its arguments: 72
-/// instructions in a round instead of 64, all of the additional ones on the units for shuffles,
-/// of which many CPUs have one.
-#[derive(Clone, Copy)]
-struct Moves {
-    by_16: __m256i,
-    by_8: __m256i,
+/// This is `_mm256_shuffle_epi8`, but the compiler must not know the constants. It replaced the
+/// rotation by 16 by two shuffles of 16-bit halves, and moved the one by 8 from the result of an XOR
+/// to both of its arguments: 72 instructions in a round instead of 64, all of the additional ones on
+/// the units for shuffles, of which many CPUs have one. Here the constant also stays in memory,
+/// because the registers do not even suffice for the words.
+macro_rules! move_bytes {
+    ($x:expr, $from:expr) => {{
+        #[repr(align(32))]
+        struct Aligned([[u8; 16]; 2]);
+        static FROM: Aligned = Aligned([$from; 2]);
+        let x: __m256i = $x;
+        #[cfg(not(miri))]
+        {
+            let moved: __m256i;
+            // SAFETY: AVX2 is a feature of the function around this. The instruction reads the 32
+            // bytes of `FROM` and writes one register.
+            unsafe {
+                core::arch::asm!(
+                    "vpshufb {moved}, {x}, ymmword ptr [rip + {from}]",
+                    moved = lateout(ymm_reg) moved,
+                    x = in(ymm_reg) x,
+                    from = sym FROM,
+                    options(pure, readonly, nostack, preserves_flags),
+                );
+            }
+            moved
+        }
+        // Miri does not run assembly.
+        #[cfg(miri)]
+        {
+            // SAFETY: `FROM` is 32 bytes to read.
+            let from = unsafe { _mm256_loadu_si256(FROM.0.as_ptr().cast()) };
+            core::arch::x86_64::_mm256_shuffle_epi8(x, from)
+        }
+    }};
 }
 
-impl Moves {
-    #[inline]
-    #[target_feature(enable = "avx2")]
-    fn new() -> Self {
-        core::hint::black_box(Self {
-            by_16: _mm256_setr_epi8(
-                2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13, //
-                2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13,
-            ),
-            by_8: _mm256_setr_epi8(
-                3, 0, 1, 2, 7, 4, 5, 6, 11, 8, 9, 10, 15, 12, 13, 14, //
-                3, 0, 1, 2, 7, 4, 5, 6, 11, 8, 9, 10, 15, 12, 13, 14,
-            ),
-        })
-    }
+/// Rotates to the left by 16.
+#[inline]
+#[target_feature(enable = "avx2")]
+fn by_16(x: __m256i) -> __m256i {
+    move_bytes!(x, [2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13])
 }
 
-/// AVX-512VL rotates without them.
-struct NoMoves;
-
-impl NoMoves {
-    #[inline(always)]
-    fn new() -> Self {
-        Self
-    }
+/// Rotates to the left by 8.
+#[inline]
+#[target_feature(enable = "avx2")]
+fn by_8(x: __m256i) -> __m256i {
+    move_bytes!(x, [3, 0, 1, 2, 7, 4, 5, 6, 11, 8, 9, 10, 15, 12, 13, 14])
 }
 
 /// A round of the quarter rounds on the given words: the steps of all four side by side.
 macro_rules! round {
     (
-        $x:ident, $by_16:expr, $by_12:path, $by_8:expr, $by_7:path,
+        $x:ident, $by_16:path, $by_12:path, $by_8:path, $by_7:path,
         $($a:literal $b:literal $c:literal $d:literal),*
     ) => {
         $(
@@ -172,9 +186,7 @@ macro_rules! round {
 /// The CPU still overlaps the halves, which do not depend on each other.
 #[inline]
 #[target_feature(enable = "avx2")]
-fn round_avx2<const DIAGONAL: bool>(x: &mut Words, moves: &Moves) {
-    let by_16 = |x| _mm256_shuffle_epi8(x, moves.by_16);
-    let by_8 = |x| _mm256_shuffle_epi8(x, moves.by_8);
+fn round_avx2<const DIAGONAL: bool>(x: &mut Words) {
     if DIAGONAL {
         round!(x, by_16, by_shifts::<12, 20>, by_8, by_shifts::<7, 25>, 0 5 10 15, 1 6 11 12);
         round!(x, by_16, by_shifts::<12, 20>, by_8, by_shifts::<7, 25>, 2 7 8 13, 3 4 9 14);
@@ -186,7 +198,7 @@ fn round_avx2<const DIAGONAL: bool>(x: &mut Words, moves: &Moves) {
 
 #[inline]
 #[target_feature(enable = "avx2,avx512f,avx512vl")]
-fn round_avx512<const DIAGONAL: bool>(x: &mut Words, _: &NoMoves) {
+fn round_avx512<const DIAGONAL: bool>(x: &mut Words) {
     use _mm256_rol_epi32 as rol;
     if DIAGONAL {
         round!(
@@ -217,13 +229,13 @@ type TwoBlocks = [__m256i; 4];
 /// The four quarter rounds of every block, one step after the other for all pairs: the CPU issues
 /// the oldest instructions first, and pair after pair the last one would fall behind.
 macro_rules! rows_round {
-    ($pairs:ident, $by_16:expr, $by_12:path, $by_8:expr, $by_7:path) => {
+    ($pairs:ident, $by_16:path, $by_12:path, $by_8:path, $by_7:path) => {
         rows_round!($pairs, 0 1 3, $by_16);
         rows_round!($pairs, 2 3 1, $by_12);
         rows_round!($pairs, 0 1 3, $by_8);
         rows_round!($pairs, 2 3 1, $by_7);
     };
-    ($pairs:ident, $sum:literal $term:literal $other:literal, $rotate:expr) => {
+    ($pairs:ident, $sum:literal $term:literal $other:literal, $rotate:path) => {
         for x in $pairs.iter_mut() {
             x[$sum] = _mm256_add_epi32(x[$sum], x[$term]);
         }
@@ -238,15 +250,13 @@ macro_rules! rows_round {
 
 #[inline]
 #[target_feature(enable = "avx2")]
-fn rows_round_avx2<const PAIRS: usize>(x: &mut [TwoBlocks; PAIRS], moves: &Moves) {
-    let by_16 = |x| _mm256_shuffle_epi8(x, moves.by_16);
-    let by_8 = |x| _mm256_shuffle_epi8(x, moves.by_8);
+fn rows_round_avx2<const PAIRS: usize>(x: &mut [TwoBlocks; PAIRS]) {
     rows_round!(x, by_16, by_shifts::<12, 20>, by_8, by_shifts::<7, 25>);
 }
 
 #[inline]
 #[target_feature(enable = "avx2,avx512f,avx512vl")]
-fn rows_round_avx512<const PAIRS: usize>(x: &mut [TwoBlocks; PAIRS], _: &NoMoves) {
+fn rows_round_avx512<const PAIRS: usize>(x: &mut [TwoBlocks; PAIRS]) {
     use _mm256_rol_epi32 as rol;
     rows_round!(x, rol::<16>, rol::<12>, rol::<8>, rol::<7>);
 }
@@ -345,7 +355,7 @@ fn output<const XOR: bool>(x: &Words, group: &mut Group) {
 }
 
 macro_rules! kernel {
-    ($name:ident, $permission:ident, $features:literal, $round:ident, $rows_round:ident, $moves:ident) => {
+    ($name:ident, $permission:ident, $features:literal, $round:ident, $rows_round:ident) => {
         mod $name {
             use super::*;
 
@@ -427,13 +437,12 @@ macro_rules! kernel {
                     *start = rows_input(input, 2 * pair as u32);
                 }
                 let mut x = start;
-                let moves = $moves::new();
                 for _ in 0..ROUNDS / 2 {
-                    $rows_round(&mut x, &moves);
+                    $rows_round(&mut x);
                     for x in &mut x {
                         diagonals_to_columns(x);
                     }
-                    $rows_round(&mut x, &moves);
+                    $rows_round(&mut x);
                     for x in &mut x {
                         columns_to_diagonals(x);
                     }
@@ -453,11 +462,10 @@ macro_rules! kernel {
                 let input = spread(state);
                 state[12] = state[12].wrapping_add(LANES as u32);
                 let mut x = input;
-                let moves = $moves::new();
                 for pair in 0..ROUNDS / 2 {
-                    $round::<false>(&mut x, &moves);
+                    $round::<false>(&mut x);
                     side.round(2 * pair);
-                    $round::<true>(&mut x, &moves);
+                    $round::<true>(&mut x);
                     side.round(2 * pair + 1);
                 }
                 for (word, start) in x.iter_mut().zip(&input) {
@@ -530,12 +538,11 @@ macro_rules! kernel {
     };
 }
 
-kernel!(avx2, Avx2, "avx2,bmi2", round_avx2, rows_round_avx2, Moves);
+kernel!(avx2, Avx2, "avx2,bmi2", round_avx2, rows_round_avx2);
 kernel!(
     avx512,
     Avx512Vl,
     "avx2,bmi2,avx512f,avx512vl",
     round_avx512,
-    rows_round_avx512,
-    NoMoves
+    rows_round_avx512
 );
