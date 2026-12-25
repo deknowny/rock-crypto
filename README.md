@@ -127,6 +127,9 @@ How to read it:
 - Clearing the stack after an operation is part of the time of rock.
 - The keys of `ring` for ECDH serve one agreement, so its times for the P-256 and P-384 agreement, the
   P-256 public key and X25519 include making a key.
+- The large gap to `aes` in IGE is a matter of its version: 0.9.3 is slower than 0.9.1 when it gets one
+  block at a time, as IGE must. Against 0.9.1, on one machine of each kind (Xeon 6975P-C, AArch64
+  Linux; 2026-12-25), IGE of 16 KiB took 0.84× and 0.70× its time, and CTR 0.64× and 0.94×.
 - OpenSSL's IGE does not use the AES instructions, so that gap says more about OpenSSL than about rock.
 - For modexp OpenSSL uses a constant-time exponent in the first row and a prepared modulus in the
   second, as rock does.
