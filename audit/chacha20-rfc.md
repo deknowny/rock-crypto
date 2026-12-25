@@ -33,6 +33,14 @@ a kernel with a row of two blocks in a register. A round of one register set is 
 three moves that turn columns into diagonals; up to three sets run side by side in about the time of one. It has no
 transposition and a smaller stack, and it is not run beside the authenticator, which has no key until it is done.
 
+The compiler must not know the constants of the two byte shuffles. LLVM replaced the rotation by 16 by two shuffles of
+16-bit halves, and moved the shuffle of the rotation by 8 from the result of an XOR to its two arguments: 72 instructions
+per round instead of 64, the additional 8 all on the shuffle unit. The kernel now has the instruction in inline assembly
+with the constant in memory.
+
+A CPU without AVX2 and BMI2, or a build that may only use the baseline of x86_64, computes one block at a time with the
+portable code.
+
 **The authenticator** has a chain of some 10 to 13 cycles per block of 16 bytes on the integer units and only 6
 multiplications (see `poly1305-rfc.md`). Four blocks of ChaCha20 are 16 of its blocks, eight are 32. That is less than
 the 20 rounds take in all kernels, so it runs between the rounds, one or two blocks after each, until all are done.
@@ -49,8 +57,11 @@ authenticate yet, because the key does not exist. They compute this block instea
 - The first group of an opened message and the last of a sealed one are authenticated alone.
 - The rest of a message that is not a whole group uses the keystream of a whole group from a buffer.
 
-Opening therefore decrypts before the tag is known. The plaintext stays in the caller's buffer, which is zeroed if the
-tag is wrong; the public documentation says so.
+Opening compares the tag before it decrypts whenever one buffer of keystream is enough for the message: up to 512 bytes
+on x86_64 and with 8 NEON blocks at a time, 256 with 5 and with SVE2. The portable code always does. A longer message is
+decrypted while it is authenticated, so the plaintext is in the caller's buffer before the comparison. A wrong tag zeroes the
+buffer in every case. The public documentation promises the comparison first for up to 256 bytes, and a test checks that for
+every kernel.
 
 ## Measurements
 
@@ -59,23 +70,62 @@ tag is wrong; the public documentation says so.
 
 | | 64 B | 256 B | 1350 B | 16 KiB |
 | --- | --- | --- | --- | --- |
-| Neoverse V3, SVE2 | 0.78 / 0.76 | 0.73 / 0.58 | 0.60 / 0.61 | 0.58 / 0.58 |
-| Neoverse N2, SVE2 | 0.92 / 0.92 | 0.77 / 0.63 | 0.74 / 0.76 | 0.74 / 0.74 |
-| Neoverse N2, NEON only | 1.05 / 1.03 | 0.98 / 0.79 | 0.99 / 0.98 | 0.98 / 0.97 |
-| Xeon 8573C, AVX-512VL | 0.92 / 0.93 | 1.01 / 1.00 | 0.95 / 1.03 | 0.93 / 0.93 |
-| EPYC 9V45, AVX-512VL | 0.96 / 0.93 | 1.01 / 0.98 | 0.95 / 0.94 | 0.92 / 0.89 |
-| Xeon 8573C, AVX2 only | 1.09 / 1.06 | 1.26 / 1.20 | 1.12 / 1.23 | 1.09 / 1.09 |
+| Neoverse V3, SVE2 | 0.76 / 0.80 | 0.73 / 0.62 | 0.60 / 0.62 | 0.58 / 0.58 |
+| Neoverse V3, NEON only | 0.90 / 0.88 | 0.98 / 0.81 | 0.94 / 0.91 | 0.93 / 0.92 |
+| Neoverse N2, SVE2 | 0.94 / 0.95 | 0.77 / 0.65 | 0.75 / 0.76 | 0.74 / 0.74 |
+| Neoverse N2, NEON only | 1.08 / 1.04 | 0.98 / 0.81 | 0.98 / 0.98 | 0.98 / 0.98 |
+| Xeon 6975P-C, AVX-512VL | 1.04 / 1.03 | 1.19 / 1.16 | 0.95 / 1.05 | 0.96 / 0.95 |
+| Xeon 8370C, AVX-512VL | 1.00 / 1.02 | 1.07 / 1.08 | 1.04 / 1.13 | 1.02 / 1.02 |
+| EPYC 7763, AVX2 | 1.14 / 1.17 | 1.19 / 1.18 | 1.03 / 1.18 | 1.02 / 1.01 |
 
-AVX2 without AVX-512 is still slower than ring. The kernel of eight blocks for Apple cores is not measured.
+On x86_64 short messages are slower than ring. Two reasons are known: the stack is cleared after every message, and up
+to 320 bytes the authenticator runs after the keystream and not beside it. Opening 1350 bytes authenticates the first 512
+alone. The comparison before the decryption costs opening 64 to 256 bytes 4 to 6 % on a Neoverse V3 and about 2 % on a Xeon.
+The kernel of eight blocks for Apple cores is not measured.
 
 ## Constant time and memory
 
 Additions, XORs, rotations by constants and fixed permutations only. Branches and addresses depend on lengths, which
-are public. `ct-check` runs the compiled code under Memcheck with the key marked as undefined.
+are public, and on whether the tag is right.
 
 The compiler spills words of the state, and the kernels keep a group of keystream on the stack. Every public
-function overwrites the stack below it, and `ct-check/src/bin/residue.rs` looks for the keys and the one-time key there.
-Registers keep their content.
+function overwrites the stack below it. `ct-check/src/bin/residue.rs` looks there for the key, the one-time key, the forms
+of `r` and the keystream, and checks that the cleared part reaches as deep as the used one. Registers keep their content.
+
+The most stack that sealing or opening used, in bytes, the frames of the calling program included, over the lengths of
+`residue.rs` and all kernels of the machine that it chose by itself (AVX-512VL and SVE2):
+
+| Optimization level | 1 | 3 | s | z | cleared |
+| --- | --- | --- | --- | --- | --- |
+| x86_64, up to 320 bytes | 1992 | 1040 | 2056 | 2224 | 3072 |
+| x86_64, longer | 3120 | 1928 | 3456 | 3608 | 4096 |
+| AArch64 | 1560 | 1480 | 2360 | 2616 | 4096 |
+
+The margin is 848 bytes for short messages on x86_64 and 488 for longer ones at the worst level. Another compiler can need more,
+which the check would show. If the clearing is switched off for a test, the same search finds the key and nearly all of
+the keystream of a short message, for example 36 of 39 pieces for 200 bytes.
+
+A machine only runs the best kernel that it has. `--cfg rock_check_only_kernel="..."` (see `src/cpu.rs`) hides the better ones
+from a build of the checks. What proves what:
+
+| Kernel | Unit tests with it as the chosen one | Memcheck, key and message undefined | Stack, levels 1, 3, s, z | Timing test |
+| --- | --- | --- | --- | --- |
+| portable, x86_64 | every run | every run | every run | |
+| AVX2 | every run | every run | every run | |
+| AVX-512VL | where the machine has it | not possible | where the machine has it | by hand |
+| NEON, 5 blocks | every run | every run | every run | |
+| NEON, 8 blocks | every run | every run | every run | |
+| SVE2 | where the machine has it | not possible | where the machine has it | by hand |
+
+Valgrind can run neither AVX-512 nor SVE2. For these two there is the statistical timing test `timing -- chacha` in the manual
+workflow: random keys and messages against fixed ones, at 64, 320, 1350 and 4096 bytes. On 2026-12-25 the largest
+difference of the means was 0.17 ns with AVX-512VL (Xeon 6975P-C) and 0.08 ns with SVE2 (Neoverse N2). No
+|t| over all but the slowest 5 % of the samples was above 2.5, against 2.0 for two equal inputs. That is weaker than Memcheck. What
+supports it: both kernels are the same Rust code as their neighbours, `keystream` and the loops around it, and differ only in
+the rotation, `VPROLD` or `XAR`, by a constant.
+
+`scripts/kernels.py` runs the unit tests with every kernel of the machine in turn and fails if the set that the tests saw is
+not the expected one. If a machine lacks AVX-512VL or SVE2, it says that the kernel was not tested.
 
 ## Unsafe code
 
@@ -85,11 +135,17 @@ Registers keep their content.
 - One assembly block per round for `XAR`, on the low 128 bits of the SVE registers, so it is correct for every vector
   length. It has no memory operands and does not touch the stack or the flags.
 
+- One instruction of inline assembly, `VPSHUFB` with a constant from memory, see above. Miri uses the intrinsic instead.
+
 ## Tests
 
 - all vectors of RFC 8439, sections 2.3 to 2.8 and appendix A, and of the XChaCha draft, sections 2.2.1 and A. The program
   `ct-check/src/bin/vectors.rs` repeats them on x86_64, AArch64, 32-bit x86, big-endian s390x and WebAssembly;
 - the vector files of ring and Wycheproof;
+- every length from 0 to 832 bytes of ChaCha20 against single blocks, from six counters up to the last possible one;
+- a wrong key in each bit, a shorter or longer ciphertext or AAD, a byte moved between the two, a tag of zeros, and
+  every bit of short ciphertexts;
+- messages sealed here and opened by ring, and the other way round;
 - every length from 0 to 2200 bytes for every kernel that the CPU has, at changing alignments, against ring and
   RustCrypto; bytes around the message must not change;
 - the counter up to `u32::MAX`, and the refusal to go beyond;

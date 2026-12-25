@@ -64,6 +64,8 @@ the crate makes no promise there). `ct-check` runs the compiled code under Memch
 - one step from arbitrary accumulators, and the last reduction around 0, `p` and `2^130`, for both word sizes against
   big integers;
 - messages of 0 to 300 bytes and some longer ones, random and with many bytes 0x00 and 0xff, against big integers;
+- the tag of an empty message is `s`;
+- messages of 4 to 34 KiB, random and with extreme keys and bytes, whole and in pieces of many sizes, against big integers;
 - every pair of cuts of short messages and random cuts of long ones.
 
 ## Sources
