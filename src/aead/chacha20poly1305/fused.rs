@@ -43,6 +43,9 @@ pub(super) fn crypt<const OPEN: bool>(
     tag: &mut [u8; TAG_LEN],
 ) -> bool {
     let is_short = in_out.len() <= SHORT_LEN;
+    // What the whole groups of a longer message leave.
+    #[cfg(target_arch = "aarch64")]
+    let end_blocks = in_out.len().div_ceil(BLOCK_LEN) % NEON_BLOCKS;
     #[cfg(target_arch = "aarch64")]
     match best {
         Best::Sve2(k) => message::<OPEN, 4, 0, _, _>((k, k), key, nonce, aad, in_out, tag),
@@ -52,14 +55,23 @@ pub(super) fn crypt<const OPEN: bool>(
         Best::Xar(k) if in_out.len() <= XAR_LEN => {
             short::<OPEN, XAR_BLOCKS, _>(k, key, nonce, aad, in_out, tag)
         }
-        Best::Xar(k) => message::<OPEN, NEON_BLOCKS, XAR_BLOCKS, _, _>(
-            (k.neon(), k),
-            key,
-            nonce,
-            aad,
-            in_out,
-            tag,
-        ),
+        // Two blocks on the integer units are faster for one block of the message. Sealing makes a whole
+        // group first, which the integer units authenticate beside the end: with the end first all of the
+        // last group would be left for them.
+        Best::Xar(k) if OPEN && (2..XAR_BLOCKS).contains(&end_blocks) => {
+            message::<OPEN, NEON_BLOCKS, XAR_BLOCKS, _, _>(
+                (k.neon(), k),
+                key,
+                nonce,
+                aad,
+                in_out,
+                tag,
+            )
+        }
+        Best::Xar(k) => {
+            let k = k.neon();
+            message::<OPEN, NEON_BLOCKS, FEW_BLOCKS, _, _>((k, k), key, nonce, aad, in_out, tag)
+        }
         Best::Neon(k) if is_short => short::<OPEN, FEW_BLOCKS, _>(k, key, nonce, aad, in_out, tag),
         Best::Neon(k) => {
             message::<OPEN, NEON_BLOCKS, FEW_BLOCKS, _, _>((k, k), key, nonce, aad, in_out, tag)

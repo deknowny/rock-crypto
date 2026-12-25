@@ -14,6 +14,9 @@
 //! - `xar`: no SVE2, but `XAR` of the SHA-3 extension as on the CPUs of Apple;
 //! - `avx512vl`, `sve2`: hide nothing, but the tests fail if the kernel is not used.
 //!
+//! `--cfg rock_check_only_no_xar` replaces `XAR` of the SHA-3 extension in ChaCha20 by an XOR and two shifts, and builds
+//! that kernel without the extension, so that the compiler cannot put the instruction back. Valgrind does not know it.
+//!
 //! `--cfg rock_check_only_stack_use` makes ChaCha20 and Poly1305 clear almost no stack, so that a check can
 //! see how much it uses.
 

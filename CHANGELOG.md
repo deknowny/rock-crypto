@@ -6,8 +6,8 @@ before 1.0 a new minor version may change the interface.
 
 ## Unreleased
 
-- ChaCha20-Poly1305 takes less time on x86_64, most of all for short messages, and with NEON for messages of up to 64 bytes,
-  on Apple processors up to 256 bytes.
+- ChaCha20-Poly1305 takes less time on x86_64, most of all for short messages, and with NEON for messages of up to 64 bytes.
+  On Apple processors messages of 65 to 256 bytes have a kernel of their own.
   Opening is faster for some longer sizes too, because it makes the keystream for the end of a message first.
 
 ## 0.1.0 (2026-12-25)

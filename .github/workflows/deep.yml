@@ -70,13 +70,16 @@ jobs:
             check x86-64-v3 3 16 false "-C target-cpu=x86-64-v3"
             kernels="scalar avx2"
           else
-            kernels="neon5 neon8"
+            kernels="neon5 neon8 xar"
           fi
-          # Valgrind has neither AVX-512 nor SVE2 nor `XAR`, so these are the ChaCha20 kernels that it can run.
+          # Valgrind has neither AVX-512 nor SVE2, so these are the ChaCha20 kernels that it can run. It has no
+          # `XAR` either: that kernel is built with other instructions in its place.
           only=chacha
           for kernel in $kernels; do
             for level in 1 3 s z; do
-              check "$kernel-level-$level" $level 16 false "--cfg rock_check_only_kernel=\"$kernel\""
+              flags="--cfg rock_check_only_kernel=\"$kernel\""
+              if [ $kernel = xar ]; then flags="$flags --cfg rock_check_only_no_xar"; fi
+              check "$kernel-level-$level" $level 16 false "$flags"
             done
           done
           echo "failed:${failed:- none}"

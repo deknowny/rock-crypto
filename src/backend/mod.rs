@@ -81,7 +81,8 @@ pub enum Backend {
         aes: bool,
         /// Permit ARMv8 SHA-256 instructions.
         sha2: bool,
-        /// Permit ARMv8.2 SHA-512 instructions (Rust's `sha3` target feature).
+        /// Permit ARMv8.2 SHA-512 instructions and, for ChaCha20 on Apple, `XAR` of the SHA-3 extension
+        /// (both in Rust's `sha3` target feature).
         sha3: bool,
     },
 }

@@ -74,8 +74,10 @@ authenticate yet, because the key does not exist. They compute this block instea
   that of the last ones when sealing. The keystream need not be made in the order of the message, though: opening begins with the
   keystream for its end. Then all groups before the end are authenticated beside their own keystream, and only the end alone, which is a
   rest of a group. For 1350 bytes and groups of 512 that is 326 bytes and not 512.
-- If the number of blocks is a multiple of a group and up to 5 more on x86_64, up to 4 more with `XAR` on Apple, or one more with NEON, these few come
-  from the kernel for short messages together with the one-time key. That is less work than one more group.
+- If the number of blocks is a multiple of a group and up to 5 more on x86_64, or one more with NEON, these few come
+  from the kernel for short messages together with the one-time key. That is less work than one more group. With `XAR` on Apple
+  opening does this for 2 to 4 more too. Sealing does not: it makes a whole group first and authenticates it beside the end,
+  and with the end first nothing would be left to run beside the authenticator of the last group.
 - The rest of a message that is not a whole group uses the keystream of a whole group from a buffer.
 
 Opening compares the tag before it decrypts the end of a message, and so all of a message that is not longer than a group: 512 bytes
@@ -151,17 +153,20 @@ included, so the crate itself uses less. "X" is XChaCha20-Poly1305, which has th
 | X, longer, AVX2 | 3928 | 3216 | 4160 | 4216 | 5120 |
 | X, longer, AVX-512VL | 3608 | 2472 | 3952 | 4200 | 5120 |
 | X, any length, portable on x86_64 | 964 | 932 | 1092 | 1128 | 3072 or 5120 |
-| X, up to 64 bytes, NEON | 1424 | 992 | 1256 | 1528 | 2048 |
+| X, up to 64 bytes, NEON | 1472 | 1040 | 1304 | 1528 | 2048 |
 | X, 65 to 256 bytes, NEON with `XAR` | 2504 | 1528 | 2408 | 2504 | 3328 |
-| X, NEON, 5 blocks | 2588 | 2616 | 3008 | 3368 | 5120 |
-| X, NEON, 8 blocks | 3720 | 3112 | 4168 | 4248 | 5120 |
-| X, any length, SVE2 | 1688 | 1752 | 2600 | 2888 | 5120 |
+| X, NEON, 5 blocks | 2188 | 2488 | 2880 | 3320 | 5120 |
+| X, NEON, 8 blocks, also after `XAR` | 3384 | 3032 | 4088 | 4200 | 5120 |
+| X, any length, SVE2 | 1688 | 1768 | 2600 | 2888 | 5120 |
 | ChaCha20, AVX2, the most of all kernels | 2984 | 1608 | 2900 | 3160 | 4096 |
 | Poly1305, x86_64 or AArch64, the greater | 360 | 288 | 360 | 432 | 768 |
 
-With fat LTO or Rust 1.89 the longer messages take up to 4424 bytes, those of up to 64 bytes with NEON up to 1536, and those of up to 256
+The rows for NEON and SVE2 are from Linux on a Neoverse N2 (run [51843946729](https://github.com/deknowny/rock-crypto/actions/runs/51843946729)),
+that with `XAR` too: Apple's own stack is measured on every run on macOS, and is not in this table.
+
+With fat LTO or Rust 1.89 the longer messages take up to 4424 bytes, those of up to 64 bytes with NEON up to 1552, and those of up to 256
 bytes with `XAR` up to 2696. The
-smallest margins are therefore 696 bytes for the AEADs, 592 for their short messages on x86_64, 512 on AArch64, 632 with `XAR`, 824 for ChaCha20 and 336 for
+smallest margins are therefore 696 bytes for the AEADs, 592 for their short messages on x86_64, 496 on AArch64, 632 with `XAR`, 824 for ChaCha20 and 336 for
 Poly1305. Another compiler can need more, which the check would show. Every public operation clears once: an area inside
 another one would start and end deeper. If the clearing is switched off for a test, the same search finds the key and
 nearly all of the keystream of a short message, for example 36 of 39 pieces for 200 bytes.
@@ -176,10 +181,13 @@ from a build of the checks. What proves what:
 | AVX-512VL | where the machine has it | not possible | where the machine has it | by hand |
 | NEON, 5 blocks | every run | every run | every run | |
 | NEON, 8 blocks | every run | every run | every run | |
-| NEON with `XAR` for up to 256 bytes | where the machine has it, and on macOS | not possible | where the machine has it | by hand |
+| NEON with `XAR` for up to 256 bytes | where the machine has it, and on macOS | every run, with an XOR and shifts for `XAR` | where the machine has it, and on macOS | by hand |
 | SVE2 | where the machine has it | not possible | where the machine has it | by hand |
 
-Valgrind can run neither AVX-512 nor SVE2 nor `XAR` of the SHA-3 extension (3.22 stops at it). For these there is the statistical timing test `timing -- chacha` in the manual
+Valgrind can run neither AVX-512 nor SVE2 nor `XAR` of the SHA-3 extension (3.22 stops at it). For Memcheck the kernel with the latter is built with an
+XOR and two shifts in place of each `XAR`, and without the extension, so that the compiler cannot put it back
+(`--cfg rock_check_only_no_xar`). That covers everything but the instruction itself: with a jump on a word of the key put into
+`few_xar`, Memcheck reported it at every level. For all three there is the statistical timing test `timing -- chacha` in the manual
 workflow: random keys and messages against fixed ones, at 64, 200, 320, 1350 and 4096 bytes. On 2026-12-25, over all but the slowest 5 % of the samples:
 
 | | Largest difference of the means | Largest \|t\| | Largest \|t\| for two equal inputs |
@@ -193,11 +201,16 @@ Over the faster half of the samples the largest |t| was 3.81 with AVX-512VL (ope
 these runs; on a Xeon 8370C two equal inputs reached 4.24 (run 51794340116).
 That is weaker than Memcheck. What
 supports it: the kernels with AVX-512VL and SVE2 are the same Rust code as their neighbours, `keystream` and the loops around it, and differ only in
-the rotation, `VPROLD` or `XAR`, by a constant. The one with `XAR` of the SHA-3 extension, `few_xar`, has no branch but that of the
-loop over the rounds and no address that depends on data, and Arm lists the instruction as one with data-independent timing.
+the rotation, `VPROLD` or `XAR`, by a constant. The one with `XAR` of the SHA-3 extension, `few_xar`, was read as machine code from its first instruction to its last, as
+built for Apple at level 3: the only branch is that of the loop over the rounds, on its counter, and every
+address is the stack pointer, an argument or a constant, plus a fixed offset.
+
+Arm lists `XAR` as an instruction with data-independent timing, but promises that only while the bit `PSTATE.DIT` is set; without it the architecture makes no statement about the time of any instruction. This crate does not set the bit. For all code
+on AArch64, then, constant time rests on how the processors behave, not on a guarantee of the architecture.
 
 `scripts/kernels.py` runs the unit tests with every kernel of the machine in turn and fails if the set that the tests of the
-keystream saw is not the expected one. The tests of the AEAD call the public functions, which use the chosen kernel. If a machine lacks AVX-512VL or SVE2, it says that the kernel was not tested.
+keystream saw is not the expected one. The tests of the AEAD call the public functions, which use the chosen kernel. If a machine lacks AVX-512VL, SVE2 or the SHA-3 extension, it says that the kernel was not tested. On
+macOS the workflow asks for the kernel with `XAR` by name, so another choice there fails.
 
 ## Unsafe code
 
@@ -241,6 +254,7 @@ Opened on 2026-12-25 for the short messages:
 - D. Johnson, Apple M1 Firestorm instruction tables, <https://dougallj.github.io/applecpu/firestorm-int.html> and
   <https://dougallj.github.io/applecpu/firestorm-simd.html>
 - Arm, description of `XAR` (Advanced SIMD), <https://www.scs.stanford.edu/~zyedidia/arm64/xar_advsimd.html>
+- Arm, description of the register `DIT`, <https://arm.jonpalmisc.com/latest_sysreg/AArch64-dit>
 - Rust documentation of `vxarq_u64`, <https://doc.rust-lang.org/core/arch/aarch64/fn.vxarq_u64.html>
 
 No source code of another implementation of ChaCha20 or of this AEAD was opened while this one was written, neither from

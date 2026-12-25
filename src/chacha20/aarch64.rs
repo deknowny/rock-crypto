@@ -22,9 +22,12 @@ use core::arch::aarch64::{
     uint8x16_t, uint32x4_t, vaddq_u32, vdupq_n_u32, veorq_u8, veorq_u32, vld1q_u8, vld1q_u32,
     vqtbl1q_u8, vreinterpretq_u8_u32, vreinterpretq_u8_u64, vreinterpretq_u16_u32,
     vreinterpretq_u32_u8, vreinterpretq_u32_u16, vreinterpretq_u32_u64, vreinterpretq_u64_u32,
-    vrev32q_u16, vshlq_n_u32, vsriq_n_u32, vst1q_u8, vtrn1q_u32, vxarq_u64, vzip1q_u32, vzip1q_u64,
+    vrev32q_u16, vshlq_n_u32, vsriq_n_u32, vst1q_u8, vtrn1q_u32, vzip1q_u32, vzip1q_u64,
     vzip2q_u32, vzip2q_u64,
 };
+
+#[cfg(not(rock_check_only_no_xar))]
+use core::arch::aarch64::vxarq_u64;
 
 use super::kernel::{Both, Few, Idle, Kernel, ROUNDS, ScalarBlock, Side};
 use super::{BLOCK_LEN, KEY_LEN, NONCE_LEN, State, initial_state, portable};
@@ -86,7 +89,7 @@ impl Xar {
     #[inline]
     pub(crate) fn detect() -> Option<Self> {
         let neon = Neon::detect()?;
-        crate::cpu::sha3().then_some(Self(neon))
+        (cfg!(rock_check_only_no_xar) || crate::cpu::sha3()).then_some(Self(neon))
     }
 
     #[inline]
@@ -312,11 +315,25 @@ fn round<const XAR: bool, const DIAGONAL: bool>(x: &mut Words, bytes: uint8x16_t
 }
 
 /// `(x ^ y) >>> N` for words that are twice in their 64 bits.
+#[cfg(not(rock_check_only_no_xar))]
 #[inline]
 #[target_feature(enable = "neon,sha3")]
 fn xor_right<const N: i32>(x: uint32x4_t, y: uint32x4_t) -> uint32x4_t {
     let rotated = vxarq_u64::<N>(vreinterpretq_u64_u32(x), vreinterpretq_u64_u32(y));
     vreinterpretq_u32_u64(rotated)
+}
+
+/// The same for Valgrind, which does not know `XAR`: see `src/cpu.rs`.
+#[cfg(rock_check_only_no_xar)]
+#[inline]
+#[target_feature(enable = "neon")]
+fn xor_right<const N: i32>(x: uint32x4_t, y: uint32x4_t) -> uint32x4_t {
+    use core::arch::aarch64::{vdupq_n_s64, vorrq_u64, vshlq_u64};
+    let word = vreinterpretq_u64_u32(veorq_u32(x, y));
+    // A negative distance shifts to the right.
+    let right = vshlq_u64(word, vdupq_n_s64(-i64::from(N)));
+    let left = vshlq_u64(word, vdupq_n_s64(64 - i64::from(N)));
+    vreinterpretq_u32_u64(vorrq_u64(right, left))
 }
 
 /// A round of the quarter rounds on the given words: the steps of all four side by side.
@@ -343,9 +360,10 @@ macro_rules! round_xar {
 
 /// The block for `block_0` on the integer units, and the four from the counter in `state` on, two in every 16
 /// registers: each word of a block twice, side by side. A round has a chain of 16 cycles instead of
-/// 28, and nothing needs a register besides the 32 of the states.
+/// 28. The states fill all 32 registers, and the compiler moves some of the words through the stack.
 #[inline(never)]
-#[target_feature(enable = "neon,sha3")]
+#[cfg_attr(not(rock_check_only_no_xar), target_feature(enable = "neon,sha3"))]
+#[cfg_attr(rock_check_only_no_xar, target_feature(enable = "neon"))]
 fn few_xar(block_0: &State, state: &State, out: &mut [[u8; BLOCK_LEN]; XAR_BLOCKS]) {
     let mut scalar = ScalarBlock::new(*block_0);
     let mut input = [[vdupq_n_u32(0); 16]; LANES / 2];

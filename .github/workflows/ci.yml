@@ -130,6 +130,26 @@ jobs:
       - run: cargo test --locked --no-default-features
       - run: cargo test --locked --features portable
       - run: cargo test --locked --no-default-features --features asm
+      # `XAR` is chosen on Apple alone. Without it everything above would still pass.
+      - name: the ChaCha20 kernel that is chosen
+        run: |
+          cargo test --locked --lib kernels_under_test -- --nocapture | grep -F "kernels under test: $ROCK_EXPECTED_KERNELS"
+          cargo test --locked --no-default-features --features asm --lib kernels_under_test -- --nocapture |
+            grep -F "kernels under test: $ROCK_EXPECTED_KERNELS"
+        env:
+          ROCK_EXPECTED_KERNELS: xar of scalar neon4 neon5 neon8
+      - name: its secrets left on the stack
+        run: python3 -I scripts/residue.py "xar, level 1" "xar, level 3" "xar, level s" "xar, level z" "xar, level z, fat LTO"
+      - name: the stack that it uses
+        run: |
+          for level in 1 3 s z; do
+            echo "== level $level"
+            CARGO_PROFILE_RELEASE_OPT_LEVEL=$level \
+              cargo run --quiet --release --manifest-path ct-check/Cargo.toml --bin residue
+          done
+        env:
+          RUSTFLAGS: --cfg rock_check_only_kernel="xar" --cfg rock_check_only_stack_use
+          RESIDUE_STACK_USE: 1
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo clippy --locked --all-targets --no-default-features -- -D warnings
       - run: cargo clippy --locked --all-targets --features portable -- -D warnings
