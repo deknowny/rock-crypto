@@ -152,16 +152,41 @@ jobs:
         with:
           persist-credentials: false
       - run: cargo run --release --bin memory
-      - name: secrets left on the stack
-        env:
-          RESIDUE_OFFSETS: 1
-        run: cargo run --release --bin residue
       - run: cargo run --release --bin memory --no-default-features --features portable
       - run: rustup toolchain install "$NIGHTLY" --profile minimal
       - name: AddressSanitizer
         run: cargo "+$NIGHTLY" run --release --target "$(uname -m)-unknown-linux-gnu" --bin memory
         env:
           RUSTFLAGS: -Zsanitizer=address
+
+  residue:
+    if: github.event.pull_request.draft != true && !inputs.groups
+    name: secrets left on the stack on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      # One machine for all compiler settings: waiting for more takes longer than the builds.
+      - run: python3 -I scripts/residue.py
+        env:
+          RESIDUE_OFFSETS: 1
+      # The oldest compiler makes larger frames than the pinned one.
+      - name: the same with the oldest supported Rust, in the settings with the largest frames
+        run: |
+          set -eu
+          RUSTUP_TOOLCHAIN=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
+          export RUSTUP_TOOLCHAIN
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          rustc --version
+          python3 -I scripts/residue.py "level 1" size "level z" "level z, fat LTO"
+        env:
+          RESIDUE_OFFSETS: 1
 
   miri:
     # Miri runs intrinsics but not assembly, so it covers x86_64: without AVX2, with it, and with
@@ -221,7 +246,7 @@ jobs:
     if: always()
     permissions:
       actions: read
-    needs: [constant-time, conformance, memory, miri, fuzz]
+    needs: [constant-time, conformance, memory, residue, miri, fuzz]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

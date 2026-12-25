@@ -117,46 +117,46 @@ is the `aes` crate 0.9.3, with CTR from the `ctr` crate 0.10.1 and IGE written o
 it is SHA-256 of the message and of up to three blocks more.
 
 <!-- benchmarks: written by scripts/bench-table.py -->
-Measured on 2026-12-25: the library as of commit `b87034f`, Rust 1.100.1, median of 3 passes,
-[run 51701064727](https://github.com/deknowny/rock-crypto/actions/runs/51701064727).
+Measured on 2026-12-25: the library as of commit `71f2fb5`, Rust 1.100.1, median of 3 passes,
+[run 51718298488](https://github.com/deknowny/rock-crypto/actions/runs/51718298488).
 
-| Primitive | vs | x86_64 Linux (AMD EPYC 9V45 96-Core Processor) | AArch64 Linux (Neoverse-V3) | Apple Silicon (Apple M1 (Virtual)) |
+| Primitive | vs | x86_64 Linux (AMD EPYC 7763 64-Core Processor) | AArch64 Linux (Neoverse-N2) | Apple Silicon (Apple M1 (Virtual)) |
 | --- | --- | ---: | ---: | ---: |
-| AES-128-GCM seal, 16 KiB | ring | 0.64× | 0.85× | 1.04× |
-| AES-256-GCM seal, 16 KiB | ring | 0.69× | 0.87× | 0.84× |
-| AES-256-CTR, 16 KiB | `aes`, `ctr` | 0.90× | 0.72× | 0.56× |
-| AES-256-IGE decrypt, 16 KiB | `aes` | 0.37× | 0.53× | 0.52× |
-| AES-256-IGE encrypt, 16 KiB | `aes` | 0.38× | 0.53× | 0.55× |
-| SHA-256, 16 KiB | ring | 1.00× | 1.02× | 1.07× |
-| SHA-512, 16 KiB | ring | 1.46× | 1.02× | 1.05× |
-| ChaCha20-Poly1305 seal, 64 B | ring | 1.32× | 1.13× | 1.24× |
-| ChaCha20-Poly1305 seal, 16 KiB | ring | 1.38× | 1.02× | 1.13× |
-| AES-256-CTR, 16 KiB | OpenSSL | 1.18× | 0.97× | 1.24× |
-| AES-256-IGE decrypt, 16 KiB | OpenSSL | 0.11× | 0.16× | 0.19× |
-| AES-256-IGE encrypt, 16 KiB | OpenSSL | 0.17× | 0.15× | 0.19× |
-| X25519 agree | ring | 1.19× | 1.26× | 1.11× |
-| Ed25519 sign | ring | 1.01× | 0.85× | 1.12× |
-| Ed25519 verify | ring | 1.33× | 1.26× | 1.22× |
-| P-256 ECDH agree | ring | 1.19× | 1.14× | 1.05× |
-| P-256 public key | ring | 1.30× | 1.22× | 1.15× |
-| ECDSA P-256 sign | ring | 1.31× | 1.22× | 1.24× |
-| ECDSA P-256 verify | ring | 1.11× | 1.01× | 0.98× |
-| P-384 ECDH agree | ring | 1.37× | 1.24× | 1.49× |
-| ECDSA P-384 verify | ring | 0.55× | 0.52× | 0.53× |
-| modexp 2048, secret exponent (DH/SRP) | OpenSSL | 1.04× | 1.11× | 1.11× |
-| modexp 2048, e=65537 (RSA public) | OpenSSL | 0.87× | 0.94× | 0.86× |
+| AES-128-GCM seal, 16 KiB | ring | 1.07× | 0.87× | 1.07× |
+| AES-256-GCM seal, 16 KiB | ring | 1.40× | 0.91× | 0.88× |
+| AES-256-CTR, 16 KiB | `aes`, `ctr` | 0.62× | 0.62× | 0.64× |
+| AES-256-IGE decrypt, 16 KiB | `aes` | 0.76× | 0.58× | 0.65× |
+| AES-256-IGE encrypt, 16 KiB | `aes` | 0.76× | 0.58× | 0.58× |
+| SHA-256, 16 KiB | ring | 1.00× | 1.02× | 1.02× |
+| SHA-512, 16 KiB | ring | 1.51× | 1.02× | 1.01× |
+| ChaCha20-Poly1305 seal, 64 B | ring | 1.42× | 1.41× | 1.29× |
+| ChaCha20-Poly1305 seal, 16 KiB | ring | 1.72× | 1.15× | 1.16× |
+| AES-256-CTR, 16 KiB | OpenSSL | 1.44× | 0.96× | 1.19× |
+| AES-256-IGE decrypt, 16 KiB | OpenSSL | 0.09× | 0.14× | 0.22× |
+| AES-256-IGE encrypt, 16 KiB | OpenSSL | 0.13× | 0.13× | 0.19× |
+| X25519 agree | ring | 1.13× | 1.19× | 0.94× |
+| Ed25519 sign | ring | 1.00× | 0.90× | 1.10× |
+| Ed25519 verify | ring | 1.28× | 1.23× | 1.15× |
+| P-256 ECDH agree | ring | 1.33× | 1.03× | 1.20× |
+| P-256 public key | ring | 1.50× | 1.25× | 1.12× |
+| ECDSA P-256 sign | ring | 1.48× | 1.24× | 1.10× |
+| ECDSA P-256 verify | ring | 1.21× | 0.94× | 1.10× |
+| P-384 ECDH agree | ring | 1.11× | 1.20× | 1.19× |
+| ECDSA P-384 verify | ring | 0.47× | 0.51× | 0.51× |
+| modexp 2048, secret exponent (DH/SRP) | OpenSSL | 1.35× | 1.12× | 1.29× |
+| modexp 2048, e=65537 (RSA public) | OpenSSL | 1.11× | 0.99× | 0.96× |
 
 The highest of the passes was above the lowest by this much, in the order of the columns:
-typically 2%, 0%, 26%; at most 11%, 1%, 150%.
+typically 1%, 0%, 17%; at most 2%, 2%, 67%.
 
 The same run in absolute numbers, 16 KiB:
 
 | Operation | x86_64 Linux | AArch64 Linux | Apple Silicon |
 | --- | ---: | ---: | ---: |
-| AES-128-GCM seal | 17.5 GB/s | 3.8 GB/s | 5.4 GB/s |
-| AES-256-GCM seal | 14.5 GB/s | 3.3 GB/s | 4.7 GB/s |
-| AES-256-IGE decrypt, then SHA-256 | 23.6 µs | 18.2 µs | 25.7 µs |
-| the same in one pass (`ige_decrypt_sha256`) | 15.6 µs | 9.9 µs | 17.8 µs |
+| AES-128-GCM seal | 7.4 GB/s | 4.0 GB/s | 5.8 GB/s |
+| AES-256-GCM seal | 5.0 GB/s | 3.4 GB/s | 4.2 GB/s |
+| AES-256-IGE decrypt, then SHA-256 | 29.2 µs | 17.2 µs | 28.2 µs |
+| the same in one pass (`ige_decrypt_sha256`) | 22.6 µs | 11.7 µs | 19.4 µs |
 <!-- end of benchmarks -->
 
 How to read it:
@@ -169,9 +169,10 @@ How to read it:
   measured time, on both sides.
 - The keys of `ring` for ECDH serve one agreement, so its times for the P-256 and P-384 agreement, the
   P-256 public key and X25519 include making a key.
-- The large gap to `aes` in IGE is a matter of its version: 0.9.3 is slower than 0.9.1 when it gets one
-  block at a time, as IGE must. Against 0.9.1, on one machine of each kind (Xeon 6975P-C, AArch64
-  Linux; 2026-12-25), IGE of 16 KiB took 0.84× and 0.70× its time, and CTR 0.64× and 0.94×.
+- The large gap to `aes` in IGE is in part a matter of its version: on some processors 0.9.3 is slower
+  than 0.9.1 when it gets one block at a time, as IGE must. Against 0.9.1 (2026-12-25), IGE of 16 KiB
+  took 0.84× its time and CTR 0.64× on a Xeon 6975P-C, 0.70× and 0.94× on AArch64 Linux. On an
+  older x86_64 processor, without VAES, both versions take the same time for IGE, and rock 0.6× of it.
 - OpenSSL's IGE does not use the AES instructions, so that gap says more about OpenSSL than about rock.
 - For modexp OpenSSL uses a constant-time exponent in the first row, as rock does, and a prepared
   modulus in the second; the modulus of rock is prepared in both.

@@ -59,6 +59,9 @@ Not audited; not published. Licensed under MIT OR Apache-2.0.
 - Fixed: copies of keys and shared secrets stayed on the stack after many operations.
 - The stack is also cleared after signing, public key derivation, DH, SRP and standalone ChaCha20,
   HChaCha20, Poly1305, HMAC and HKDF.
+- Keys of AES, AES-GCM and ML-KEM are made in place, loading a private key of ML-KEM, P-256 or P-384
+  clears the stack, and the wipes of the portable build end in `black_box`. The check for secrets on
+  the stack runs in up to 16 compiler settings.
 - A default build for big-endian AArch64 stops with an error: use the `portable` feature there.
 - Fixed: the time of P-256 and P-384 operations depended on the secret scalar in optimized builds.
 - Dual licence MIT OR Apache-2.0 (LICENSE-MIT, LICENSE-APACHE).

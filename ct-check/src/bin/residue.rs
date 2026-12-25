@@ -112,6 +112,18 @@ fn offsets(what: &str, stack: &[u8], secret: &[u8]) {
     }
 }
 
+/// Runs the operation below 512 unused bytes. [`copy_stack`] saves registers where the frame of the
+/// operation would start otherwise, and a copy of a secret there would not be found: with a direct call
+/// the search in `main` misses its own probe on x86_64 at `opt-level` 1, `s` and `z`. The saved registers
+/// take up to 56 bytes there and 160 on AArch64; the rest is a margin.
+#[inline(never)]
+fn run(operation: fn(&[u8], &mut Vec<u8>), input: &[u8], result: &mut Vec<u8>) {
+    let mut gap = [0u8; 512];
+    black_box(&mut gap);
+    operation(input, result);
+    black_box(&mut gap);
+}
+
 /// `operation` gets the secret and the place for its result, both on the heap.
 fn check(name: &str, secret: &[u8], operation: fn(&[u8], &mut Vec<u8>)) {
     check_part(name, secret, secret, operation);
@@ -124,7 +136,7 @@ fn check_part(name: &str, input: &[u8], part: &[u8], operation: fn(&[u8], &mut V
     let mut registers = Box::new([0u8; REGISTERS]);
     let mut result = Vec::with_capacity(4096);
     paint();
-    operation(input, &mut result);
+    run(operation, input, &mut result);
     copy_registers(&mut registers);
     copy_stack(&mut stack);
     let total = part.len() / 8;
@@ -141,24 +153,30 @@ fn check_part(name: &str, input: &[u8], part: &[u8], operation: fn(&[u8], &mut V
     offsets("result", &stack, &result);
 }
 
+/// What the clearing itself needs below its area: at most the return address of its call of `memset`.
+const RETURN_ADDRESS: usize = 8;
+
 /// Whether the stack that `operation` leaves overwritten reaches as deep as what it used: below a run
 /// of `cleared` zeros there may only be what the clearing itself needs. Unlike the search for secrets
 /// this does not depend on what the frames of one build happen to hold.
 ///
 /// What it does not see:
-/// - Up to 128 bytes directly below the zeros pass, whatever they hold: that is the allowance for the
-///   clearing itself.
+/// - The [`RETURN_ADDRESS`] directly below the zeros passes, whatever it holds.
 /// - Stack counts as used only from 16 consecutive bytes without the paint, 0xa5. Shorter writes
 ///   below that are missed.
-/// - Dropping a key writes to the upper end of the cleared stack again, so `cleared` is 1 KiB less
-///   than what the crate clears. A constant in the crate could shrink by that much unnoticed, as long
-///   as it still covers what this build uses.
+/// - `cleared` is less than what the crate clears, because dropping a key writes to the upper end of
+///   the area again: by 1 KiB for ML-KEM, key setups and P-256 and P-384, by 512 bytes for loading a
+///   P-256 or P-384 key. Sealing and opening have areas of 1 to 3 KiB, of which 512 bytes are asked
+///   for. A constant in the crate could shrink by the difference unnoticed, as long as it still covers
+///   what this build uses.
 fn check_depth(name: &str, input: &[u8], cleared: usize, operation: fn(&[u8], &mut Vec<u8>)) {
     let operation = black_box(operation);
     let mut stack = vec![0u8; DEPTH];
-    let mut result = Vec::with_capacity(4096);
+    // The input is also the message of the operations that work in place.
+    let mut result = Vec::with_capacity(8192);
+    result.extend_from_slice(input);
     paint();
-    operation(input, &mut result);
+    run(operation, input, &mut result);
     copy_stack(&mut stack);
     // The deepest byte comes first. On x86_64 functions with large frames, as here for the copy,
     // write eight zeros to every page, which do not count.
@@ -179,7 +197,7 @@ fn check_depth(name: &str, input: &[u8], cleared: usize, operation: fn(&[u8], &m
         Some(below) => println!("{name}: {total} bytes of stack, {below} below the cleared ones"),
         None => println!("{name}: {total} bytes of stack, no cleared run of {cleared} bytes"),
     }
-    if below.is_none_or(|below| below > 128) {
+    if below.is_none_or(|below| below > RETURN_ADDRESS) {
         FAILED.store(true, Ordering::Relaxed);
     }
 }
@@ -199,6 +217,19 @@ fn print_cpu() {
         is_x86_feature_detected!("avx512vl"),
         is_x86_feature_detected!("avx512bw"),
         is_x86_feature_detected!("avx512ifma"),
+    );
+    #[cfg(target_arch = "x86_64")]
+    println!(
+        "AES-GCM kernels: {}",
+        if cfg!(feature = "portable") {
+            "portable"
+        } else if !is_x86_feature_detected!("vaes") || !is_x86_feature_detected!("vpclmulqdq") {
+            "128 bits"
+        } else if is_x86_feature_detected!("avx512f") && is_x86_feature_detected!("avx512bw") {
+            "512, 256 and 128 bits"
+        } else {
+            "256 and 128 bits"
+        }
     );
 }
 
@@ -307,7 +338,7 @@ fn main() {
     let probe = secret(32);
     let mut stack = vec![0u8; DEPTH];
     paint();
-    black_box(leaves_a_copy as fn(&[u8], &mut Vec<u8>))(&probe, &mut Vec::new());
+    run(black_box(leaves_a_copy), &probe, &mut Vec::new());
     copy_stack(&mut stack);
     assert_eq!(pieces(&stack, &probe), 4, "the search finds nothing");
 
@@ -348,6 +379,41 @@ fn main() {
         let algorithm = &ecdsa::ECDSA_P384_SHA384_FIXED_SIGNING;
         black_box(&ecdsa::SigningKey::from_private_key(algorithm, s));
     });
+    // A key made from bytes, alone: the scalar multiplication could overwrite what that leaves.
+    macro_rules! nist {
+        ($curve:ident, $len:literal, $algorithm:ident) => {{
+            static PEER: OnceLock<ecdh::$curve::PublicKey> = OnceLock::new();
+            PEER.get_or_init(|| {
+                let key = ecdh::$curve::PrivateKey::from_bytes(&[0x77; $len]);
+                key.unwrap().public_key()
+            });
+            let load: fn(&[u8], &mut Vec<u8>) = |s, _| {
+                black_box(&ecdh::$curve::PrivateKey::from_slice(s));
+            };
+            let name = concat!(stringify!($curve), " load");
+            check(name, &secret($len), load);
+            check_depth(name, &secret($len), 512, load);
+            let operations: [(&str, fn(&[u8], &mut Vec<u8>)); 3] = [
+                (concat!(stringify!($curve), " public key"), |s, _| {
+                    let key = ecdh::$curve::PrivateKey::from_slice(s);
+                    black_box(key.as_ref().unwrap().public_key());
+                }),
+                (concat!(stringify!($curve), " agree"), |s, _| {
+                    let key = ecdh::$curve::PrivateKey::from_slice(s);
+                    black_box(&key.as_ref().unwrap().agree(PEER.get().unwrap()));
+                }),
+                (concat!(stringify!($curve), " signing key"), |s, _| {
+                    let algorithm = &ecdsa::$algorithm;
+                    black_box(&ecdsa::SigningKey::from_private_key(algorithm, s));
+                }),
+            ];
+            for (name, operation) in operations {
+                check_depth(name, &secret($len), 7 * 1024, operation);
+            }
+        }};
+    }
+    nist!(p256, 32, ECDSA_P256_SHA256_FIXED_SIGNING);
+    nist!(p384, 48, ECDSA_P384_SHA384_FIXED_SIGNING);
     // The key is the hash of the seed: the scalar, of which the ends are changed, and the prefix.
     let seed = secret(32);
     let mut hash = Sha512::new();
@@ -381,6 +447,30 @@ fn main() {
     // The encapsulation key and its hash in the middle are public.
     let part = [&expanded[..1152], &expanded[expanded.len() - 32..]].concat();
     check_part("mlkem decapsulate", &expanded, &part, |s, out| {
+        let key = mlkem::DecapsulationKey::from_bytes(s);
+        let shared = key.as_ref().unwrap().decapsulate(CIPHERTEXT.get().unwrap());
+        out.extend_from_slice(shared.as_ref().unwrap().as_bytes());
+    });
+    // The message is as secret as what follows from it.
+    static ENCAPSULATION_KEY: OnceLock<mlkem::EncapsulationKey> = OnceLock::new();
+    ENCAPSULATION_KEY.get_or_init(|| ek);
+    fn encapsulate(m: &[u8], out: &mut Vec<u8>) {
+        let key = ENCAPSULATION_KEY.get().unwrap();
+        let result = key.encapsulate(m.try_into().unwrap());
+        out.extend_from_slice(result.1.as_bytes());
+    }
+    check("mlkem encapsulate", &secret(32), encapsulate);
+    // Alone: decapsulation could overwrite what loading leaves.
+    fn load(s: &[u8], _: &mut Vec<u8>) {
+        black_box(&mlkem::DecapsulationKey::from_bytes(s));
+    }
+    check_part("mlkem load", &expanded, &part, load);
+    check_depth("mlkem load", &expanded, 15 * 1024, load);
+    check_depth("mlkem encapsulate", &secret(32), 15 * 1024, encapsulate);
+    check_depth("mlkem generate", &secret(64), 15 * 1024, |s, _| {
+        black_box(&mlkem::generate(s.try_into().unwrap()));
+    });
+    check_depth("mlkem decapsulate", &expanded, 15 * 1024, |s, out| {
         let key = mlkem::DecapsulationKey::from_bytes(s);
         let shared = key.as_ref().unwrap().decapsulate(CIPHERTEXT.get().unwrap());
         out.extend_from_slice(shared.as_ref().unwrap().as_bytes());
@@ -582,8 +672,29 @@ fn main() {
     let both = [&key[..], &with_limbs(&block[..32])[..]].concat();
     let with_hash_key = with_hash_key(&key);
     let with_message_key = with_message_key(&key);
+    // The key is made before the stack is painted, because its setup uses and clears more than the
+    // operations. Nothing runs after the clearing here.
+    static GCM: OnceLock<aes_gcm::Aes256Gcm> = OnceLock::new();
+    GCM.get_or_init(|| aes_gcm::Aes256Gcm::from_slice(&key).unwrap());
     for len in LENGTHS {
         LEN.store(len, Ordering::Relaxed);
+        let seal: fn(&[u8], &mut Vec<u8>) = |_, out| {
+            let gcm = GCM.get().unwrap();
+            let _ = black_box(&gcm.seal_in_place_detached(&[1; 12], b"aad", out));
+        };
+        let open: fn(&[u8], &mut Vec<u8>) = |_, out| {
+            let tag = aes_gcm::Tag([0; 16]);
+            let gcm = GCM.get().unwrap();
+            let _ = black_box(&gcm.open_in_place_detached(&[1; 12], b"aad", out, &tag));
+        };
+        for (name, operation) in [("seal", seal), ("open", open)] {
+            check_depth(
+                &format!("aes256gcm {name} {len}"),
+                &[7; 4096][..len],
+                512,
+                operation,
+            );
+        }
         check_part(
             &format!("aes256gcm seal {len}"),
             &key,

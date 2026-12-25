@@ -125,7 +125,8 @@ data operand independent timing.
   in debug builds).
 - Shared secret = canonical big-endian affine `x` (SP 800-56A `Z`).
   Private key, shared secret, scalar limb copies and intermediate points
-  are wiped (best effort).
+  are wiped (best effort). The stack below is overwritten after the check of a new
+  private key too, not only after the scalar multiplications.
 - Vectors: ring `agreement_tests.txt` (RFC 5903, NIST CAVP KAS ECC CDH 25
   per curve, malformed encodings, NIST KAS validity failures), Wycheproof
   `ecdh_secp{256,384}r1_ecpoint_test.json` (355 / 790 cases, every outcome

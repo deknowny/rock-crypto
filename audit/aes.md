@@ -120,7 +120,9 @@ public offsets.
 - The stack is overwritten after every operation on more than one block; `ct-check`
   (`residue`) looks for the key there after each mode.
 - Not wiped: vector registers, the stack after a single block, values moved by the compiler or the
-  caller, and caller-owned keys/IVs/data. `residue` finds no key after a single block either.
+  caller, and caller-owned keys/IVs/data. The hardware kernels for a single block (`encrypt_one`,
+  `decrypt_one`) load each round key when its round needs it, so none is on the stack, and
+  `residue` finds none there.
 
 ## Tests
 
