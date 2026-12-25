@@ -94,6 +94,13 @@ every kernel.
 | EPYC 9V45, AVX-512VL, before | 0.98 / 0.98 | 1.02 / 1.03 | 0.94 / 0.92 | 0.91 / 0.90 |
 | EPYC 7763, AVX2, before | 1.14 / 1.15 | 1.17 / 1.20 | 1.03 / 1.17 | 1.02 / 1.01 |
 
+The sizes that are weakest against ring:
+
+| | 128 B | 576 B |
+| --- | --- | --- |
+| Neoverse N2, NEON only | 1.20 / 1.23 | 0.99 / 0.86 |
+| EPYC 7763, AVX2 | 1.04 / 1.04 | 1.22 / 1.09 |
+
 The draft had four instructions more per block in the authenticator. The rows marked "before" are from the code before the changes of that
 day for short messages. No Xeon was measured after them. The changes are:
 
@@ -155,9 +162,15 @@ from a build of the checks. What proves what:
 | SVE2 | where the machine has it | not possible | where the machine has it | by hand |
 
 Valgrind can run neither AVX-512 nor SVE2. For these two there is the statistical timing test `timing -- chacha` in the manual
-workflow: random keys and messages against fixed ones, at 64, 320, 1350 and 4096 bytes. On 2026-12-25 the largest
-difference of the means was 0.17 ns with AVX-512VL (Xeon 6975P-C) and 0.08 ns with SVE2 (Neoverse N2). No
-|t| over all but the slowest 5 % of the samples was above 2.5, against 2.0 for two equal inputs. That is weaker than Memcheck. What
+workflow: random keys and messages against fixed ones, at 64, 320, 1350 and 4096 bytes. On 2026-12-25, over all but the slowest 5 % of the samples:
+
+| | Largest difference of the means | Largest \|t\| | Largest \|t\| for two equal inputs |
+| --- | --- | --- | --- |
+| AVX-512VL, EPYC 9V45, run [51756025596](https://github.com/deknowny/rock-crypto/actions/runs/51756025596) | 0.41 ns (opening 4096 bytes, \|t\| 2.36) | 3.24 (sealing 64, 0.04 ns), 3.13 (sealing 1350, 0.22 ns) | 1.98 |
+| SVE2, Neoverse N2, run [51757016062](https://github.com/deknowny/rock-crypto/actions/runs/51757016062) | 0.08 ns (opening 320) | 2.14 (sealing 4096, 0.07 ns) | 2.09 |
+
+Over the faster half of the samples the largest |t| was 3.81 with AVX-512VL (opening 64 bytes, 0.04 ns) and 3.13 for two equal inputs.
+That is weaker than Memcheck. What
 supports it: both kernels are the same Rust code as their neighbours, `keystream` and the loops around it, and differ only in
 the rotation, `VPROLD` or `XAR`, by a constant.
 

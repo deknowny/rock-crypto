@@ -195,7 +195,9 @@ jobs:
           export RUSTUP_TOOLCHAIN
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
           rustc --version
-          python3 -I scripts/residue.py "level 1" size "level z" "level z, fat LTO"
+          # The area for one block with NEON has the smallest margin, and this machine would use SVE2.
+          if [ "$(uname -m)" = aarch64 ]; then set -- "neon5, level z, fat LTO"; else set --; fi
+          python3 -I scripts/residue.py "level 1" size "level z" "level z, fat LTO" "$@"
         env:
           RESIDUE_OFFSETS: 1
 
