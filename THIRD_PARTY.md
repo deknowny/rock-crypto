@@ -22,28 +22,26 @@
 > DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT
 > OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-## Poly1305 (`src/poly1305/portable.rs`, `src/poly1305/wide.rs`)
-
-The five 26-bit limbs, the order of loads and the final reduction follow
-[poly1305-donna](https://github.com/floodyberry/poly1305-donna) by Andrew Moon, which its author
-placed in the public domain (or MIT, at the user's choice). `audit/poly1305.md` lists what is shared.
-The 44/44/42-bit limb split of `wide.rs` is the one of its 64-bit version; the two-block step with
-`r^2` is written for rock.
-
-Copies of that code in other libraries were read as well, at the commits named under ChaCha20:
-`crypto/poly1305/poly1305.c` of ring and AWS-LC (Copyright (c) 2014, Google Inc.; ISC, text below),
-`crypto/poly1305/poly1305.cc` of BoringSSL (Copyright 2014 The BoringSSL Authors; Apache-2.0) and
-`crypto/poly1305/poly1305.c` of OpenSSL (Copyright 2015-2025 The OpenSSL Project Authors; Apache-2.0).
-
 ## ML-KEM number-theoretic transform (`src/mlkem/mod.rs`)
 
 `montgomery_reduce`, `fqmul`, `barrett_reduce` and the lazy reduction plan of the two transforms
 follow the Kyber reference implementation, [pq-crystals/kyber](https://github.com/pq-crystals/kyber),
 which its authors offer under CC0 1.0 or Apache-2.0, at the user's choice. rock uses it under CC0.
 
-## ChaCha20 (`src/chacha20/`)
+## Test vectors
 
-The AArch64 kernels in `src/chacha20/asm/aarch64/*.s` were written for rock after and while studying other
+Files in `tests/data/` keep their own licences, listed in `tests/data/README.md`.
+
+## Code in the history of this repository
+
+ChaCha20, Poly1305 and the AEADs made of them were written anew on 2026-12-24 and 2026-12-25 from RFC 8439 and the
+XChaCha draft, without a look at other implementations or at the former code; `audit/chacha20-rfc.md` and `audit/poly1305-rfc.md`
+list the sources. The present code therefore takes nothing from the projects below. The former code was never part of a
+release, but it is in the history of this repository up to that change, and these notes belong to it.
+
+### Former ChaCha20 (`src/chacha20/`)
+
+Its AArch64 kernels, `src/chacha20/asm/aarch64/*.s`, were written for rock after and while studying other
 implementations, so they are not an independent design. Taken from them as ideas: one or two scalar blocks
 interleaved with four or six NEON blocks, the 512-byte loop of `xor8.s` with six NEON and two scalar blocks and an
 in-frame tail block, rotation by 8 bits with `tbl`, constants kept in registers between groups, and the transposition
@@ -95,6 +93,15 @@ The ISC licence of `src/aead/chacha.rs` (ring) and `crypto/chacha/chacha.c` (AWS
 > OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
 > CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
-## Test vectors
+### Former Poly1305 (`src/poly1305/portable.rs`, `src/poly1305/wide.rs`)
 
-Files in `tests/data/` keep their own licences, listed in `tests/data/README.md`.
+The five 26-bit limbs, the order of loads and the final reduction follow
+[poly1305-donna](https://github.com/floodyberry/poly1305-donna) by Andrew Moon, which its author
+placed in the public domain (or MIT, at the user's choice). `audit/poly1305.md` lists what is shared.
+The 44/44/42-bit limb split of `wide.rs` is the one of its 64-bit version; the two-block step with
+`r^2` is written for rock.
+
+Copies of that code in other libraries were read as well, at the commits named under ChaCha20:
+`crypto/poly1305/poly1305.c` of ring and AWS-LC (Copyright (c) 2014, Google Inc.; ISC, text below),
+`crypto/poly1305/poly1305.cc` of BoringSSL (Copyright 2014 The BoringSSL Authors; Apache-2.0) and
+`crypto/poly1305/poly1305.c` of OpenSSL (Copyright 2015-2025 The OpenSSL Project Authors; Apache-2.0).

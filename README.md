@@ -46,7 +46,7 @@ primitive are in `audit/*.md`.
 | `blake3` | BLAKE3: hash, keyed hash, key derivation | portable | for short inputs; the designers' vectors |
 | `sha2` | SHA-224, SHA-256, SHA-384, SHA-512 | portable, AArch64 SHA2/SHA512 instructions, x86_64 SHA extensions (SHA-224/256) | |
 | `hmac`, `hkdf` | HMAC, HKDF (RFC 2104, RFC 5869) | generic over `hash::Hash` | constant-time tag check |
-| `chacha20` | ChaCha20 (RFC 8439) | portable, AArch64 NEON, x86_64 SIMD | |
+| `chacha20` | ChaCha20 (RFC 8439) | portable, AArch64 NEON and SVE2, x86_64 AVX2 and AVX-512VL | |
 | `poly1305` | Poly1305 (RFC 8439) | portable | |
 | `aead` | ChaCha20-Poly1305, XChaCha20-Poly1305, AES-128/256-GCM | composes the above; GHASH on AArch64 PMULL and x86_64 PCLMULQDQ, else constant-time portable (BearSSL ctmul64 construction) | zeroes output on failure |
 | `aes` | AES-128/256 block, IGE, CTR (seekable), CBC | bitsliced constant-time portable, AArch64 AES instructions, x86_64 AES-NI | IGE decryption can hash the plaintext with SHA-256 in the same pass |
@@ -232,21 +232,14 @@ this is no proof. Earlier versions had a dependence of the time of P-256 and P-3
 
 ### Poly1305
 
-Portable safe Rust: 44-bit limbs on 64-bit targets (`src/poly1305/wide.rs`), 26-bit limbs elsewhere
-(`src/poly1305/portable.rs`). There is no assembly backend.
+Portable safe Rust with the accumulator in the words of the machine: two of 64 bits (`src/poly1305/wide.rs`) or four of
+32 bits (`src/poly1305/narrow.rs`). There is no assembly backend: next to the vector kernels of ChaCha20 it runs on the integer
+units, which are free. See `audit/poly1305-rfc.md`.
 
-See `audit/poly1305.md`.
+### ChaCha20
 
-### ChaCha20 Backend Policy
-
-ChaCha20 currently provides an RFC 8439 portable implementation and an AArch64
-NEON assembly backend (naked functions) when default `asm` is enabled. Rust owns counter
-overflow checks, tail handling, and key zeroization; the AArch64 backend
-processes complete 4-block groups in assembly and falls back to the portable
-block function for the public-length tail. Portable-only builds use the safe
-Rust backend.
-
-See `audit/chacha20.md`.
+A portable kernel, and vector kernels in Rust intrinsics for AVX2, AVX-512VL, NEON and SVE2, chosen at run time. On
+x86_64 without AVX2 the portable code runs. See `audit/chacha20-rfc.md`.
 
 ### SHA-2, HMAC, HKDF, ChaCha20-Poly1305
 
@@ -254,10 +247,9 @@ See `audit/chacha20.md`.
 default `asm`, kernels using the ARMv8 SHA-256 and SHA-512 instructions.
 Dispatch uses runtime detection with `std` and target features without it.
 `hmac` and `hkdf` are generic over the
-sealed `hash::Hash` trait. `aead::chacha20poly1305` composes the existing
-ChaCha20 and Poly1305 primitives (RFC 8439), verifies tags in constant time and
-zeroes the buffer on authentication failure. On AArch64 and x86_64 with AVX2 long
-messages go through one kernel that computes both.
+sealed `hash::Hash` trait. `aead::chacha20poly1305` (RFC 8439)
+verifies tags in constant time and zeroes the buffer on authentication failure. Long messages are encrypted and
+authenticated in one pass.
 
 See `audit/sha2.md`, `audit/hmac.md`, and `audit/aead.md`. Third-party test
 vectors and their licences are listed in `tests/data/README.md`.

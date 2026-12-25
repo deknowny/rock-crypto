@@ -25,7 +25,7 @@ availability. NEON must be enabled before dispatch can use SIMD or crypto kernel
 The dispatch code neither reads secret inputs nor buffers secret state.
 The only other dispatch input is public length. The existing per-kernel
 zeroization and constant-time analysis applies independently of the feature
-source. See [AES](aes.md), [ChaCha20](chacha20.md), [Poly1305](poly1305.md)
+source. See [AES](aes.md), [ChaCha20](chacha20-rfc.md), [Poly1305](poly1305-rfc.md)
 and [SHA-2](sha2.md).
 
 ## Optimized code review
