@@ -32,11 +32,11 @@ pub(crate) enum Width {
     Zmm,
 }
 
-/// Powers of the POLYVAL key, little-endian bytes, the highest first: `powers[j]` is
-/// `H^(16 - j)`, so any consecutive ones can be loaded together for consecutive blocks.
-/// `folds[j]` is that power XOR itself with the halves swapped, the middle operand of
-/// Karatsuba's method. The first eight are zero, and not used, without `VAES`. Wiped on drop. The order of the fields is fixed, so that every power is
-/// aligned for SSE operands and no wider load crosses a cache line.
+/// Powers of the POLYVAL key, little-endian bytes, the highest first: `powers[j]` is `H^(16 - j)`,
+/// so any consecutive ones can be loaded together for consecutive blocks. `folds[j]` is that power
+/// XOR itself with the halves swapped, the middle operand of Karatsuba's method. The first eight
+/// are zero, and not used, without `VAES`. Wiped on drop. The order of the fields is fixed, so that
+/// every power is aligned for SSE operands and no wider load crosses a cache line.
 #[derive(Clone)]
 #[repr(C, align(64))]
 pub(crate) struct Key {
@@ -184,15 +184,15 @@ impl Acc {
         );
     }
 
+    /// The product is `hi x^128 + m x^64 + lo` with the Karatsuba middle part `m`. Each fold
+    /// multiplies the lower half of its input by `FOLD` and adds the input with its halves swapped.
+    /// The lower half of `lo + (m << 64)` is that of `lo`, so `m` changes only the swapped part of
+    /// the first fold: `m_lo` in its lower half. Adding all of `m` there instead also puts `m_hi`
+    /// in the upper half, which the second fold moves to the lower half of the result without
+    /// multiplying it, where the `m_hi` of `hi + (m >> 64)` was. The tests compare this with the
+    /// portable code.
     #[inline]
     #[target_feature(enable = "pclmulqdq,ssse3")]
-    ///
-    /// The product is `hi x^128 + m x^64 + lo` with the Karatsuba middle part `m`. Each fold multiplies
-    /// the lower half of its input by `FOLD` and adds the input with its halves swapped. The lower half
-    /// of `lo + (m << 64)` is that of `lo`, so `m` changes only the swapped part of the first fold:
-    /// `m_lo` in its lower half. Adding all of `m` there instead also puts `m_hi` in the upper half,
-    /// which the second fold moves to the lower half of the result without multiplying it, where the
-    /// `m_hi` of `hi + (m >> 64)` was. The tests compare this with the portable code.
     pub(crate) fn reduce(self) -> __m128i {
         let mid = _mm_xor_si128(self.mid, _mm_xor_si128(self.lo, self.hi));
         let fold = _mm_set_epi64x(0, FOLD);

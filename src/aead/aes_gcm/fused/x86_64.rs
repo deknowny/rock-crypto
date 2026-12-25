@@ -27,21 +27,23 @@ use crate::aes::RoundKeys;
 /// Registers of blocks that go through the AES rounds together, of any width.
 const LANES: usize = 8;
 
-/// The byte order of [`reverse`] for both halves of a register, aligned for the operand of `PSHUFB`.
+/// The byte order of [`reverse`] for both halves of a register, aligned for the operand of
+/// `PSHUFB`.
 #[repr(align(32))]
 struct Order([[u8; 16]; 2]);
 
 static REVERSE: Order = Order([[15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0]; 2]);
 
-/// The register of ciphertext that is multiplied in a middle round, or `LANES` for none: one in each of
-/// the rounds 1 to 8, also for AES-256, where spreading them over 13 rounds measured the same.
+/// The register of ciphertext that is multiplied in a middle round, or `LANES` for none: one in
+/// each of the rounds 1 to 8, also for AES-256, where spreading them over 13 rounds measured the
+/// same.
 const fn product(round: usize) -> usize {
     if round <= LANES { round - 1 } else { LANES }
 }
 
-/// One round for eight registers in an `asm!` block, with instructions for GHASH in the middle. From
-/// intrinsics the compiler makes code that takes one register after the other through all rounds, in
-/// which nearly every instruction waits for the one before.
+/// One round for eight registers in an `asm!` block, with instructions for GHASH in the middle.
+/// From intrinsics the compiler makes code that takes one register after the other through all
+/// rounds, in which nearly every instruction waits for the one before.
 macro_rules! round128 {
     ($x:ident, $keys:ident, $round:expr, [$($line:literal),* $(,)?], [$($operands:tt)*]) => {
         asm!(
@@ -340,9 +342,9 @@ fn groups128<const R: usize, const OPEN: bool>(
         middle_rounds!(R, ROUND, {
             if const { product(ROUND) == 0 } {
                 let first = y;
-                // SAFETY: reads the round key, the register with the number `product` of `source`, `powers`
-                // and `folds`, arrays of eight, the last two aligned as `Key` is, and 16 bytes of
-                // `REVERSE`. The caller has the features.
+                // SAFETY: reads the round key, the register with the number `product` of `source`,
+                // `powers` and `folds`, arrays of eight, the last two aligned as `Key` is, and 16
+                // bytes of `REVERSE`. The caller has the features.
                 unsafe {
                     round128!(x, round_keys, ROUND, [
                         "movdqu {a}, [{source} + {at}]",
@@ -473,8 +475,9 @@ fn groups256<const R: usize, const OPEN: bool>(
         middle_rounds!(R, ROUND, {
             if const { product(ROUND) == 0 } {
                 let first = _mm256_zextsi128_si256(y);
-                // SAFETY: reads the round key, the register with the number `product` of `source`, `powers`
-                // and `folds`, arrays of eight, and 32 bytes of `REVERSE`. The caller has the features.
+                // SAFETY: reads the round key, the register with the number `product` of `source`,
+                // `powers` and `folds`, arrays of eight, and 32 bytes of `REVERSE`. The caller has
+                // the features.
                 unsafe {
                     round256!(x, round_keys, ROUND, [
                         "vmovdqu {a}, [{source} + {at}]",
