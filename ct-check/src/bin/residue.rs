@@ -369,7 +369,29 @@ const POLY_CLEARED: usize = 512;
 const X86_64: bool = cfg!(target_arch = "x86_64");
 const SHORT_LEN: usize = if X86_64 { 320 } else { 64 };
 const SHORT_CLEARED: usize = if X86_64 { 2048 } else { 1024 };
+/// Up to 256 bytes if [`xar`].
+const XAR_CLEARED: usize = 2304;
 const LONG_CLEARED: usize = 3584;
+
+/// Whether the library takes its kernel with `XAR` of the SHA-3 extension: the same choice as that of `Best` in
+/// `src/chacha20/aarch64.rs`.
+#[cfg(target_arch = "aarch64")]
+fn xar() -> bool {
+    let forced = cfg!(rock_check_only_kernel = "xar");
+    let hidden = cfg!(any(
+        feature = "portable",
+        rock_check_only_kernel = "neon5",
+        rock_check_only_kernel = "neon8"
+    ));
+    let preferred =
+        cfg!(target_vendor = "apple") && !std::arch::is_aarch64_feature_detected!("sve2");
+    !hidden && (forced || preferred) && std::arch::is_aarch64_feature_detected!("sha3")
+}
+
+#[cfg(not(target_arch = "aarch64"))]
+fn xar() -> bool {
+    false
+}
 
 type Operation = fn(&[u8], &mut Vec<u8>);
 
@@ -416,6 +438,8 @@ fn chacha_depths() {
         let message = secret(len);
         let cleared = if len <= SHORT_LEN {
             SHORT_CLEARED
+        } else if len <= 256 && xar() {
+            XAR_CLEARED
         } else {
             LONG_CLEARED
         };

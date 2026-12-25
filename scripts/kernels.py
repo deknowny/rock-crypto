@@ -7,7 +7,17 @@ with every width of registers, see `Key::empty` in src/aead/aes_gcm/ghash/x86_64
 """
 import os, pathlib, platform, subprocess, sys
 
-FEATURES = pathlib.Path("/proc/cpuinfo").read_text().split()
+
+def features():
+    """What the CPU has, by the names of Linux; on macOS only the one that a kernel of ChaCha20 needs."""
+    if platform.system() == "Darwin":
+        command = ["sysctl", "-n", "hw.optional.arm.FEAT_SHA3"]
+        shown = subprocess.run(command, capture_output=True, text=True).stdout
+        return ["sha3"] if shown.strip() == "1" else []
+    return pathlib.Path("/proc/cpuinfo").read_text().split()
+
+
+FEATURES = features()
 # For each value of `rock_check_only_kernel`: the CPU features that it needs, and what the test
 # `kernels_under_test` has to find, the kernel that is used and all that are compared.
 # For each value of `rock_gcm_width` the same with `gcm_width_under_test`.
@@ -25,6 +35,7 @@ else:
     KERNELS = {
         "neon5": ([], "neon5 of scalar neon4 neon5 neon8"),
         "neon8": ([], "neon8 of scalar neon4 neon5 neon8"),
+        "xar": (["sha3"], "xar of scalar neon4 neon5 neon8"),
         "sve2": (["sve2"], "sve2 of scalar neon4 neon5 neon8 sve2"),
     }
     WIDTHS = {}

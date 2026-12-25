@@ -51,7 +51,8 @@ sha2 = "0.10"
 level = "warn"
 check-cfg = [
     'cfg(rock_gcm_width, values("xmm", "ymm"))',
-    'cfg(rock_check_only_kernel, values("scalar", "avx2", "avx512vl", "neon5", "neon8", "sve2"))',
+    'cfg(rock_check_only_kernel, values("scalar", "avx2", "avx512vl", "neon5", "neon8", "xar", "sve2"))',
+    'cfg(rock_check_only_no_xar)',
     'cfg(rock_check_only_stack_use)',
 ]
 

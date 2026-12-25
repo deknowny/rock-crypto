@@ -117,46 +117,46 @@ is the `aes` crate 0.9.3, with CTR from the `ctr` crate 0.10.1 and IGE written o
 it is SHA-256 of the message and of up to three blocks more.
 
 <!-- benchmarks: written by scripts/bench-table.py -->
-Measured on 2026-12-25: the library as of commit `994e937`, Rust 1.100.1, median of 3 passes,
-run [51791871004](https://github.com/deknowny/rock-crypto/actions/runs/51791871004).
+Measured on 2026-12-25: the library as of commit `575623c`, Rust 1.100.1, median of 3 passes,
+runs [51850922292](https://github.com/deknowny/rock-crypto/actions/runs/51850922292), [51856610170](https://github.com/deknowny/rock-crypto/actions/runs/51856610170).
 
 | Primitive | vs | x86_64 Linux, AVX-512 (AMD EPYC 9V45 96-Core Processor) | x86_64 Linux, AVX2 (AMD EPYC 7763 64-Core Processor) | AArch64 Linux (Neoverse-V3) | Apple Silicon (Apple M1 (Virtual)) |
 | --- | --- | ---: | ---: | ---: | ---: |
-| AES-128-GCM seal, 16 KiB | ring | 0.58× | 0.93× | 0.85× | 1.05× |
-| AES-256-GCM seal, 16 KiB | ring | 0.60× | 0.95× | 0.87× | 0.93× |
-| AES-256-CTR, 16 KiB | `aes`, `ctr` | 0.84× | 0.63× | 0.71× | 0.57× |
-| AES-256-IGE decrypt, 16 KiB | `aes` | 0.38× | 0.76× | 0.53× | 0.55× |
-| AES-256-IGE encrypt, 16 KiB | `aes` | 0.38× | 0.76× | 0.53× | 0.59× |
-| SHA-256, 16 KiB | ring | 1.00× | 1.00× | 1.02× | 1.02× |
-| SHA-512, 16 KiB | ring | 1.46× | 1.51× | 1.01× | 1.00× |
-| ChaCha20-Poly1305 seal, 64 B | ring | 0.81× | 0.94× | 0.74× | 0.87× |
-| ChaCha20-Poly1305 seal, 16 KiB | ring | 0.77× | 0.96× | 0.57× | 0.76× |
-| AES-256-CTR, 16 KiB | OpenSSL | 1.16× | 1.44× | 0.97× | 1.07× |
-| AES-256-IGE decrypt, 16 KiB | OpenSSL | 0.11× | 0.09× | 0.16× | 0.22× |
-| AES-256-IGE encrypt, 16 KiB | OpenSSL | 0.17× | 0.13× | 0.15× | 0.20× |
-| X25519 agree | ring | 1.17× | 1.13× | 1.25× | 0.99× |
-| Ed25519 sign | ring | 1.01× | 1.00× | 0.85× | 1.19× |
-| Ed25519 verify | ring | 1.01× | 1.30× | 1.26× | 1.02× |
-| P-256 ECDH agree | ring | 1.20× | 1.33× | 1.12× | 1.09× |
-| P-256 public key | ring | 1.30× | 1.51× | 1.24× | 1.12× |
-| ECDSA P-256 sign | ring | 1.30× | 1.48× | 1.24× | 1.05× |
-| ECDSA P-256 verify | ring | 1.10× | 1.20× | 1.01× | 0.94× |
-| P-384 ECDH agree | ring | 1.32× | 1.14× | 1.24× | 1.15× |
-| ECDSA P-384 verify | ring | 0.55× | 0.48× | 0.52× | 0.52× |
-| modexp 2048, secret exponent (DH/SRP) | OpenSSL | 1.05× | 1.35× | 1.11× | 1.09× |
-| modexp 2048, e=65537 (RSA public) | OpenSSL | 0.84× | 1.10× | 0.94× | 0.91× |
+| AES-128-GCM seal, 16 KiB | ring | 0.59× | 0.93× | 0.85× | 0.94× |
+| AES-256-GCM seal, 16 KiB | ring | 0.62× | 0.95× | 0.87× | 0.94× |
+| AES-256-CTR, 16 KiB | `aes`, `ctr` | 0.89× | 0.63× | 0.71× | 0.59× |
+| AES-256-IGE decrypt, 16 KiB | `aes` | 0.38× | 0.76× | 0.53× | 0.58× |
+| AES-256-IGE encrypt, 16 KiB | `aes` | 0.38× | 0.76× | 0.53× | 0.57× |
+| SHA-256, 16 KiB | ring | 1.01× | 1.00× | 1.02× | 0.99× |
+| SHA-512, 16 KiB | ring | 1.45× | 1.52× | 1.02× | 1.05× |
+| ChaCha20-Poly1305 seal, 64 B | ring | 0.79× | 0.93× | 0.72× | 0.89× |
+| ChaCha20-Poly1305 seal, 16 KiB | ring | 0.79× | 0.96× | 0.57× | 0.78× |
+| AES-256-CTR, 16 KiB | OpenSSL | 1.18× | 1.44× | 0.97× | 1.08× |
+| AES-256-IGE decrypt, 16 KiB | OpenSSL | 0.11× | 0.09× | 0.16× | 0.20× |
+| AES-256-IGE encrypt, 16 KiB | OpenSSL | 0.17× | 0.13× | 0.15× | 0.19× |
+| X25519 agree | ring | 1.18× | 1.14× | 1.25× | 1.06× |
+| Ed25519 sign | ring | 1.03× | 1.00× | 0.85× | 1.10× |
+| Ed25519 verify | ring | 1.30× | 1.30× | 1.25× | 1.32× |
+| P-256 ECDH agree | ring | 1.18× | 1.33× | 1.14× | 0.96× |
+| P-256 public key | ring | 1.29× | 1.49× | 1.22× | 1.25× |
+| ECDSA P-256 sign | ring | 1.31× | 1.46× | 1.22× | 1.09× |
+| ECDSA P-256 verify | ring | 1.10× | 1.20× | 1.00× | 0.97× |
+| P-384 ECDH agree | ring | 1.30× | 1.14× | 1.24× | 1.15× |
+| ECDSA P-384 verify | ring | 0.55× | 0.48× | 0.52× | 0.48× |
+| modexp 2048, secret exponent (DH/SRP) | OpenSSL | 1.06× | 1.35× | 1.11× | 1.16× |
+| modexp 2048, e=65537 (RSA public) | OpenSSL | 0.87× | 1.11× | 0.94× | 0.97× |
 
 The highest of the passes was above the lowest by this much, in the order of the columns:
-typically 3%, 0%, 0%, 15%; at most 20%, 5%, 1%, 418%.
+typically 3%, 1%, 0%, 12%; at most 8%, 4%, 2%, 55%.
 
 The same in absolute numbers, 16 KiB:
 
 | Operation | x86_64 Linux, AVX-512 | x86_64 Linux, AVX2 | AArch64 Linux | Apple Silicon |
 | --- | ---: | ---: | ---: | ---: |
-| AES-128-GCM seal | 20.6 GB/s | 8.5 GB/s | 3.8 GB/s | 5.8 GB/s |
-| AES-256-GCM seal | 17.3 GB/s | 7.4 GB/s | 3.3 GB/s | 5.2 GB/s |
-| AES-256-IGE decrypt, then SHA-256 | 22.8 µs | 29.2 µs | 18.2 µs | 25.0 µs |
-| the same in one pass (`ige_decrypt_sha256`) | 15.1 µs | 22.5 µs | 9.9 µs | 17.0 µs |
+| AES-128-GCM seal | 19.7 GB/s | 8.5 GB/s | 3.8 GB/s | 6.1 GB/s |
+| AES-256-GCM seal | 16.5 GB/s | 7.4 GB/s | 3.3 GB/s | 5.7 GB/s |
+| AES-256-IGE decrypt, then SHA-256 | 22.9 µs | 29.2 µs | 18.2 µs | 24.2 µs |
+| the same in one pass (`ige_decrypt_sha256`) | 15.3 µs | 22.5 µs | 9.9 µs | 19.2 µs |
 <!-- end of benchmarks -->
 
 How to read it:
@@ -220,8 +220,10 @@ gone (1 or less). An earlier signal in X25519 and Ed25519 on AArch64 came from t
 prepared the two classes with different memory operations.
 
 The row for ChaCha20-Poly1305 compares wrong tags, on the code before the changes for short messages of that day. The present code was tested with
-classes of keys and messages, sealing and opening 64 to 4096 bytes: 3.8 (4.2) on x86_64, 2.4 (2.1) on AArch64 Linux and 3.6 (2.2) on Apple Silicon
-(runs 51794340116, 51794343109 and 51792333294).
+classes of keys and messages, sealing and opening 64 to 4096 bytes: 3.8 (4.2) on x86_64, 2.4 (2.1) on AArch64 Linux and 4.2 (2.3) on Apple Silicon
+(runs 51794340116, 51794343109 and 51843943457). Repeats on Apple Silicon with more samples reached 7.6 for sealing 320 bytes and,
+in another run, 11.7 for two equal inputs. Ten repeats compared with each other showed no dependence on the input for that length
+(run 51852712422, see `audit/chacha20-rfc.md`).
 
 The 6.9 of the P-256 agreement on x86_64 came with one order of two fixed values and did not repeat in
 two more runs (2.2 or less with the same values). With five other seeds and four times as many

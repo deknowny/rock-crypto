@@ -21,7 +21,7 @@ libc = "0.2"
 
 [lints.rust.unexpected_cfgs]
 level = "warn"
-check-cfg = ['cfg(rock_gcm_width, values("xmm", "ymm"))']
+check-cfg = ['cfg(rock_gcm_width, values("xmm", "ymm"))', 'cfg(rock_check_only_kernel, values("neon5", "neon8", "xar"))']
 
 [profile.release]
 debug = "line-tables-only"

@@ -52,9 +52,19 @@ if platform.machine() == "x86_64":
 if platform.machine() == "x86_64":
     KERNELS = {"scalar": "", "avx2": "avx2", "avx512vl": "avx512vl"}
 else:
-    KERNELS = {"neon5": "", "neon8": "", "sve2": "sve2"}
-CPU = pathlib.Path("/proc/cpuinfo")
-FEATURES = CPU.read_text().split() if CPU.exists() else []
+    KERNELS = {"neon5": "", "neon8": "", "xar": "sha3", "sve2": "sve2"}
+
+
+def features():
+    """What the CPU has, by the names of Linux; on macOS only the one that a kernel of ChaCha20 needs."""
+    if platform.system() == "Darwin":
+        command = ["sysctl", "-n", "hw.optional.arm.FEAT_SHA3"]
+        shown = subprocess.run(command, capture_output=True, text=True).stdout
+        return ["sha3"] if shown.strip() == "1" else []
+    return pathlib.Path("/proc/cpuinfo").read_text().split()
+
+
+FEATURES = features()
 for kernel, feature in KERNELS.items():
     if feature and feature not in FEATURES:
         print(f"::warning::residue: this CPU has no {feature}, the kernel is not checked", flush=True)
