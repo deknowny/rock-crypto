@@ -44,6 +44,14 @@ pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 ring = "=0.17.14"
 sha2 = "0.10"
 
+# Set by the checks alone, see src/cpu.rs.
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = [
+    'cfg(rock_check_only_kernel, values("scalar", "avx2", "avx512vl", "neon5", "neon8", "sve2"))',
+    'cfg(rock_check_only_stack_use)',
+]
+
 [[bench]]
 name = "aes128_cbc_bindings"
 required-features = ["nightly-bench"]

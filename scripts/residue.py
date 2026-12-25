@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""Runs ct-check's `residue` for every compiler setting: which secrets an operation leaves on the stack
+depends on what the compiler inlines and copies.
+
+    python3 -I scripts/residue.py [SETTING...]
+
+The builds run side by side, each in a target directory of its own and at most `BUILDS` at once, so
+that a small machine has enough memory. The programs then run one after the other. All settings are
+reported, also when one fails.
+
+The kernels of ChaCha20 have settings of their own: a machine would only run the best that it has.
+"""
+import concurrent.futures, os, pathlib, platform, subprocess, sys
+
+CRATE = pathlib.Path(__file__).resolve().parent.parent / "ct-check"
+BUILDS = 3
+PORTABLE = ["--no-default-features", "--features", "portable"]
+# Name, optimization level, codegen units, link-time optimization, options (or `--cfg` and a kernel).
+SETTINGS = [
+    ("default", "3", "16", "false", []),
+    ("one unit", "3", "1", "false", []),
+    ("256 units", "3", "256", "false", []),
+    ("fat LTO", "3", "1", "fat", []),
+    ("size", "s", "16", "false", []),
+    ("portable", "3", "16", "false", PORTABLE),
+    ("portable, fat LTO", "3", "1", "fat", PORTABLE),
+]
+# The values of `rock_check_only_kernel` (src/cpu.rs) and what the CPU needs for them.
+if platform.machine() == "x86_64":
+    KERNELS = {"scalar": "", "avx2": "avx2", "avx512vl": "avx512vl"}
+else:
+    KERNELS = {"neon5": "", "neon8": "", "sve2": "sve2"}
+CPU = pathlib.Path("/proc/cpuinfo")
+FEATURES = CPU.read_text().split() if CPU.exists() else []
+for kernel, feature in KERNELS.items():
+    if feature and feature not in FEATURES:
+        print(f"::warning::residue: this CPU has no {feature}, the kernel is not checked", flush=True)
+        continue
+    for level in "13sz":
+        SETTINGS.append((f"{kernel}, level {level}", level, "16", "false", ["--cfg", kernel]))
+
+
+def target(name):
+    return CRATE / "target" / "residue" / name.replace(",", "").replace(" ", "-")
+
+
+def build(setting):
+    name, level, units, lto, options = setting
+    profile = {"OPT_LEVEL": level, "CODEGEN_UNITS": units, "LTO": lto}
+    env = os.environ | {f"CARGO_PROFILE_RELEASE_{key}": value for key, value in profile.items()}
+    if options[:1] == ["--cfg"]:
+        env["RUSTFLAGS"] = f'--cfg rock_check_only_kernel="{options[1]}"'
+        options = []
+    command = ["cargo", "build", "--quiet", "--release", "--jobs", "2", "--bin", "residue"]
+    command += ["--target-dir", str(target(name)), *options]
+    return subprocess.run(command, cwd=CRATE, env=env, capture_output=True, text=True)
+
+
+def main():
+    settings = [setting for setting in SETTINGS if setting[0] in sys.argv[1:] or len(sys.argv) == 1]
+    if not settings:
+        sys.exit(f"settings: {'; '.join(name for name, *_ in SETTINGS)}")
+    # Installs the toolchain where it is missing, which several builds must not do at once.
+    subprocess.run(["cargo", "--version"], cwd=CRATE, check=True)
+    with concurrent.futures.ThreadPoolExecutor(BUILDS) as pool:
+        builds = list(pool.map(build, settings))
+    failed = []
+    for (name, *_), built in zip(settings, builds):
+        print(f"== {name}", flush=True)
+        if built.returncode != 0:
+            print(built.stderr)
+            failed.append(name)
+            continue
+        code = subprocess.run([target(name) / "release" / "residue"], stderr=subprocess.STDOUT).returncode
+        print(f"exit code {code}")
+        if code != 0:
+            failed.append(name)
+    print(f"failed: {'; '.join(failed) or 'none'}")
+    sys.exit(bool(failed))
+
+
+main()

@@ -12,10 +12,12 @@
 //!
 //! - A `(key, nonce)` pair must never be used to seal two different
 //!   messages; reuse reveals the XOR of plaintexts and permits forgeries.
-//! - [`Key::open_in_place_detached`] may decrypt long messages while it
-//!   authenticates them. It compares tags with [`crate::constant_time_eq`] and
-//!   on failure zeroes the whole buffer before it returns, so no plaintext and
-//!   no unauthenticated ciphertext is left for the caller.
+//! - [`Key::open_in_place_detached`] compares tags with [`crate::constant_time_eq`]. Messages of
+//!   up to 256 bytes, and messages of any length on a CPU without a vector kernel, are decrypted
+//!   only after the right tag was found. A longer one is decrypted while it is authenticated,
+//!   so its plaintext is in the buffer before the comparison. In both cases a wrong tag zeroes the
+//!   whole buffer before the function returns: neither plaintext nor unauthenticated ciphertext
+//!   is left for the caller.
 //! - Lengths of the AAD and payload are public. Payloads are limited to
 //!   [`MAX_IN_OUT_LEN`] bytes by the 32-bit block counter.
 //! - The key is best-effort zeroized on drop; the per-message Poly1305 key
@@ -78,13 +80,11 @@ impl Key {
         aad: &[u8],
         in_out: &mut [u8],
     ) -> Result<Tag, Error> {
-        check_len(in_out)?;
-        if in_out.len() <= SHORT_LEN {
-            let _clear = zeroize::ClearStack::<SHORT_STACK>;
-            return Ok(Tag(crypt::<false>(self, &nonce, aad, in_out)));
-        }
+        check_len(in_out.len() as u64)?;
+        let mut tag = Tag([0; TAG_LEN]);
         let _clear = zeroize::ClearStack::<WORK_STACK>;
-        Ok(Tag(crypt::<false>(self, &nonce, aad, in_out)))
+        crypt::<false>(self, &nonce, aad, in_out, &mut tag.0);
+        Ok(tag)
     }
 
     /// Verifies `tag` over `aad` and the ciphertext in `in_out` and decrypts in
@@ -94,10 +94,10 @@ impl Key {
     /// nor ciphertext is left in it. On [`Error::TooLong`] the buffer is left
     /// unchanged (the length is public and no authentication was attempted).
     ///
-    /// A long message may be decrypted in `in_out` before `tag` is checked. If
-    /// other code can read that memory while this function runs (shared memory,
-    /// a file mapping), it can see plaintext that has not been authenticated;
-    /// open a private copy instead.
+    /// A message of more than 256 bytes may be decrypted in `in_out` before `tag` is compared; a
+    /// shorter one never is. If other code can read that memory while this function runs (shared
+    /// memory, a file mapping), it can see plaintext that has not been authenticated; open a
+    /// private copy instead.
     pub fn open_in_place_detached(
         &self,
         nonce: Nonce,
@@ -105,13 +105,9 @@ impl Key {
         in_out: &mut [u8],
         tag: &Tag,
     ) -> Result<(), Error> {
-        check_len(in_out)?;
-        if in_out.len() <= SHORT_LEN {
-            let _clear = zeroize::ClearStack::<SHORT_STACK>;
-            return self.open_checked(&nonce, aad, in_out, tag);
-        }
+        check_len(in_out.len() as u64)?;
         let _clear = zeroize::ClearStack::<WORK_STACK>;
-        self.open_checked(&nonce, aad, in_out, tag)
+        self.open_checked(&nonce, aad, in_out, *tag)
     }
 
     #[inline(never)]
@@ -120,13 +116,9 @@ impl Key {
         nonce: &Nonce,
         aad: &[u8],
         in_out: &mut [u8],
-        tag: &Tag,
+        mut tag: Tag,
     ) -> Result<(), Error> {
-        // Until the comparison the plaintext stays inside this function.
-        let mut expected = crypt::<true>(self, nonce, aad, in_out);
-        let ok = crate::constant_time_eq(&expected, &tag.0);
-        zeroize::bytes(&mut expected);
-        if !ok {
+        if !crypt::<true>(self, nonce, aad, in_out, &mut tag.0) {
             in_out.fill(0);
             return Err(Error::AuthenticationFailed);
         }
@@ -135,54 +127,61 @@ impl Key {
 }
 
 /// Stack that sealing and opening use, overwritten afterwards.
-const WORK_STACK: usize = 4096;
-
-/// Messages up to this length need only [`SHORT_STACK`].
-const SHORT_LEN: usize = 5 * chacha20::BLOCK_LEN;
-
-/// The same as [`WORK_STACK`] for short messages. On x86_64 they have a kernel of their own, and
-/// clearing more would be a good part of its time.
-const SHORT_STACK: usize = if cfg!(target_arch = "x86_64") {
-    1536
+const WORK_STACK: usize = if cfg!(rock_check_only_stack_use) {
+    128
 } else {
-    WORK_STACK
+    4096
 };
 
-fn check_len(in_out: &[u8]) -> Result<(), Error> {
-    if in_out.len() as u64 > MAX_IN_OUT_LEN {
+/// Whether the block counter suffices for `len` bytes.
+fn check_len(len: u64) -> Result<(), Error> {
+    if len > MAX_IN_OUT_LEN {
         return Err(Error::TooLong);
     }
     Ok(())
 }
 
-/// Encrypts (`OPEN = false`) or decrypts `in_out` and returns the tag over `aad` and the
-/// ciphertext. The caller has checked the length.
+/// Encrypts `in_out`, writes the tag to `tag` and returns `true`, or with `OPEN` decrypts `in_out` and
+/// returns whether `tag` was right. If it was not, what `in_out` has is unspecified.
 #[inline(never)]
 fn crypt<const OPEN: bool>(
     key: &Key,
     nonce: &Nonce,
     aad: &[u8],
     in_out: &mut [u8],
-) -> [u8; TAG_LEN] {
+    tag: &mut [u8; TAG_LEN],
+) -> bool {
     #[cfg(all(
         feature = "asm",
         not(feature = "portable"),
         any(target_arch = "aarch64", target_arch = "x86_64")
     ))]
-    if let Some(tag) = fused::crypt::<OPEN>(key, nonce, aad, in_out) {
-        return tag;
+    if let Some(done) = fused::crypt::<OPEN>(key, nonce, aad, in_out, tag) {
+        return done;
     }
-    two_passes::<OPEN>(key, nonce, aad, in_out)
+    two_passes::<OPEN>(key, nonce, aad, in_out, tag)
 }
 
-/// The construction of RFC 8439, section 2.8, one step after the other.
+/// The end of [`crypt`], with the tag that the message should have.
+#[inline(always)]
+fn give_or_compare<const OPEN: bool>(right: &[u8; TAG_LEN], tag: &mut [u8; TAG_LEN]) -> bool {
+    if OPEN {
+        return crate::constant_time_eq(right, tag);
+    }
+    *tag = *right;
+    true
+}
+
+/// The text of RFC 8439, section 2.8, as it stands: one primitive after the other. Opening decrypts
+/// only what has the right tag.
 #[inline(never)]
 fn two_passes<const OPEN: bool>(
     key: &Key,
     nonce: &Nonce,
     aad: &[u8],
     in_out: &mut [u8],
-) -> [u8; TAG_LEN] {
+    tag: &mut [u8; TAG_LEN],
+) -> bool {
     let mut state = chacha20::initial_state(&key.0, 0, nonce.as_bytes());
     let mut first = [0; chacha20::BLOCK_LEN];
     chacha20::portable::block(&state, &mut first);
@@ -192,19 +191,20 @@ fn two_passes<const OPEN: bool>(
     };
     state[12] = 1;
 
-    mac.padded(aad);
-    if OPEN {
-        mac.padded(in_out);
-    }
-    chacha20::portable::xor(&state, in_out);
     if !OPEN {
-        mac.padded(in_out);
+        chacha20::portable::xor(&state, in_out);
     }
+    mac.padded(aad);
+    mac.padded(in_out);
     mac.blocks(&[length_block(aad, in_out)]);
-    mac.tag()
+    let done = give_or_compare::<OPEN>(&mac.tag(), tag);
+    if OPEN && done {
+        chacha20::portable::xor(&state, in_out);
+    }
+    done
 }
 
-/// The lengths in bytes as two little-endian numbers.
+/// The last block that is authenticated: both lengths in bytes.
 #[inline(always)]
 fn length_block(aad: &[u8], in_out: &[u8]) -> [u8; 16] {
     (aad.len() as u128 | (in_out.len() as u128) << 64).to_le_bytes()

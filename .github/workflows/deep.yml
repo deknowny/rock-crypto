@@ -67,7 +67,16 @@ jobs:
           check portable 3 16 false "" --no-default-features --features portable
           if [ "$(uname -m)" = x86_64 ]; then
             check x86-64-v3 3 16 false "-C target-cpu=x86-64-v3"
+            kernels="scalar avx2"
+          else
+            kernels="neon5 neon8"
           fi
+          # Valgrind has neither AVX-512 nor SVE2, so these are the ChaCha20 kernels that it can run.
+          for kernel in $kernels; do
+            for level in 1 3 s z; do
+              check "$kernel-level-$level" $level 16 false "--cfg rock_check_only_kernel=\"$kernel\""
+            done
+          done
           echo "failed:${failed:- none}"
           test -z "$failed"
 
@@ -152,16 +161,30 @@ jobs:
         with:
           persist-credentials: false
       - run: cargo run --release --bin memory
-      - name: secrets left on the stack
-        env:
-          RESIDUE_OFFSETS: 1
-        run: cargo run --release --bin residue
       - run: cargo run --release --bin memory --no-default-features --features portable
       - run: rustup toolchain install "$NIGHTLY" --profile minimal
       - name: AddressSanitizer
         run: cargo "+$NIGHTLY" run --release --target "$(uname -m)-unknown-linux-gnu" --bin memory
         env:
           RUSTFLAGS: -Zsanitizer=address
+
+  residue:
+    if: github.event.pull_request.draft != true && !inputs.groups
+    name: secrets left on the stack on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      # One machine for all compiler settings: waiting for more takes longer than the builds.
+      - run: python3 -I scripts/residue.py
+        env:
+          RESIDUE_OFFSETS: 1
 
   miri:
     # Miri runs intrinsics but not assembly, so it covers x86_64: without AVX2, with it, and with
@@ -221,7 +244,7 @@ jobs:
     if: always()
     permissions:
       actions: read
-    needs: [constant-time, conformance, memory, miri, fuzz]
+    needs: [constant-time, conformance, memory, residue, miri, fuzz]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

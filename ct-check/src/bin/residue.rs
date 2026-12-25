@@ -24,7 +24,9 @@ const REGISTERS: usize = 32 * 16;
 
 static FAILED: AtomicBool = AtomicBool::new(false);
 
-const LENGTHS: [usize; 12] = [0, 16, 100, 127, 128, 255, 256, 300, 511, 512, 1350, 3001];
+const LENGTHS: [usize; 18] = [
+    0, 16, 65, 100, 127, 128, 200, 255, 256, 300, 320, 321, 511, 512, 577, 1100, 1350, 3001,
+];
 /// The length for the operation, which cannot capture it.
 static LEN: AtomicUsize = AtomicUsize::new(0);
 
@@ -91,9 +93,12 @@ fn holds(window: &[u8], piece: &[u8]) -> bool {
 
 /// How many 8-byte pieces of `secret` are present in `memory`.
 fn pieces(memory: &[u8], secret: &[u8]) -> usize {
+    // Most of the stack still has the paint, and the keystream of a message is a long secret.
+    let written = |window: &&[u8]| window.iter().any(|&byte| byte != 0xa5);
+    let windows: Vec<&[u8]> = memory.windows(8).filter(written).collect();
     secret
         .chunks_exact(8)
-        .filter(|piece| memory.windows(8).any(|window| holds(window, piece)))
+        .filter(|piece| windows.iter().any(|window| holds(window, piece)))
         .count()
 }
 
@@ -112,6 +117,16 @@ fn offsets(what: &str, stack: &[u8], secret: &[u8]) {
     }
 }
 
+/// Runs the operation below 512 unused bytes. [`copy_stack`] saves registers where the frame of the
+/// operation would start otherwise, and a copy of a secret there would not be found.
+#[inline(never)]
+fn run(operation: fn(&[u8], &mut Vec<u8>), input: &[u8], result: &mut Vec<u8>) {
+    let mut gap = [0u8; 512];
+    black_box(&mut gap);
+    operation(input, result);
+    black_box(&mut gap);
+}
+
 /// `operation` gets the secret and the place for its result, both on the heap.
 fn check(name: &str, secret: &[u8], operation: fn(&[u8], &mut Vec<u8>)) {
     check_part(name, secret, secret, operation);
@@ -124,7 +139,7 @@ fn check_part(name: &str, input: &[u8], part: &[u8], operation: fn(&[u8], &mut V
     let mut registers = Box::new([0u8; REGISTERS]);
     let mut result = Vec::with_capacity(4096);
     paint();
-    operation(input, &mut result);
+    run(operation, input, &mut result);
     copy_registers(&mut registers);
     copy_stack(&mut stack);
     let total = part.len() / 8;
@@ -139,6 +154,69 @@ fn check_part(name: &str, input: &[u8], part: &[u8], operation: fn(&[u8], &mut V
     }
     offsets("secret", &stack, part);
     offsets("result", &stack, &result);
+}
+
+/// Whether the stack that `operation` leaves overwritten reaches as deep as what it used: below a run
+/// of `cleared` zeros there may only be what the clearing itself needs. Unlike the search for secrets
+/// this does not depend on what the frames of one build happen to hold.
+///
+/// What it does not see:
+/// - Up to 128 bytes directly below the zeros pass, whatever they hold: that is the allowance for the
+///   clearing itself.
+/// - Stack counts as used only from 16 consecutive bytes without the paint, 0xa5. Shorter writes
+///   below that are missed.
+/// - Dropping a key writes to the upper end of the cleared stack again, so `cleared` is 1 KiB less
+///   than what the crate clears. A constant in the crate could shrink by that much unnoticed, as long
+///   as it still covers what this build uses.
+fn check_depth(name: &str, input: &[u8], cleared: usize, operation: fn(&[u8], &mut Vec<u8>)) {
+    let operation = black_box(operation);
+    let mut stack = vec![0u8; DEPTH];
+    // The input is also the message of the operations that work in place.
+    let mut result = Vec::with_capacity(8192);
+    result.extend_from_slice(input);
+    paint();
+    run(operation, input, &mut result);
+    copy_stack(&mut stack);
+    // The deepest byte comes first. On x86_64 functions with large frames, as here for the copy,
+    // write eight zeros to every page, which do not count.
+    let used = stack.windows(16).position(|bytes| !bytes.contains(&0xa5));
+    let used = used.unwrap_or(DEPTH);
+    let mut at = None;
+    let mut zeros = 0;
+    for (index, &byte) in stack.iter().enumerate().skip(used) {
+        zeros = if byte == 0 { zeros + 1 } else { 0 };
+        if zeros == cleared {
+            at = Some(index + 1 - zeros);
+            break;
+        }
+    }
+    let total = DEPTH - used;
+    let below = at.map(|at| at - used);
+    match below {
+        Some(below) => println!("{name}: {total} bytes of stack, {below} below the cleared ones"),
+        None => println!("{name}: {total} bytes of stack, no cleared run of {cleared} bytes"),
+    }
+    if below.is_none_or(|below| below > 128) {
+        FAILED.store(true, Ordering::Relaxed);
+    }
+}
+
+/// The code that runs, and with it the stack that is used, depends on the CPU.
+fn print_cpu() {
+    let info = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
+    let line = |start: &str| info.lines().find(|line| line.starts_with(start));
+    if let Some(name) = line("model name").or(line("CPU part")) {
+        println!("{name}");
+    }
+    #[cfg(target_arch = "x86_64")]
+    println!(
+        "avx2 {}, vaes {}, avx512vl {}, avx512bw {}, avx512ifma {}",
+        is_x86_feature_detected!("avx2"),
+        is_x86_feature_detected!("vaes"),
+        is_x86_feature_detected!("avx512vl"),
+        is_x86_feature_detected!("avx512bw"),
+        is_x86_feature_detected!("avx512ifma"),
+    );
 }
 
 /// Distinct bytes everywhere, so that a match is not a coincidence.
@@ -244,12 +322,116 @@ fn with_message_key(key: &[u8]) -> Vec<u8> {
     [key, &message_key, &with_limbs(&block[..32])].concat()
 }
 
+/// The keystream for `len` bytes from the counter 1 on. One byte of plaintext reveals as much of it, so it
+/// is as secret as the message.
+fn keystream(key: &[u8], nonce: [u8; 12], len: usize) -> Vec<u8> {
+    let blocks = 1..=len.div_ceil(64) as u32;
+    let mut out: Vec<u8> = blocks
+        .flat_map(|counter| chacha20::keystream_block(HeapKey(key), counter, nonce))
+        .collect();
+    out.truncate(len);
+    out
+}
+
+/// What ChaCha20 and Poly1305 clear, less the KiB of [`check_depth`]; Poly1305 clears only 512 bytes.
+const CHACHA_CLEARED: usize = 3072;
+const POLY_CLEARED: usize = 256;
+
+type Operation = fn(&[u8], &mut Vec<u8>);
+
+/// Operations of ChaCha20-Poly1305 on the message in `out`. The keys of [`HeapKey`] are not used up here.
+const AEAD: [(&str, Operation); 4] = [
+    ("chacha20poly1305 seal", |s, out| {
+        let key = chapoly::Key::copy_from_slice(&s[..32]);
+        let nonce = chapoly::Nonce::new([1; 12]);
+        let _ = black_box(
+            &key.as_ref()
+                .unwrap()
+                .seal_in_place_detached(nonce, b"aad", out),
+        );
+    }),
+    ("chacha20poly1305 open", |s, out| {
+        let key = chapoly::Key::copy_from_slice(&s[..32]);
+        let nonce = chapoly::Nonce::new([1; 12]);
+        let tag = chapoly::Tag::new([0; 16]);
+        let _ = black_box(
+            &key.as_ref()
+                .unwrap()
+                .open_in_place_detached(nonce, b"aad", out, &tag),
+        );
+    }),
+    ("xchacha20poly1305 seal", |s, out| {
+        let key = xchapoly::Key::copy_from_slice(&s[..32]);
+        let _ = black_box(
+            &key.as_ref()
+                .unwrap()
+                .seal_in_place_detached(&[1; 24], b"aad", out),
+        );
+    }),
+    ("xchacha20poly1305 open", |s, out| {
+        let key = xchapoly::Key::copy_from_slice(&s[..32]);
+        let tag = xchapoly::Tag::new([0; 16]);
+        let key = key.as_ref().unwrap();
+        let _ = black_box(&key.open_in_place_detached(&[1; 24], b"aad", out, &tag));
+    }),
+];
+
+/// How deep ChaCha20 and Poly1305 clear. The message has 32 bytes for the key at its start.
+fn chacha_depths() {
+    for len in LENGTHS.into_iter().filter(|&len| len >= 32) {
+        let message = secret(len);
+        for (name, operation) in AEAD {
+            check_depth(
+                &format!("{name} {len}"),
+                &message,
+                CHACHA_CLEARED,
+                operation,
+            );
+        }
+        check_depth(
+            &format!("chacha20 {len}"),
+            &message,
+            CHACHA_CLEARED,
+            |s, out| {
+                let done = chacha20::apply_keystream(HeapKey(&s[..32]), [1; 12], 1, out);
+                let _ = black_box(&done);
+            },
+        );
+        check_depth(
+            &format!("poly1305 sign {len}"),
+            &message,
+            POLY_CLEARED,
+            |s, _| {
+                black_box(poly1305::sign(HeapKey(&s[..32]), s));
+            },
+        );
+    }
+    check_depth(
+        "chacha20 keystream block",
+        &secret(32),
+        CHACHA_CLEARED,
+        |s, _| {
+            black_box(&chacha20::keystream_block(HeapKey(s), 1, [1; 12]));
+        },
+    );
+    check_depth("hchacha20", &secret(32), CHACHA_CLEARED, |s, _| {
+        black_box(&chacha20::hchacha20(s.try_into().unwrap(), &[1; 16]));
+    });
+}
+
 fn main() {
+    print_cpu();
+    if std::env::var_os("RESIDUE_STACK_USE").is_some() {
+        // For a build that clears almost nothing, `--cfg rock_check_only_stack_use`: the first number is
+        // what the operation itself used, with 512 bytes for `run`. This judges nothing.
+        chacha_depths();
+        return;
+    }
     // The search itself has to work.
     let probe = secret(32);
     let mut stack = vec![0u8; DEPTH];
     paint();
-    black_box(leaves_a_copy as fn(&[u8], &mut Vec<u8>))(&probe, &mut Vec::new());
+    run(black_box(leaves_a_copy), &probe, &mut Vec::new());
     copy_stack(&mut stack);
     assert_eq!(pieces(&stack, &probe), 4, "the search finds nothing");
 
@@ -290,6 +472,41 @@ fn main() {
         let algorithm = &ecdsa::ECDSA_P384_SHA384_FIXED_SIGNING;
         black_box(&ecdsa::SigningKey::from_private_key(algorithm, s));
     });
+    // A key made from bytes, alone: the scalar multiplication could overwrite what that leaves.
+    macro_rules! nist {
+        ($curve:ident, $len:literal, $algorithm:ident) => {{
+            static PEER: OnceLock<ecdh::$curve::PublicKey> = OnceLock::new();
+            PEER.get_or_init(|| {
+                let key = ecdh::$curve::PrivateKey::from_bytes(&[0x77; $len]);
+                key.unwrap().public_key()
+            });
+            let load: fn(&[u8], &mut Vec<u8>) = |s, _| {
+                black_box(&ecdh::$curve::PrivateKey::from_slice(s));
+            };
+            let name = concat!(stringify!($curve), " load");
+            check(name, &secret($len), load);
+            check_depth(name, &secret($len), 512, load);
+            let operations: [(&str, fn(&[u8], &mut Vec<u8>)); 3] = [
+                (concat!(stringify!($curve), " public key"), |s, _| {
+                    let key = ecdh::$curve::PrivateKey::from_slice(s);
+                    black_box(key.as_ref().unwrap().public_key());
+                }),
+                (concat!(stringify!($curve), " agree"), |s, _| {
+                    let key = ecdh::$curve::PrivateKey::from_slice(s);
+                    black_box(&key.as_ref().unwrap().agree(PEER.get().unwrap()));
+                }),
+                (concat!(stringify!($curve), " signing key"), |s, _| {
+                    let algorithm = &ecdsa::$algorithm;
+                    black_box(&ecdsa::SigningKey::from_private_key(algorithm, s));
+                }),
+            ];
+            for (name, operation) in operations {
+                check_depth(name, &secret($len), 7 * 1024, operation);
+            }
+        }};
+    }
+    nist!(p256, 32, ECDSA_P256_SHA256_FIXED_SIGNING);
+    nist!(p384, 48, ECDSA_P384_SHA384_FIXED_SIGNING);
     // The key is the hash of the seed: the scalar, of which the ends are changed, and the prefix.
     let seed = secret(32);
     let mut hash = Sha512::new();
@@ -323,6 +540,30 @@ fn main() {
     // The encapsulation key and its hash in the middle are public.
     let part = [&expanded[..1152], &expanded[expanded.len() - 32..]].concat();
     check_part("mlkem decapsulate", &expanded, &part, |s, out| {
+        let key = mlkem::DecapsulationKey::from_bytes(s);
+        let shared = key.as_ref().unwrap().decapsulate(CIPHERTEXT.get().unwrap());
+        out.extend_from_slice(shared.as_ref().unwrap().as_bytes());
+    });
+    // The message is as secret as what follows from it.
+    static ENCAPSULATION_KEY: OnceLock<mlkem::EncapsulationKey> = OnceLock::new();
+    ENCAPSULATION_KEY.get_or_init(|| ek);
+    fn encapsulate(m: &[u8], out: &mut Vec<u8>) {
+        let key = ENCAPSULATION_KEY.get().unwrap();
+        let result = key.encapsulate(m.try_into().unwrap());
+        out.extend_from_slice(result.1.as_bytes());
+    }
+    check("mlkem encapsulate", &secret(32), encapsulate);
+    // Alone: decapsulation could overwrite what loading leaves.
+    fn load(s: &[u8], _: &mut Vec<u8>) {
+        black_box(&mlkem::DecapsulationKey::from_bytes(s));
+    }
+    check_part("mlkem load", &expanded, &part, load);
+    check_depth("mlkem load", &expanded, 15 * 1024, load);
+    check_depth("mlkem encapsulate", &secret(32), 15 * 1024, encapsulate);
+    check_depth("mlkem generate", &secret(64), 15 * 1024, |s, _| {
+        black_box(&mlkem::generate(s.try_into().unwrap()));
+    });
+    check_depth("mlkem decapsulate", &expanded, 15 * 1024, |s, out| {
         let key = mlkem::DecapsulationKey::from_bytes(s);
         let shared = key.as_ref().unwrap().decapsulate(CIPHERTEXT.get().unwrap());
         out.extend_from_slice(shared.as_ref().unwrap().as_bytes());
@@ -373,9 +614,15 @@ fn main() {
         black_box(chacha20::hchacha20(s.try_into().unwrap(), &[1; 16]));
     });
     let key = secret(32);
-    check_part("poly1305 sign", &key, &with_limbs(&key), |s, _| {
-        black_box(poly1305::sign(HeapKey(s), &[7; 100]));
-    });
+    chacha_depths();
+    for len in [0, 16, 100, 1000] {
+        LEN.store(len, Ordering::Relaxed);
+        let name = format!("poly1305 sign {len}");
+        check_part(&name, &key, &with_limbs(&key), |s, _| {
+            let message = &[7; 1000][..LEN.load(Ordering::Relaxed)];
+            black_box(poly1305::sign(HeapKey(s), message));
+        });
+    }
     check_part(
         "poly1305 context dropped",
         &key,
@@ -428,6 +675,29 @@ fn main() {
         let prk = hkdf::Prk::<Sha256>::from_secret(s);
         prk.expand(&[b"info"], out).unwrap();
     });
+    // Only the key setup: a longer operation could overwrite what it leaves.
+    macro_rules! key_setup {
+        ($key:ty, $len:literal, $cleared:expr, $secrets:expr) => {
+            let operations: [(&str, fn(&[u8], &mut Vec<u8>)); 2] = [
+                ("new", |s, _| {
+                    black_box(&<$key>::new(s.try_into().unwrap()));
+                }),
+                ("from_slice", |s, _| {
+                    black_box(&<$key>::from_slice(s));
+                }),
+            ];
+            let key = secret($len);
+            for (name, operation) in operations {
+                let name = format!("{}::{name}", stringify!($key));
+                check_part(&name, &key, &$secrets(&key), operation);
+                check_depth(&name, &key, $cleared, operation);
+            }
+        };
+    }
+    key_setup!(aes::Aes128, 16, 3072, <[u8]>::to_vec);
+    key_setup!(aes::Aes256, 32, 3072, <[u8]>::to_vec);
+    key_setup!(aes_gcm::Aes128Gcm, 16, 5120, <[u8]>::to_vec);
+    key_setup!(aes_gcm::Aes256Gcm, 32, 5120, with_hash_key);
     check("aes256 key and block", &secret(32), |s, _| {
         let cipher = aes::Aes256::from_slice(s);
         let mut block = [7u8; 16];
@@ -501,8 +771,29 @@ fn main() {
     let both = [&key[..], &with_limbs(&block[..32])[..]].concat();
     let with_hash_key = with_hash_key(&key);
     let with_message_key = with_message_key(&key);
+    // The key is made before the stack is painted, because its setup uses and clears more than the
+    // operations. Nothing runs after the clearing here.
+    static GCM: OnceLock<aes_gcm::Aes256Gcm> = OnceLock::new();
+    GCM.get_or_init(|| aes_gcm::Aes256Gcm::from_slice(&key).unwrap());
     for len in LENGTHS {
         LEN.store(len, Ordering::Relaxed);
+        let seal: fn(&[u8], &mut Vec<u8>) = |_, out| {
+            let gcm = GCM.get().unwrap();
+            let _ = black_box(&gcm.seal_in_place_detached(&[1; 12], b"aad", out));
+        };
+        let open: fn(&[u8], &mut Vec<u8>) = |_, out| {
+            let tag = aes_gcm::Tag([0; 16]);
+            let gcm = GCM.get().unwrap();
+            let _ = black_box(&gcm.open_in_place_detached(&[1; 12], b"aad", out, &tag));
+        };
+        for (name, operation) in [("seal", seal), ("open", open)] {
+            check_depth(
+                &format!("aes256gcm {name} {len}"),
+                &[7; 4096][..len],
+                512,
+                operation,
+            );
+        }
         check_part(
             &format!("aes256gcm seal {len}"),
             &key,
@@ -515,7 +806,15 @@ fn main() {
                 out.clear();
             },
         );
-        check(&format!("chacha20 {len}"), &secret(32), |s, out| {
+        // The nonce of XChaCha20 leaves `[0, 0, 0, 0, 1, ...]` for the inner cipher.
+        let mut inner_nonce = [1; 12];
+        inner_nonce[..4].fill(0);
+        let stream = keystream(&key, [1; 12], len);
+        let both = [&both[..], &stream].concat();
+        let inner_stream = keystream(&with_message_key[32..64], inner_nonce, len);
+        let with_message_key = [&with_message_key[..], &inner_stream].concat();
+        let with_stream = [&key[..], &stream].concat();
+        check_part(&format!("chacha20 {len}"), &key, &with_stream, |s, out| {
             out.resize(LEN.load(Ordering::Relaxed), 7);
             chacha20::apply_keystream(HeapKey(s), [1; 12], 1, out).unwrap();
             out.clear();
@@ -599,6 +898,6 @@ fn main() {
 
     assert!(
         !FAILED.load(Ordering::Relaxed),
-        "secrets are left on the stack"
+        "secrets are left on the stack, or it is not cleared as deep as it was used: see above"
     );
 }

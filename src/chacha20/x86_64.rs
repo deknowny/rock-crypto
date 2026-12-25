@@ -59,6 +59,31 @@ impl Avx512Vl {
     }
 }
 
+/// The kernel for this CPU.
+#[derive(Clone, Copy)]
+pub(crate) enum Best {
+    Avx512Vl(Avx512Vl),
+    Avx2(Avx2),
+}
+
+impl Best {
+    #[inline]
+    pub(crate) fn detect() -> Option<Self> {
+        if let Some(avx512) = Avx512Vl::detect() {
+            return Some(Self::Avx512Vl(avx512));
+        }
+        Avx2::detect().map(Self::Avx2)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Avx512Vl(_) => "avx512vl",
+            Self::Avx2(_) => "avx2",
+        }
+    }
+}
+
 /// The words of the eight blocks from the counter in `state` on, before the rounds.
 #[inline]
 #[target_feature(enable = "avx2")]

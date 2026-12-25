@@ -203,3 +203,50 @@ fn keys_have_one_length() {
     let key = Key::copy_from_slice(&[5; 32]).unwrap();
     assert_eq!(key.expose_bytes_for_tests(), &[5; 32]);
 }
+
+/// Without a block the sum is zero, and the tag is the second half of the key.
+#[test]
+fn an_empty_message_has_the_tag_s() {
+    let mut rng = TestRng::new(14);
+    for _ in 0..100 {
+        let key: [u8; 32] = core::array::from_fn(|_| rng.next_u64() as u8);
+        assert_eq!(sign(key, &[]).0, key[16..]);
+        assert_eq!(Context::new(key).finish().0, key[16..]);
+    }
+}
+
+#[test]
+fn long_messages_match_the_reference_whole_and_in_pieces() {
+    let mut rng = TestRng::new(15);
+    for round in 0..12 {
+        let mut key: [u8; 32] = core::array::from_fn(|_| rng.next_u64() as u8);
+        let len = 4096 + rng.below(30_000);
+        let mut message = rng.bytes(len);
+        match round % 4 {
+            0 => {}
+            1 => edgy(&mut rng, &mut message),
+            2 => {
+                edgy(&mut rng, &mut key);
+                edgy(&mut rng, &mut message);
+            }
+            _ => {
+                key.fill(0xff);
+                message.fill(0xff);
+            }
+        }
+        let expected = reference(&key, &message);
+        assert_eq!(sign(key, &message).0, expected, "{round}");
+        for max_chunk in [3, 40, 700, 20_000] {
+            let mut context = Context::new(key);
+            let mut rest = &message[..];
+            for take in rng.partition(message.len(), max_chunk) {
+                let (piece, later) = rest.split_at(take);
+                context.update(piece);
+                context.update(&[]);
+                rest = later;
+            }
+            assert!(rest.is_empty());
+            assert_eq!(context.finish().0, expected, "{round}, {max_chunk}");
+        }
+    }
+}

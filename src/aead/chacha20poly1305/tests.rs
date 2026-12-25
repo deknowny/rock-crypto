@@ -60,7 +60,7 @@ fn vectors_of_ring() {
             &case.bytes("TAG"),
         );
     }
-    assert!(seen > 20, "{seen}");
+    assert_eq!(seen, 66);
 }
 
 #[test]
@@ -98,7 +98,7 @@ fn wycheproof() {
             assert!(data.iter().all(|&byte| byte == 0));
         }
     }
-    assert!(valid > 200 && invalid > 20, "{valid} {invalid}");
+    assert_eq!((valid, invalid), (256, 60));
 }
 
 fn oracle_seal(key: &[u8; 32], nonce: [u8; 12], aad: &[u8], data: &mut [u8]) -> Vec<u8> {
@@ -111,7 +111,7 @@ fn oracle_seal(key: &[u8; 32], nonce: [u8; 12], aad: &[u8], data: &mut [u8]) -> 
         .to_vec()
 }
 
-type Crypt = fn(bool, &Key, &Nonce, &[u8], &mut [u8]) -> [u8; TAG_LEN];
+type Crypt = fn(bool, &Key, &Nonce, &[u8], &mut [u8], &mut [u8; TAG_LEN]) -> bool;
 
 /// Calls the function for `OPEN = open`.
 macro_rules! either {
@@ -128,27 +128,27 @@ macro_rules! either {
 fn kernels() -> Vec<(&'static str, Crypt)> {
     #[allow(unused_mut, reason = "not every target has a vector kernel")]
     let mut kernels: Vec<(&'static str, Crypt)> = vec![(
-        "two passes",
-        |open, key, nonce, aad, data| either!(open, two_passes[], key, nonce, aad, data),
+        "scalar",
+        |open, key, nonce, aad, data, tag| either!(open, two_passes[], key, nonce, aad, data, tag),
     )];
     #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
     {
         use super::fused::message;
         use crate::chacha20::aarch64::{Neon, Sve2};
         if Neon::detect().is_some() {
-            kernels.push(("NEON, 4 blocks", |open, key, nonce, aad, data| {
-                either!(open, message[, 4, _], Neon::detect().unwrap(), key, nonce, aad, data)
+            kernels.push(("neon4", |open, key, nonce, aad, data, tag| {
+                either!(open, message[, 4, _], Neon::detect().unwrap(), key, nonce, aad, data, tag)
             }));
-            kernels.push(("NEON, 5 blocks", |open, key, nonce, aad, data| {
-                either!(open, message[, 5, _], Neon::detect().unwrap(), key, nonce, aad, data)
+            kernels.push(("neon5", |open, key, nonce, aad, data, tag| {
+                either!(open, message[, 5, _], Neon::detect().unwrap(), key, nonce, aad, data, tag)
             }));
-            kernels.push(("NEON, 8 blocks", |open, key, nonce, aad, data| {
-                either!(open, message[, 8, _], Neon::detect().unwrap(), key, nonce, aad, data)
+            kernels.push(("neon8", |open, key, nonce, aad, data, tag| {
+                either!(open, message[, 8, _], Neon::detect().unwrap(), key, nonce, aad, data, tag)
             }));
         }
         if Sve2::detect().is_some() {
-            kernels.push(("SVE2", |open, key, nonce, aad, data| {
-                either!(open, message[, 4, _], Sve2::detect().unwrap(), key, nonce, aad, data)
+            kernels.push(("sve2", |open, key, nonce, aad, data, tag| {
+                either!(open, message[, 4, _], Sve2::detect().unwrap(), key, nonce, aad, data, tag)
             }));
         }
     }
@@ -157,25 +157,25 @@ fn kernels() -> Vec<(&'static str, Crypt)> {
         use super::fused::{message, short};
         use crate::chacha20::x86_64::{Avx2, Avx512Vl};
         if Avx2::detect().is_some() {
-            kernels.push(("AVX2, rows", |open, key, nonce, aad, data| {
+            kernels.push(("avx2, rows", |open, key, nonce, aad, data, tag| {
                 if data.len() > SHORT_LEN {
-                    return either!(open, two_passes[], key, nonce, aad, data);
+                    return either!(open, two_passes[], key, nonce, aad, data, tag);
                 }
-                either!(open, short[, _], Avx2::detect().unwrap(), key, nonce, aad, data)
+                either!(open, short[, _], Avx2::detect().unwrap(), key, nonce, aad, data, tag)
             }));
-            kernels.push(("AVX2", |open, key, nonce, aad, data| {
-                either!(open, message[, 8, _], Avx2::detect().unwrap(), key, nonce, aad, data)
+            kernels.push(("avx2", |open, key, nonce, aad, data, tag| {
+                either!(open, message[, 8, _], Avx2::detect().unwrap(), key, nonce, aad, data, tag)
             }));
         }
         if Avx512Vl::detect().is_some() {
-            kernels.push(("AVX-512VL, rows", |open, key, nonce, aad, data| {
+            kernels.push(("avx512vl, rows", |open, key, nonce, aad, data, tag| {
                 if data.len() > SHORT_LEN {
-                    return either!(open, two_passes[], key, nonce, aad, data);
+                    return either!(open, two_passes[], key, nonce, aad, data, tag);
                 }
-                either!(open, short[, _], Avx512Vl::detect().unwrap(), key, nonce, aad, data)
+                either!(open, short[, _], Avx512Vl::detect().unwrap(), key, nonce, aad, data, tag)
             }));
-            kernels.push(("AVX-512VL", |open, key, nonce, aad, data| {
-                either!(open, message[, 8, _], Avx512Vl::detect().unwrap(), key, nonce, aad, data)
+            kernels.push(("avx512vl", |open, key, nonce, aad, data, tag| {
+                either!(open, message[, 8, _], Avx512Vl::detect().unwrap(), key, nonce, aad, data, tag)
             }));
         }
     }
@@ -196,18 +196,20 @@ fn compare(rng: &mut TestRng, len: usize, aad_len: usize, offset: usize) {
 
     for (name, crypt) in kernels() {
         let mut data = plain.clone();
-        let tag = crypt(false, &key, &nonce, &aad, &mut data);
+        let mut tag = [0; TAG_LEN];
+        assert!(crypt(false, &key, &nonce, &aad, &mut data, &mut tag));
         assert_eq!(
             (&data, &tag[..]),
             (&expected, &expected_tag[..]),
             "{name}, {what:?}"
         );
-        let tag = crypt(true, &key, &nonce, &aad, &mut data);
-        assert_eq!(
-            (&data, &tag[..]),
-            (&plain, &expected_tag[..]),
-            "{name}, {what:?}"
-        );
+        assert!(crypt(true, &key, &nonce, &aad, &mut data, &mut tag));
+        assert_eq!(data, plain, "{name}, {what:?}");
+        // A wrong tag. Up to the length in the documentation nothing is decrypted.
+        tag[len % 16] ^= 0x40;
+        data.copy_from_slice(&expected);
+        assert!(!crypt(true, &key, &nonce, &aad, &mut data, &mut tag));
+        assert!(len > 256 || data == expected, "{name}, {what:?}");
     }
 
     let mut buffer = vec![0xee; offset + len + 65];
@@ -230,9 +232,6 @@ fn compare(rng: &mut TestRng, len: usize, aad_len: usize, offset: usize) {
 
 #[test]
 fn every_length_matches_ring_in_every_kernel() {
-    for (name, _) in kernels() {
-        std::println!("kernel: {name}");
-    }
     let mut rng = TestRng::new(31);
     for len in 0..=2200 {
         compare(&mut rng, len, len % 41, len % 67);
@@ -301,8 +300,138 @@ fn every_change_is_refused() {
     }
 }
 
+/// Opens with a tag that must be refused.
+fn refuse(key: &Key, nonce: [u8; 12], aad: &[u8], sealed: &[u8], tag: [u8; 16], what: &str) {
+    let mut data = sealed.to_vec();
+    let result = key.open_in_place_detached(Nonce::new(nonce), aad, &mut data, &Tag::new(tag));
+    assert_eq!(result, Err(Error::AuthenticationFailed), "{what}");
+    assert!(data.iter().all(|&byte| byte == 0), "{what}");
+}
+
+#[test]
+fn other_messages_and_keys_are_refused() {
+    let mut rng = TestRng::new(34);
+    let nonce = [3; 12];
+    for len in [1, 2, 16, 40, 64, 256, 257, 320, 321, 900] {
+        for aad_len in [1, 15, 16, 17] {
+            let (key_bytes, aad) = (rng.bytes(32), rng.bytes(aad_len));
+            let key = Key::copy_from_slice(&key_bytes).unwrap();
+            let mut sealed = rng.bytes(len);
+            let tag = key
+                .seal_in_place_detached(Nonce::new(nonce), &aad, &mut sealed)
+                .unwrap()
+                .0;
+            for bit in 0..256 {
+                let mut other = key_bytes.clone();
+                other[bit / 8] ^= 1 << (bit % 8);
+                let other = Key::copy_from_slice(&other).unwrap();
+                refuse(&other, nonce, &aad, &sealed, tag, "key");
+            }
+            refuse(&key, nonce, &aad, &sealed, [0; 16], "zero tag");
+            refuse(&key, nonce, &aad, &sealed[1..], tag, "start cut");
+            refuse(&key, nonce, &aad, &sealed[..len - 1], tag, "end cut");
+            refuse(&key, nonce, &aad[1..], &sealed, tag, "start of aad cut");
+            refuse(&key, nonce, &aad[..aad_len - 1], &sealed, tag, "aad cut");
+            refuse(&key, nonce, &[], &sealed, tag, "no aad");
+            // The padding is zeros, so a zero more is the change that only the lengths show.
+            for byte in [0, 1] {
+                let longer = [&sealed[..], &[byte]].concat();
+                refuse(&key, nonce, &aad, &longer, tag, "longer");
+                let longer = [&aad[..], &[byte]].concat();
+                refuse(&key, nonce, &longer, &sealed, tag, "longer aad");
+            }
+            // The same bytes in the same order with the border moved, both ways.
+            let longer = [&aad[..], &sealed[..1]].concat();
+            refuse(&key, nonce, &longer, &sealed[1..], tag, "byte to aad");
+            let longer = [&aad[aad_len - 1..], &sealed[..]].concat();
+            refuse(&key, nonce, &aad[..aad_len - 1], &longer, tag, "from aad");
+        }
+    }
+}
+
+#[test]
+fn every_bit_of_a_short_ciphertext_counts() {
+    let key = Key::new([0x21; 32]);
+    for len in [1, 16, 33, 100] {
+        let mut sealed = vec![0x5c; len];
+        let tag = key
+            .seal_in_place_detached(Nonce::new([1; 12]), b"aad", &mut sealed)
+            .unwrap()
+            .0;
+        for bit in 0..8 * len {
+            let mut other = sealed.clone();
+            other[bit / 8] ^= 1 << (bit % 8);
+            refuse(&key, [1; 12], b"aad", &other, tag, "bit");
+        }
+    }
+}
+
+#[test]
+fn nothing_at_all_is_authenticated_too() {
+    let key = Key::new([0x22; 32]);
+    let nonce = Nonce::new([2; 12]);
+    let tag = key.seal_in_place_detached(nonce, &[], &mut []).unwrap();
+    assert_eq!(
+        tag.0[..],
+        oracle_seal(&[0x22; 32], [2; 12], &[], &mut [])[..]
+    );
+    assert_eq!(
+        key.open_in_place_detached(nonce, &[], &mut [], &tag),
+        Ok(())
+    );
+    for bit in 0..128 {
+        let mut other = tag.0;
+        other[bit / 8] ^= 1 << (bit % 8);
+        refuse(&key, [2; 12], &[], &[], other, "empty");
+    }
+}
+
+#[test]
+fn ring_opens_ours_and_we_open_rings() {
+    let mut rng = TestRng::new(35);
+    for len in [0, 1, 64, 65, 200, 320, 321, 577, 1100, 1350, 16_384] {
+        let (key_bytes, plain, aad) = (rng.bytes(32), rng.bytes(len), rng.bytes(len % 50));
+        let nonce: [u8; 12] = core::array::from_fn(|_| rng.next_u64() as u8);
+        let key = Key::copy_from_slice(&key_bytes).unwrap();
+
+        let mut ours = plain.clone();
+        let tag = key
+            .seal_in_place_detached(Nonce::new(nonce), &aad, &mut ours)
+            .unwrap();
+        ours.extend_from_slice(&tag.0);
+        let ring = oracle::UnboundKey::new(&oracle::CHACHA20_POLY1305, &key_bytes).unwrap();
+        let opened = oracle::LessSafeKey::new(ring)
+            .open_in_place(
+                oracle::Nonce::assume_unique_for_key(nonce),
+                oracle::Aad::from(&aad),
+                &mut ours,
+            )
+            .unwrap();
+        assert_eq!(opened, plain, "{len}");
+
+        let mut theirs = plain.clone();
+        let tag = oracle_seal(&key_bytes.try_into().unwrap(), nonce, &aad, &mut theirs);
+        let tag = Tag::new(tag.try_into().unwrap());
+        key.open_in_place_detached(Nonce::new(nonce), &aad, &mut theirs, &tag)
+            .unwrap();
+        assert_eq!(theirs, plain, "{len}");
+    }
+}
+
 #[test]
 fn lengths_are_limited_by_the_counter() {
+    // The blocks 1 to 2^32 - 1. No test can hold such a message, so it asks the check itself.
     assert_eq!(MAX_IN_OUT_LEN, 274_877_906_880);
-    assert!(Key::copy_from_slice(&[0; 31]).is_err());
+    assert_eq!(check_len(0), Ok(()));
+    assert_eq!(check_len(MAX_IN_OUT_LEN), Ok(()));
+    assert_eq!(check_len(MAX_IN_OUT_LEN + 1), Err(Error::TooLong));
+    assert_eq!(check_len(u64::MAX), Err(Error::TooLong));
+}
+
+#[test]
+fn keys_have_one_length() {
+    for len in [0, 31, 33, 64] {
+        assert!(Key::copy_from_slice(&vec![0; len]).is_err(), "{len}");
+    }
+    assert!(Key::copy_from_slice(&[0; 32]).is_ok());
 }

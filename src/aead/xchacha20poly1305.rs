@@ -53,7 +53,10 @@ impl Key {
         key.seal_in_place_detached(nonce, aad, in_out)
     }
 
-    /// Verifies `tag`, then decrypts in place; a wrong tag zeroes `in_out`.
+    /// Verifies `tag` and decrypts in place; a wrong tag zeroes `in_out`.
+    ///
+    /// Like [`inner::Key::open_in_place_detached`], this may decrypt a message of more than 256 bytes
+    /// in `in_out` before it compares the tag, and a shorter one never.
     pub fn open_in_place_detached(
         &self,
         nonce: &[u8; NONCE_LEN],

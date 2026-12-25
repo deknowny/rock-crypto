@@ -19,7 +19,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use rock::aead::{aes_gcm, chacha20poly1305 as aead, xchacha20poly1305 as xaead};
 use rock::aes::{Aes256, modes};
 use rock::sha2::{Sha256, Sha384, Sha512};
-use rock::{blake3, dh, ecdh, ecdsa, ed25519, hkdf, hmac, mlkem, rsa_raw, srp, x25519};
+use rock::{
+    blake3, chacha20, dh, ecdh, ecdsa, ed25519, hkdf, hmac, mlkem, poly1305, rsa_raw, srp, x25519,
+};
 
 /// Valgrind's client request: a sequence of instructions without effect on a real processor.
 #[allow(unused_variables)]
@@ -310,13 +312,43 @@ fn main() -> ExitCode {
             rock::sha3::sha3_256(s),
         )
     });
-    check("chacha20poly1305", 1, |s| {
-        let key = aead::Key::new(*s);
-        let nonce = aead::Nonce::new([1; 12]);
-        let mut data = [7u8; 1500];
-        let tag = key.seal_in_place_detached(nonce, b"aad", &mut data);
-        let opened = key.open_in_place_detached(nonce, b"aad", &mut data, &tag.unwrap());
-        (data, opened)
+    // Every way through the kernels: one block, the rows of x86_64 and the length after them, whole
+    // groups, and what is left of one. The message is secret as well.
+    for len in [0, 16, 64, 65, 200, 256, 257, 320, 321, 577, 1100, 1500] {
+        check(&format!("chacha20poly1305 {len}"), 1, |s: &[u8; 1532]| {
+            let (key, message) = s.split_first_chunk::<32>().unwrap();
+            let key = aead::Key::new(*key);
+            let nonce = aead::Nonce::new([1; 12]);
+            let mut data: [u8; 1500] = message.try_into().unwrap();
+            let tag = key.seal_in_place_detached(nonce, b"aad", &mut data[..len]);
+            // The ciphertext and the tag are public.
+            reveal(&data[..len]);
+            reveal(&tag);
+            let opened = key.open_in_place_detached(nonce, b"aad", &mut data[..len], &tag.unwrap());
+            (data, opened)
+        });
+        check(&format!("chacha20 {len}"), 0, |s: &[u8; 1532]| {
+            let (key, message) = s.split_first_chunk::<32>().unwrap();
+            let mut data: [u8; 1500] = message.try_into().unwrap();
+            let done = chacha20::apply_keystream(*key, [1; 12], 1, &mut data[..len]);
+            (data, done)
+        });
+        check(&format!("poly1305 {len}"), 0, |s: &[u8; 1532]| {
+            let (key, message) = s.split_first_chunk::<32>().unwrap();
+            let mut context = poly1305::Context::new(*key);
+            context.update(&message[..len / 3]);
+            context.update(&message[len / 3..len]);
+            (
+                *poly1305::sign(*key, &message[..len]).as_bytes(),
+                *context.finish().as_bytes(),
+            )
+        });
+    }
+    check("chacha20 block and hchacha20", 0, |s: &[u8; 32]| {
+        (
+            chacha20::keystream_block(*s, 1, [1; 12]),
+            chacha20::hchacha20(s, &[1; 16]),
+        )
     });
     check("xchacha20poly1305", 1, |s| {
         let key = xaead::Key::new(*s);

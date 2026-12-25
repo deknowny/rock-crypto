@@ -6,6 +6,10 @@
 //! bytes: arithmetic uses fixed rotate/add/xor operations and has no
 //! secret-indexed tables. Message length is public, so loops and final-block
 //! handling branch on length. `audit/chacha20-rfc.md` has the derivation and the sources.
+//!
+//! There are vector kernels for NEON and SVE2 on AArch64 and for AVX2 and AVX-512VL on x86_64. Every
+//! other CPU, also an x86_64 one without AVX2 and BMI2, computes one block at a time on the integer
+//! units.
 
 use core::fmt;
 
@@ -231,13 +235,12 @@ fn apply_keystream_inner(key: &Key, nonce: &Nonce, counter: u32, buffer: &mut [u
 #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
 #[inline]
 fn xor_on_vectors(state: &State, buffer: &mut [u8]) -> bool {
+    use aarch64::{Best, NEON_BLOCKS};
     let state = &mut { *state };
-    if let Some(sve2) = aarch64::Sve2::detect() {
-        kernel::xor::<4>(sve2, state, buffer);
-    } else if let Some(neon) = aarch64::Neon::detect() {
-        kernel::xor::<{ aarch64::NEON_BLOCKS }>(neon, state, buffer);
-    } else {
-        return false;
+    match Best::detect() {
+        Some(Best::Sve2(sve2)) => kernel::xor::<4>(sve2, state, buffer),
+        Some(Best::Neon(neon)) => kernel::xor::<NEON_BLOCKS>(neon, state, buffer),
+        None => return false,
     }
     true
 }
@@ -246,13 +249,12 @@ fn xor_on_vectors(state: &State, buffer: &mut [u8]) -> bool {
 #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
 #[inline]
 fn xor_on_vectors(state: &State, buffer: &mut [u8]) -> bool {
+    use x86_64::Best;
     let state = &mut { *state };
-    if let Some(avx512) = x86_64::Avx512Vl::detect() {
-        kernel::xor(avx512, state, buffer);
-    } else if let Some(avx2) = x86_64::Avx2::detect() {
-        kernel::xor(avx2, state, buffer);
-    } else {
-        return false;
+    match Best::detect() {
+        Some(Best::Avx512Vl(avx512)) => kernel::xor(avx512, state, buffer),
+        Some(Best::Avx2(avx2)) => kernel::xor(avx2, state, buffer),
+        None => return false,
     }
     true
 }

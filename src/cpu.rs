@@ -1,4 +1,51 @@
 //! Public CPU capabilities used to enter architecture-specific kernels.
+//!
+//! # A switch for the checks
+//!
+//! A machine runs the best kernel that it has, so the checks would never see the others.
+//! `RUSTFLAGS='--cfg rock_check_only_kernel="NAME"'` hides what is better than `NAME`. It is no feature,
+//! which any crate of a program could turn on, and no variable that the library reads when it runs:
+//! only who builds the whole program can set it. A name for another architecture does not compile.
+//!
+//! - `scalar`: no AVX2 and nothing that builds on it, the code for a baseline x86_64 CPU;
+//! - `avx2`: no AVX-512;
+//! - `neon5`, `neon8`: no SVE2, and that number of ChaCha20 blocks at a time;
+//! - `avx512vl`, `sve2`: hide nothing, but the tests fail if the kernel is not used.
+//!
+//! `--cfg rock_check_only_stack_use` makes ChaCha20-Poly1305 clear almost no stack, so that a check can
+//! see how much it uses.
+
+#[cfg(all(
+    not(target_arch = "x86_64"),
+    any(
+        rock_check_only_kernel = "scalar",
+        rock_check_only_kernel = "avx2",
+        rock_check_only_kernel = "avx512vl"
+    )
+))]
+compile_error!("this value of rock_check_only_kernel is for x86_64");
+#[cfg(all(
+    not(target_arch = "aarch64"),
+    any(
+        rock_check_only_kernel = "neon5",
+        rock_check_only_kernel = "neon8",
+        rock_check_only_kernel = "sve2"
+    )
+))]
+compile_error!("this value of rock_check_only_kernel is for AArch64");
+
+/// Whether a check hides AVX2, and with it AVX-512.
+#[cfg(target_arch = "x86_64")]
+const HIDE_AVX2: bool = cfg!(rock_check_only_kernel = "scalar");
+/// Whether a check hides AVX-512.
+#[cfg(target_arch = "x86_64")]
+const HIDE_AVX512: bool = HIDE_AVX2 || cfg!(rock_check_only_kernel = "avx2");
+/// Whether a check hides SVE2.
+#[cfg(target_arch = "aarch64")]
+const HIDE_SVE2: bool = cfg!(any(
+    rock_check_only_kernel = "neon5",
+    rock_check_only_kernel = "neon8"
+));
 
 #[cfg(target_arch = "aarch64")]
 #[inline]
@@ -16,6 +63,9 @@ pub(crate) fn neon() -> bool {
 #[cfg(target_arch = "x86_64")]
 #[inline]
 pub(crate) fn avx2() -> bool {
+    if HIDE_AVX2 {
+        return false;
+    }
     #[cfg(feature = "std")]
     {
         std::arch::is_x86_feature_detected!("avx2")
@@ -31,6 +81,9 @@ pub(crate) fn avx2() -> bool {
 #[cfg(target_arch = "x86_64")]
 #[inline]
 pub(crate) fn avx512vl() -> bool {
+    if HIDE_AVX512 {
+        return false;
+    }
     #[cfg(feature = "std")]
     {
         std::arch::is_x86_feature_detected!("avx512f")
@@ -86,6 +139,9 @@ pub(crate) fn sha3() -> bool {
 #[cfg(target_arch = "aarch64")]
 #[inline]
 pub(crate) fn sve2() -> bool {
+    if HIDE_SVE2 {
+        return false;
+    }
     #[cfg(feature = "std")]
     {
         cfg!(target_feature = "sve2") || std::arch::is_aarch64_feature_detected!("sve2")
@@ -122,6 +178,9 @@ pub(crate) fn aes_clmul() -> bool {
 #[cfg(target_arch = "x86_64")]
 #[inline]
 pub(crate) fn vaes() -> bool {
+    if HIDE_AVX2 {
+        return false;
+    }
     #[cfg(feature = "std")]
     {
         aes_clmul()
@@ -139,6 +198,9 @@ pub(crate) fn vaes() -> bool {
 #[cfg(target_arch = "x86_64")]
 #[inline]
 pub(crate) fn vaes512() -> bool {
+    if HIDE_AVX512 {
+        return false;
+    }
     #[cfg(feature = "std")]
     {
         vaes()

@@ -33,7 +33,16 @@ const LANES: usize = 4;
 
 /// Blocks at a time with [`Neon`]. The cores of Apple have four vector units, enough for eight
 /// blocks. Most others have two, busy with four blocks, and integer units for a fifth.
-pub(crate) const NEON_BLOCKS: usize = if cfg!(target_vendor = "apple") { 8 } else { 5 };
+pub(crate) const NEON_BLOCKS: usize = if cfg!(rock_check_only_kernel = "neon5") {
+    5
+} else if cfg!(any(
+    rock_check_only_kernel = "neon8",
+    target_vendor = "apple"
+)) {
+    8
+} else {
+    5
+};
 
 /// Permission to use NEON.
 #[derive(Clone, Copy)]
@@ -54,6 +63,33 @@ impl Sve2 {
     #[inline]
     pub(crate) fn detect() -> Option<Self> {
         (crate::cpu::neon() && crate::cpu::sve2()).then_some(Self(()))
+    }
+}
+
+/// The kernel for this CPU.
+#[derive(Clone, Copy)]
+pub(crate) enum Best {
+    Sve2(Sve2),
+    /// With [`NEON_BLOCKS`].
+    Neon(Neon),
+}
+
+impl Best {
+    #[inline]
+    pub(crate) fn detect() -> Option<Self> {
+        if let Some(sve2) = Sve2::detect() {
+            return Some(Self::Sve2(sve2));
+        }
+        Neon::detect().map(Self::Neon)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Sve2(_) => "sve2",
+            Self::Neon(_) if NEON_BLOCKS == 8 => "neon8",
+            Self::Neon(_) => "neon5",
+        }
     }
 }
 
