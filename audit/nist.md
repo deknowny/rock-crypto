@@ -86,6 +86,20 @@ the instructions with data-independent timing (field `DIT` of `PSTATE`), and Int
 lists `MULX`, `ADC`, `SBB` and `CMOVNB` in its guidance on
 data operand independent timing.
 
+**Points on x86_64** (`mul/x86_64.rs`): with BMI2 the doubling, the mixed addition and the addition are one
+kernel each, made of the multiplication and squaring above. All values stay in one array
+of 85 words, `State`, and the kernels have one address, that of the array, and constant offsets from it.
+Compared with the Rust code this leaves out the check of the processor in every multiplication and copies of
+intermediate values: a doubling has 160 loads and 44 stores of 8 bytes, where the compiled Rust code had 237 and
+98. `Z3`, which the next doubling needs first, is not computed last. The
+additions replace the sum by `CMOVcc` themselves if it is the identity or the digit is 0; these
+instructions always read both values. The kernels are methods of `Bmi2`, a type that only the check of the
+processor makes, and take `&mut State`, so safe code cannot call them wrongly. Digits, tables and the order of the
+additions are those of the Rust code, and with them the proof above. Verification finds equal
+points after the addition: `Z3 = 0` and `R = 0`. The tests compare each kernel with the Rust code on
+values at the edges and random ones, with the identity and with skipped additions. Other processors run the code they
+ran before; on AArch64 the machine code is the same, byte for byte.
+
 ## Field and scalar arithmetic (`field.rs`)
 
 - One implementation for four moduli (P-256 `p`, `n`; P-384 `p`, `n`):
@@ -182,7 +196,25 @@ data operand independent timing.
 
 ## Benchmarks
 
-P-256, 2026-12-26: division steps, the larger table and fewer field operations for each point, against main at
+P-256 on x86_64, 2026-12-26: one kernel for each operation on points. Four versions in turn on one machine,
+`examples/hot_paths_bench.rs`, fastest of 12 passes, in µs: the version of the next table; "order", the Rust code with one
+check of the processor for each scalar multiplication and the new order of the steps, but without new kernels;
+the kernels; and ring 0.17.14 (its keys are single-use, so its times include making one).
+
+| operation | Xeon 6975P-C | Xeon 8370C | EPYC 9V45 | EPYC 9V74 | EPYC 7763 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| agree, before | 44.5 | 59.4 | 33.4 | 54.4 | 64.2 |
+| agree, order | 40.2 | 53.7 | 31.3 | 47.5 | 54.8 |
+| agree, kernels | 34.1 | 44.8 | 26.1 | 41.4 | 48.6 |
+| agree, ring | 45.9 | 50.8 | 29.1 | 45.2 | 51.3 |
+| public key: before, order, kernels, ring | 10.5, 10.6, 10.1, 11.1 | 14.5, 14.4, 13.1, 12.6 | 8.2, 8.4, 7.4, 7.3 | 12.4, 12.1, 11.2, 11.2 | 14.3, 13.8, 13.1, 12.7 |
+| verify: before, order, kernels, ring | 44.6, 39.8, 34.0, 52.8 | 58.1, 53.1, 43.8, 58.7 | 33.0, 30.8, 25.1, 34.2 | 54.8, 47.0, 40.7, 52.2 | 62.9, 53.5, 46.9, 59.6 |
+
+Runs 51940648015, 51940651282, 51939163599, 51939158292 and 51939160851, in the order of the columns. The kernels take 11 to
+17% less than "order" for an agreement, which is why they are here in spite of the assembly. On an EPYC 9V74 a doubling
+takes 93 ns instead of 141, a mixed addition 142 instead of 175, an addition 176 instead of 206 (run 51939166275).
+
+P-256, 2026-12-26, before those kernels: division steps, the larger table and fewer field operations for each point, against main at
 `0303784`. Both versions and ring 0.17.14 in turn on one machine, fastest of 12 passes, in µs. The EPYC 7763 is
 from `bench.yml` with `compare`, median of its passes (run 51926943803).
 
