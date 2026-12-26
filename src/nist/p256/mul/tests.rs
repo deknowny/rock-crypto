@@ -228,16 +228,14 @@ fn wnaf_adds_up() {
 #[test]
 fn doubling_and_addition_at_the_identity() {
     let identity = Jacobian::IDENTITY;
-    let mut twice = identity;
-    twice.double(Any);
-    assert_eq!(twice.is_identity().bit(), 1);
+    assert_eq!(identity.double().is_identity().bit(), 1);
     let g = Affine::from_table(&ODD_TABLE[0]);
     let lifted = Jacobian::from_affine(&g);
     let expected = vec![encoding(&P::generator()); 3];
     let sums = [
-        identity.add_affine_vartime(Any, &g),
-        identity.add_vartime(Any, &Addend::new(Any, lifted)),
-        lifted.add_vartime(Any, &Addend::new(Any, identity)),
+        identity.add_affine_vartime(&g),
+        identity.add_vartime(&Addend::new(lifted)),
+        lifted.add_vartime(&Addend::new(identity)),
     ];
     assert_eq!(sums.map(|sum| encoding(&sum.to_point())).to_vec(), expected);
 }

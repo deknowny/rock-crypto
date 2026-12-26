@@ -28,7 +28,7 @@ mod aarch64;
     target_pointer_width = "64"
 ))]
 #[rustfmt::skip]
-mod x86_64;
+pub(super) mod x86_64;
 
 /// The product, by rows. No intermediate value overflows, see [`mac`].
 #[inline(always)]
@@ -134,41 +134,6 @@ fn reduce_scalar(t: &[u64; 8]) -> [u64; 4] {
     target_pointer_width = "64"
 ))]
 use crate::cpu::bmi2;
-
-/// Shows that the processor has BMI2: only [`Bmi2::get`] makes one.
-#[cfg(all(
-    feature = "asm",
-    not(any(feature = "portable", miri)),
-    target_arch = "x86_64",
-    target_pointer_width = "64"
-))]
-#[derive(Clone, Copy)]
-pub(super) struct Bmi2(());
-
-#[cfg(all(
-    feature = "asm",
-    not(any(feature = "portable", miri)),
-    target_arch = "x86_64",
-    target_pointer_width = "64"
-))]
-impl Bmi2 {
-    #[inline(always)]
-    pub(super) fn get() -> Option<Self> {
-        bmi2().then_some(Self(()))
-    }
-
-    #[inline(always)]
-    pub(super) fn mul_base(self, a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
-        // SAFETY: `self` shows that the processor has the instructions.
-        unsafe { x86_64::mul(a, b) }
-    }
-
-    #[inline(always)]
-    pub(super) fn square_base(self, a: &[u64; 4]) -> [u64; 4] {
-        // SAFETY: as above.
-        unsafe { x86_64::square(a) }
-    }
-}
 
 /// Runs a kernel where there is one, otherwise the Rust code.
 macro_rules! with_kernel {
