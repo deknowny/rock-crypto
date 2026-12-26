@@ -260,6 +260,10 @@ fn aes_ctr(name: &str, file: &Value, tally: &mut Tally) {
             other => panic!("direction {other:?}"),
         };
         for case in list(group, "tests") {
+            if !number(case, "payloadLen").is_multiple_of(8) {
+                tally.skipped += 1;
+                continue;
+            }
             let (key, iv) = (hex(case, "key"), hex(case, "iv"));
             let iv: [u8; 16] = iv.try_into().expect("16 bytes");
             let (input, output) = (hex(case, input), hex(case, output));

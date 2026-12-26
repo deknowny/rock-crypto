@@ -138,7 +138,7 @@ hardware-vs-bitsliced differential test as well.
 - FIPS-197 Appendix B and C.1/C.3 block vectors (both directions).
 - SP 800-38A F.1.1/F.1.5 (ECB), F.2.1/F.2.5 (CBC, incl. IV hand-off),
   F.5.1/F.5.5 (CTR, carry into byte 14).
-- ACVP `ACVP-AES-CTR-1.0` (AES-128 and AES-256, 100 cases of up to 240 bytes), whole, in two pieces
+- ACVP `ACVP-AES-CTR-1.0` (AES-128 and AES-256, the 65 cases with whole bytes, up to 240 of them), whole, in two pieces
   and from an offset: `conformance/src/bin/acvp.rs`, not in the unit tests.
 - RustCrypto `aes` oracle: random keys, 0..=19 blocks (all lane/tail shapes),
   single-block decryption.

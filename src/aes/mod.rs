@@ -82,7 +82,12 @@ const fn rounds(key_len: usize) -> usize {
 ))]
 pub(crate) use {asm::middle_rounds, portable::RoundKeys};
 
-#[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+#[cfg(all(
+    feature = "asm",
+    not(any(feature = "portable", miri)),
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
 pub(crate) use asm::x86_64::rounds;
 
 /// Stack that the operations on more than one block use, overwritten afterwards: x86_64 without
