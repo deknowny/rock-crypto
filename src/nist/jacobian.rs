@@ -157,17 +157,14 @@ impl<C: Curve<N>, const N: usize> Jacobian<C, N> {
     /// `X3 = M^2 - 2S`, `Y3 = M (S - X3) - Y^4`.
     pub(super) fn double(&self) -> Self {
         let zz = self.z.square();
+        let z = self.y.mul(&self.z);
+        let yy = self.y.square();
         let t = self.x.sub(&zz).mul(&self.x.add(&zz));
         let m = t.half().add(&t);
-        let yy = self.y.square();
         let s = yy.mul(&self.x);
         let x = m.square().sub(&s).sub(&s);
         let y = m.mul(&s.sub(&x)).sub(&yy.square());
-        Self {
-            x,
-            y,
-            z: self.y.mul(&self.z),
-        }
+        Self { x, y, z }
     }
 
     /// The rest of an addition from `U1 = x1 (Z1 Z2)^2`, `S1 = y1 (Z1 Z2)^3`,
