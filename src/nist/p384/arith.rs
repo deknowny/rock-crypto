@@ -1,27 +1,31 @@
 //! Montgomery multiplication and squaring modulo `p = 2^384 - 2^128 - 2^96 + 2^32 - 1`, which use
 //! this form. Results equal those of the generic code in `nist::field`, which the tests check.
 //!
-//! A product `T` of 12 words is reduced one word at a time: its low half `r` goes through six rounds
-//! `r <- (r + u p) / 2^64`, with `u` such that the lowest word becomes 0. For `r < 2^384` the result is
-//! below `2^320 + p < 2^384`, so 6 words always hold it. The high half of `T` is added at the end.
-//! For factors below `p` that gives at most `(p^2 + (2^384 - 1) p) / 2^384 < 2p`, and one masked
-//! subtraction finishes.
+//! Both divide by `2^64` six times: `r <- (r + u p) / 2^64`, with `u` such that the lowest word becomes 0,
+//! see [`multiple`]. One masked subtraction finishes.
+//!
+//! - A multiplication adds a row of products before each division. For `a, b < p` and `r < 2p`
+//!   the result is below `(2p + (2^64 - 1) p + (2^64 - 1) p) / 2^64 = 2p` again.
+//! - A squaring reduces the low half `r` of its 12 words. For `r < 2^384` the result is below
+//!   `2^320 + p < 2^384`, so 6 words always hold it. Then the high half is added, which
+//!   gives at most `(p^2 + (2^384 - 1) p) / 2^384 < 2p`.
 
 use super::Base;
 use crate::nist::field::{FieldParams, adc, mac, reduce_once, sbb};
 
-/// The product, by rows. No intermediate value overflows, see [`mac`].
+/// `u` with `r0 + u p = 0 mod 2^64`, and `k` of three words: what a division subtracts.
+///
+/// `-1 / p = 2^32 + 1 mod 2^64`, so `u = r0 + 2^32 r0 mod 2^64`; let `c` be the carry of this sum. Then
+/// `u (2^32 - 1) + r0 = 2^64 ((u >> 32) + c)`, and for `r` with the lowest word `r0`
+/// `(r + u p) / 2^64 = (r >> 64) + 2^320 u - k`, `k = 2^64 u + 2^32 u - (u >> 32) - c`,
+/// which is below `2^129` and not negative.
 #[inline(always)]
-fn wide_mul(a: &[u64; 6], b: &[u64; 6]) -> [u64; 12] {
-    let mut t = [0u64; 12];
-    for (i, y) in b.iter().enumerate() {
-        let mut carry = 0;
-        for (j, x) in a.iter().enumerate() {
-            (t[i + j], carry) = mac(t[i + j], *x, *y, carry);
-        }
-        t[i + 6] = carry;
-    }
-    t
+fn multiple(r0: u64) -> (u64, [u64; 3]) {
+    let (u, c) = adc(r0, r0 << 32, 0);
+    let (k0, borrow) = sbb(u << 32, u >> 32, c);
+    let (k1, k2) = adc(u, u >> 32, 0);
+    let (k1, borrow) = sbb(k1, borrow, 0);
+    (u, [k0, k1, k2 - borrow])
 }
 
 /// The square: 15 products of different words, doubled, and 6 squares.
@@ -48,20 +52,11 @@ fn wide_square(a: &[u64; 6]) -> [u64; 12] {
 }
 
 /// `T / 2^384 mod p` for `T < 2^384 p`.
-///
-/// `-1 / p = 2^32 + 1 mod 2^64`, so `u = r0 + 2^32 r0 mod 2^64`; let `c` be the carry of this sum. Then
-/// `u (2^32 - 1) + r0 = 2^64 ((u >> 32) + c)`, and a round is
-/// `r <- (r >> 64) + 2^320 u - (2^64 u + 2^32 u - (u >> 32) - c)`.
 #[inline(always)]
 fn reduce(t: &[u64; 12]) -> [u64; 6] {
     let [mut r0, mut r1, mut r2, mut r3, mut r4, mut r5, ..] = *t;
     for _ in 0..6 {
-        let (u, c) = adc(r0, r0 << 32, 0);
-        // What to subtract, below 2^129. It is not negative.
-        let (k0, borrow) = sbb(u << 32, u >> 32, c);
-        let (k1, k2) = adc(u, u >> 32, 0);
-        let (k1, borrow) = sbb(k1, borrow, 0);
-        let k2 = k2 - borrow;
+        let (u, [k0, k1, k2]) = multiple(r0);
         let (n0, b) = sbb(r1, k0, 0);
         let (n1, b) = sbb(r2, k1, b);
         let (n2, b) = sbb(r3, k2, b);
@@ -84,7 +79,27 @@ fn reduce(t: &[u64; 12]) -> [u64; 6] {
 /// `a b / 2^384 mod p` for `a, b < p`.
 #[inline(never)]
 pub(super) fn mul(a: &[u64; 6], b: &[u64; 6]) -> [u64; 6] {
-    reduce(&wide_mul(a, b))
+    let ([mut r0, mut r1, mut r2, mut r3, mut r4, mut r5], mut r6) = ([0u64; 6], 0);
+    for y in b {
+        let (t0, c) = mac(r0, a[0], *y, 0);
+        let (t1, c) = mac(r1, a[1], *y, c);
+        let (t2, c) = mac(r2, a[2], *y, c);
+        let (t3, c) = mac(r3, a[3], *y, c);
+        let (t4, c) = mac(r4, a[4], *y, c);
+        let (t5, c) = mac(r5, a[5], *y, c);
+        let (t6, t7) = adc(r6, c, 0);
+        let (u, [k0, k1, k2]) = multiple(t0);
+        let (n0, b) = sbb(t1, k0, 0);
+        let (n1, b) = sbb(t2, k1, b);
+        let (n2, b) = sbb(t3, k2, b);
+        let (n3, b) = sbb(t4, 0, b);
+        let (n4, b) = sbb(t5, 0, b);
+        let (n5, b) = sbb(t6, 0, b);
+        let (n5, c) = adc(n5, u, 0);
+        // The result is not negative and below 2p, so the last word is 0 or 1.
+        (r0, r1, r2, r3, r4, r5, r6) = (n0, n1, n2, n3, n4, n5, t7 + c - b);
+    }
+    reduce_once(&[r0, r1, r2, r3, r4, r5], r6, &Base::MODULUS.m)
 }
 
 /// `a^2 / 2^384 mod p` for `a < p`.

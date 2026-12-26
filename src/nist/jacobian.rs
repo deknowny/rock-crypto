@@ -74,6 +74,7 @@ impl<C: Curve<N>, const N: usize> Addend<C, N> {
         Self { point, zz, zzz }
     }
 
+    #[inline(always)]
     pub(super) fn select(&self, rhs: &Self, choice: Mask) -> Self {
         Self {
             point: self.point.select(&rhs.point, choice),
@@ -125,6 +126,7 @@ impl<C: Curve<N>, const N: usize> Jacobian<C, N> {
         self.z.is_zero()
     }
 
+    #[inline(always)]
     pub(super) fn select(&self, rhs: &Self, choice: Mask) -> Self {
         Self {
             x: self.x.select(&rhs.x, choice),
@@ -133,6 +135,7 @@ impl<C: Curve<N>, const N: usize> Jacobian<C, N> {
         }
     }
 
+    #[inline(always)]
     pub(super) fn negate_if(&self, choice: Mask) -> Self {
         Self {
             x: self.x,
@@ -197,6 +200,7 @@ impl<C: Curve<N>, const N: usize> Jacobian<C, N> {
     }
 
     /// `self + rhs`, wrong if `self` is the identity, `rhs` or `-rhs`.
+    #[inline(always)]
     pub(super) fn add_affine(&self, rhs: &Affine<C, N>) -> Self {
         let (h, r) = self.differences_affine(rhs);
         Self::finish_add(&self.x, &self.y, &h, &r, &self.z)
