@@ -150,7 +150,7 @@ hardware-vs-bitsliced differential test as well.
   (vs OpenSSL); offsets near `u64::MAX`.
 - CTR where the counter passes 2^32, 2^64 and 2^128, with the carry at each of 70 consecutive blocks,
   and every length up to 1200 bytes at changing alignments, with guard bytes around the message.
-  On x86_64 with `VAES` all tests of CTR also run on the kernel without it.
+  With `VAES` or `EOR3` all tests of CTR also run on the kernel without it.
 - OpenSSL CBC (no padding) oracle with a random split into two calls.
 - Negative: partial-block lengths return `InvalidLength { len }` and leave data
   and IV untouched in every block mode; wrong key-slice lengths return
@@ -258,16 +258,33 @@ What took time before, found by reading the compiled loops and by adding one cha
   fit, so both use the same rounds from intrinsics.
 - Blocks after the last whole group were encrypted one at a time, and then one more for a partial
   block. Now they are one batch of one, four or eight blocks.
-- Every call overwrote 2 KiB of stack. The kernels need little of it, so it is 512 bytes for CTR with
+- Every call overwrote 2 KiB of stack. The kernels need little of it, so it is 1024 bytes for CTR with
   the AES instructions. `residue` checks for many lengths and compiler settings that nothing below
-  was used.
+  was used; with 512 it found two pieces of the key at optimization level z.
 - Counter blocks were made in general registers. They are made in vector registers now, with
   additions to the lower 64 bits only. A call in which these 64 bits overflow is split there, so the
   kernels never see the carry. That is a branch on the counter, which is public.
 
-Not used: ZMM registers. On two Intel processors with AVX-512 they gained at most 3 % at 16 KiB over
-YMM registers and lost up to 21 % for messages of about 1000 bytes that do not start or end with a block.
-More than eight blocks in flight on AArch64 was not faster on Neoverse N2 or Apple M1.
+- On AArch64 `EOR3` of the SHA-3 extension XORs the last round key, the block and the keystream at
+  once: 5 to 7 % at 16 KiB on Neoverse N2, nothing on Apple M1. The loop is compiled twice, with
+  and without it.
+- The compiler made a function for the rounds, with the blocks passed in memory, when the loop and
+  the code for the end both used it. They are a macro on AArch64.
+- On AArch64 the rounds of AES-256 for eight blocks are `asm!` blocks, one per round, that load the
+  round key and then take the registers in turn, each `AESE` with its `AESMC`. With the compiler's
+  order 16 KiB took 2150 ns on Apple M1, with this one 1764. Why is not explained: both loops have
+  the same AES instructions and keep the blocks in registers. For AES-128 the compiler's order was
+  equal on M1 and 4 % faster on Neoverse N2, so it stays. Miri and targets with 32-bit pointers use
+  the intrinsics for both.
+
+Tried and not used:
+
+- ZMM registers, on a Xeon 8370C and a Xeon 6975P-C. At 16 KiB they gained at most 3 % over YMM registers. On the
+  second one messages of 1024 and 4096 bytes from the start of a block took 20 % and 8 % less time, but
+  about 1000 bytes with a partial block at an end took 20 % more; on the first 1024 bytes took 7 % more.
+- Twelve and 16 blocks in flight on AArch64: not faster on Neoverse N2 or Apple M1.
 
 `vaes` in `Keys` is set from `cpu::Width`, that is with the CPU features and the registers that the
-operating system saves, as for AES-GCM. `--cfg rock_gcm_width="xmm"` turns it off for checks.
+operating system saves, as for AES-GCM. `--cfg rock_gcm_width="xmm"` turns it off for checks, and the
+unit tests turn `vaes` and `eor3` off in the key. Valgrind knows neither `VAES` nor `EOR3`, so `ct-check`
+proves the constant time of the kernels without them; the others have the same structure.
