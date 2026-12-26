@@ -73,7 +73,7 @@ Candidates for one block of a 16 KiB message, in ns, fastest of 30 passes in tur
 | XMM schedule with AVX-512VL | | 149 | not present | 148 | 103 |
 
 On the Xeon 6973P the kernel measured 5 % slower than the variant with an address per word at 16 KiB, but equal
-or faster at one to eight blocks; on the three AMD processors it is the faster one at 16 KiB.
+or faster at one to eight blocks; at 16 KiB it is the faster one on the EPYC 7763 and 9V74, and equal on the 9V45.
 
 Not taken, and why:
 
@@ -101,8 +101,8 @@ column; run 51875224574):
 | PBKDF2-HMAC-SHA-512, 100 iterations | 83919 → 52463 (55071) | 86020 → 48597 (58851) | 48340 → 28470 (34639) |
 | Ed25519 signature, 64 B | 14995 → 14512 | 15708 → 15141 | 9553 → 9362 |
 
-On the Xeon 8370C of the same run ring is still about 2 % faster for short inputs: 268 against 263 ns for 64 bytes,
-535 against 524 for HMAC of 32 bytes, 54626 against 53646 for PBKDF2.
+On the Xeon 8370C of the same run ring is still about 2 % faster for short inputs: it takes 263 ns against 268 here for
+64 bytes, 524 against 535 for HMAC of 32 bytes, 53646 against 54626 for PBKDF2.
 
 Sources: FIPS 180-4 for the algorithm; the Intel SDM, volume 2, for `RORX`, `ANDN`, `PALIGNR`, `PSHUFB`, the
 shifts and the CPUID bits (leaf 7, EBX: BMI1 is bit 3, AVX2 bit 5, BMI2 bit 8); Intel's list of instructions with
@@ -122,7 +122,8 @@ crate is `forbid(unsafe_code)`.
 No data-dependent branches, indices or tables in either backend; round
 constants are loaded at fixed offsets. The ARMv8 SHA instructions are in Arm's
 DIT (data-independent timing) instruction list, and Intel lists every instruction of the x86_64 SHA-512
-kernel that handles data as having data operand independent timing. `ct-check` runs that kernel under Valgrind. Message length and `update`
+kernel that handles data as having data operand independent timing; both promise it only in a mode of the processor
+that this crate does not set (README.md). `ct-check` runs that kernel under Valgrind. Message length and `update`
 boundaries are public (buffering/padding branch on them).
 
 ## Zeroization

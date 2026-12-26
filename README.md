@@ -195,9 +195,9 @@ Two checks, both in `ct-check/`:
   each other; for tags, a wrong first byte against a wrong last one. Next to each runs a control with
   two equal classes. |t| above 4.5 is a signal to investigate, unless the control shows it too.
 
-These are tests, not a proof: they do not exclude small differences. On AArch64 the architecture promises a time
-independent of the data only while `PSTATE.DIT` is set, and this crate does not set it, so there constant time
-also rests on how the processor behaves.
+These are tests, not a proof: they do not exclude small differences. Arm, and Intel since Ice Lake
+and Gracemont, promise data-independent timing only for a list of instructions and only in a mode of the processor
+(`PSTATE.DIT`, `DOITM`). This crate sets neither, so constant time also rests on how the processor behaves.
 
 The largest |t| over these tests, and that of the control in brackets, 2026-12-23, for P-256
 2026-12-24, for ChaCha20-Poly1305 2026-12-25:
