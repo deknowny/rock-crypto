@@ -511,7 +511,7 @@ mod tests {
                     .take(digits);
                 for digit in digits {
                     let random = rng.next_u64();
-                    *digit = if round < 2 || random % 4 != 0 {
+                    *digit = if round < 2 || !random.is_multiple_of(4) {
                         largest
                     } else {
                         (random >> 2) % largest
