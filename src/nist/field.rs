@@ -16,10 +16,8 @@
 //! No function branches on, or indexes memory by, element values. Carries
 //! and borrows become all-zero/all-one masks with arithmetic only, the masks
 //! pass through [`black_box`], and conditional operations take a [`Mask`].
-//! Inversion is Fermat's little theorem with the public exponent `m - 2`
-//! (fixed 4-bit window: the window values come from the public exponent,
-//! never from the element), or, for P-256, a fixed number of division steps
-//! (`divsteps`). Decoding reports whether the input was canonical; that bit is
+//! Inversion is a fixed number of division steps (`divsteps`).
+//! Decoding reports whether the input was canonical; that bit is
 //! the only output that depends on the value, and callers treat it as public
 //! (it is the accept/reject result). See `audit/nist.md`.
 //!
@@ -256,10 +254,7 @@ pub(crate) trait FieldParams<const N: usize>: Copy + 'static {
     }
 
     /// The inverse of `x`, or 0 for 0, in constant time.
-    #[inline(always)]
-    fn invert(x: &Elem<Self, N>) -> Elem<Self, N> {
-        x.invert_by_windows()
-    }
+    fn invert(x: &Elem<Self, N>) -> Elem<Self, N>;
 }
 
 /// An element of the field described by `F`, in Montgomery form, fully
@@ -442,18 +437,18 @@ impl<F: FieldParams<N>, const N: usize> Elem<F, N> {
         Self::from_mont_limbs(F::mont_square(&self.limbs))
     }
 
-    /// `self^(m - 2)`, which is `self^-1` for non-zero `self` (`m` prime)
-    /// and zero for zero.
+    /// `self^-1`, or zero for zero.
     pub(crate) fn invert(&self) -> Self {
         F::invert(self)
     }
 
-    /// [`Elem::invert`] for every modulus.
+    /// `self^(m - 2)`, the inverse by Fermat's theorem, to test the others.
     ///
     /// Fixed 4-bit window over the public exponent: 16 table entries, then
     /// 4 squarings and one multiplication per exponent nibble. Table indices
     /// come from the exponent only, so the access pattern is independent of
     /// `self`.
+    #[cfg(test)]
     pub(super) fn invert_by_windows(&self) -> Self {
         let mut exponent = F::MODULUS.m;
         // m is odd and > 2, so subtracting 2 from the low limb cannot borrow

@@ -13,6 +13,7 @@
 
 mod divsteps;
 pub(crate) mod field;
+mod jacobian;
 pub(crate) mod p256;
 pub(crate) mod p384;
 pub(crate) mod point;

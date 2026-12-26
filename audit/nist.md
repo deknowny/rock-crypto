@@ -35,7 +35,7 @@ earlier 16 KiB (4 bits, 32 rows, 64 additions, 4 doublings), both with the earli
 
 The last row has only one point that a digit can select, but keeps its 16. Every scan reads
 all points of its row. Verification has 2 KiB more, `ODD_TABLE[i] = (2 i + 1) G` for 32 values of `i`.
-`scripts/gen_p256_tables.py` makes both from the curve definition with Python
+`scripts/gen_nist_tables.py` makes both from the curve definition with Python
 integers, and a test computes every entry again with the complete formulas.
 
 **Exceptional cases.** Secret scalars use Jacobian coordinates and the textbook
