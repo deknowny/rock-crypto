@@ -241,13 +241,14 @@ does not use graviola).
 ## Measurements (2026-12-26, eight words and small digits)
 
 GitHub runners, main (6892aa6), this version and OpenSSL 3.5.5 in turn (3.0.13 on Neoverse N2, 4.1.1 on the M1), the fastest of five rounds, microseconds.
-Run 51968672487; EPYC 9V45 is from the runs named below. New 9V45 runs of the final code were not to be had.
+Run 51968672487, and 51969127722 for EPYC 9V45. In the second one, and on Neoverse N2 there, all other rows of `hot_paths_bench` stay within 3 %; their code is the same.
 
 | 2048 bits | secret: before | after | OpenSSL | 65537: before | after | OpenSSL |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | EPYC 7763 (no IFMA) | 2967 | 1737 | 2208 | 20.3 | 14.9 | 18.5 |
 | EPYC 9V74, IFMA | 2570 | 755 | 1930 | 17.7 | 13.0 | 16.0 |
 | EPYC 9V74, AVX2 | 2570 | 1476 | 1930 | 17.7 | 13.0 | 16.0 |
+| EPYC 9V45, IFMA | 1451 | 473 | 1390 | 10.2 | 8.6 | 11.7 |
 | Xeon 8573C, IFMA | 2475 | 682 | 2128 | 17.1 | 14.6 | 18.4 |
 | Xeon 8573C, AVX2 | 2475 | 1977 | 2128 | 17.1 | 14.6 | 18.4 |
 | Neoverse N2 | 2709 | 2244 | 2452 | 18.8 | 15.5 | 19.0 |
@@ -257,6 +258,7 @@ Run 51968672487; EPYC 9V45 is from the runs named below. New 9V45 runs of the fi
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | EPYC 7763 | 9492 | 5049 | 7123 | 21960 | 12320 | 16520 |
 | EPYC 9V74, IFMA | 8311 | 2591 | 6246 | 19209 | 5675 | 14516 |
+| EPYC 9V45, IFMA | 4576 | 1406 | 4523 | 10522 | 3078 | 10498 |
 | Xeon 8573C, IFMA | 7927 | 2144 | 7033 | 18423 | 4419 | 16538 |
 | Neoverse N2 | 8716 | 7273 | 7753 | 20189 | 16874 | 17764 |
 | Apple M1 (virtual) | 6440 | 5442 | 5727 | 14975 | 12886 | 13644 |
