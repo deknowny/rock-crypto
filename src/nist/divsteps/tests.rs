@@ -57,11 +57,11 @@ fn check_batches<F: FieldParams<4>>(seed: u64) {
     for x in values::<F>(&mut rng).iter().take(400) {
         let (mut f, mut g) = (c.m, from_words(x));
         let (mut big_f, mut big_g) = (big(&f), big(&g));
-        let (mut delta, mut big_delta) = (1, 1);
+        let (mut zeta, mut big_delta) = (-1, 1);
         for _ in 0..BATCHES {
             let low = |l: &Limbs| l[0] as u64 | ((l[1] as u64) << BITS);
             let matrix;
-            (delta, matrix) = steps(delta, low(&f), low(&g));
+            (zeta, matrix) = steps(zeta, low(&f), low(&g));
             let [u, v, q, r] = matrix;
             assert!(u.unsigned_abs() + v.unsigned_abs() <= 1 << 62);
             assert!(q.unsigned_abs() + r.unsigned_abs() <= 1 << 62);
@@ -70,7 +70,7 @@ fn check_batches<F: FieldParams<4>>(seed: u64) {
                 divstep(&mut big_delta, &mut big_f, &mut big_g);
             }
             assert_eq!(
-                (delta, big(&f), big(&g)),
+                (-zeta, big(&f), big(&g)),
                 (big_delta, big_f.clone(), big_g.clone())
             );
             assert!(
