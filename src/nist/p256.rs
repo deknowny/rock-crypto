@@ -52,7 +52,7 @@ impl FieldParams<4> for Base {
     }
 
     fn invert(x: &Elem<Self, 4>) -> Elem<Self, 4> {
-        divsteps::invert::<Self, false>(x)
+        divsteps::invert(x)
     }
 }
 
@@ -75,11 +75,7 @@ impl FieldParams<4> for Scalar {
     }
 
     fn invert(x: &Elem<Self, 4>) -> Elem<Self, 4> {
-        divsteps::invert::<Self, false>(x)
-    }
-
-    fn invert_vartime(x: &Elem<Self, 4>) -> Elem<Self, 4> {
-        divsteps::invert::<Self, true>(x)
+        divsteps::invert(x)
     }
 }
 
