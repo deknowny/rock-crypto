@@ -38,7 +38,8 @@ for turn in range(ROUNDS):
     for name in order[turn % len(order):] + order[:turn % len(order)]:
         out = subprocess.run([bins[name]], check=True, capture_output=True, text=True).stdout
         for line in out.splitlines()[1:]:
-            operation, implementation, _, ns = line.split(",")
+            operation, _, ns, *_ = line.split(",")
+            implementation = ""
             times.setdefault((operation, implementation), {}).setdefault(name, []).append(float(ns))
 names = list(bins)
 for title, f in (("fastest", min), ("median", statistics.median)):
