@@ -505,4 +505,4 @@ pub(super) fn wnaf_vartime<const N: usize, const L: usize, const W: usize>(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
