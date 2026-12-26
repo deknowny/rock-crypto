@@ -233,7 +233,7 @@ fn verify_core<C: Curve<N>, const N: usize>(
         return Err(Error::InvalidSignature);
     }
     let e = Elem::<C::S, N>::from_be_bytes_reduced(e);
-    let w = s.invert_vartime();
+    let w = s.invert();
     let u1 = e.mul(&w).to_canonical_limbs();
     let u2 = r.mul(&w).to_canonical_limbs();
     let point = Point::<C, N>::double_mul_vartime(&u1, &u2, &q);

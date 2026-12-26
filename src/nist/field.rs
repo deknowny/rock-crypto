@@ -260,12 +260,6 @@ pub(crate) trait FieldParams<const N: usize>: Copy + 'static {
     fn invert(x: &Elem<Self, N>) -> Elem<Self, N> {
         x.invert_by_windows()
     }
-
-    /// The same for a public `x`, in any time.
-    #[inline(always)]
-    fn invert_vartime(x: &Elem<Self, N>) -> Elem<Self, N> {
-        Self::invert(x)
-    }
 }
 
 /// An element of the field described by `F`, in Montgomery form, fully
@@ -452,11 +446,6 @@ impl<F: FieldParams<N>, const N: usize> Elem<F, N> {
     /// and zero for zero.
     pub(crate) fn invert(&self) -> Self {
         F::invert(self)
-    }
-
-    /// [`Elem::invert`] for a public value, in any time.
-    pub(crate) fn invert_vartime(&self) -> Self {
-        F::invert_vartime(self)
     }
 
     /// [`Elem::invert`] for every modulus.
