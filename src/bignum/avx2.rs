@@ -70,6 +70,16 @@ impl<const N: usize> Digits<N> {
         out
     }
 
+    /// The four digits after those at `i`.
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    fn above(&self, i: usize) -> __m256i {
+        match self.0.get(i + 1) {
+            Some(lanes) => lanes.load(),
+            None => _mm256_setzero_si256(),
+        }
+    }
+
     /// The number has to fit.
     fn to_uint<const L: usize>(self, bits: usize) -> Uint<L> {
         let mut out = Uint::ZERO;
@@ -119,10 +129,7 @@ impl<const N: usize> Shifted<N> {
         let mut out = Self([[Lanes::ZERO; 4]; N]);
         let mut low = x.0[0].load();
         for (i, out) in out.0.iter_mut().enumerate() {
-            let high = match x.0.get(i + 1) {
-                Some(high) => high.load(),
-                None => _mm256_setzero_si256(),
-            };
+            let high = x.above(i);
             for (out, digits) in out.iter_mut().zip(shifts(low, high)) {
                 out.store(digits);
             }
@@ -169,11 +176,22 @@ fn lowest_columns<const N: usize, const W: usize>(
 #[target_feature(enable = "avx2")]
 fn splat(digits: &[u64; 4]) -> [__m256i; 4] {
     [
-        _mm256_set1_epi64x(digits[0].cast_signed()),
-        _mm256_set1_epi64x(digits[1].cast_signed()),
-        _mm256_set1_epi64x(digits[2].cast_signed()),
-        _mm256_set1_epi64x(digits[3].cast_signed()),
+        opaque(_mm256_set1_epi64x(digits[0].cast_signed())),
+        opaque(_mm256_set1_epi64x(digits[1].cast_signed())),
+        opaque(_mm256_set1_epi64x(digits[2].cast_signed())),
+        opaque(_mm256_set1_epi64x(digits[3].cast_signed())),
     ]
+}
+
+/// The same value, of which the compiler knows nothing. It would take a multiplication by a digit apart.
+#[inline]
+#[target_feature(enable = "avx2")]
+fn opaque(mut x: __m256i) -> __m256i {
+    // SAFETY: no instructions.
+    unsafe {
+        core::arch::asm!("/* {0} */", inout(ymm_reg) x, options(pure, nomem, nostack, preserves_flags));
+    }
+    x
 }
 
 /// `sum + x[0] y[0] + ... + x[3] y[3]`
@@ -202,11 +220,7 @@ fn mul<const N: usize, const B: usize, const W: usize>(
         (u, carry) = lowest_columns::<N, W>(&sum.0[0].0, carry, &a.0[0].0, &b.0, constants);
         let (b, u) = (splat(&b.0), splat(&u));
         for i in 0..N {
-            let column = match sum.0.get(i + 1) {
-                Some(column) => column.load(),
-                None => _mm256_setzero_si256(),
-            };
-            let column = add_products(column, &b, &shifted.0[i]);
+            let column = add_products(sum.above(i), &b, &shifted.0[i]);
             sum.0[i].store(add_products(column, &u, &constants.shifted.0[i]));
         }
     }
@@ -237,10 +251,7 @@ fn square<const N: usize, const B: usize, const W: usize>(
         let digits = b.load();
         let (b, u) = (splat(&b.0), splat(&u));
         // The digits of the block itself are not doubled. Below them are zeros, above them doubled ones.
-        let above = match double.0.get(at + 1) {
-            Some(above) => above.load(),
-            None => _mm256_setzero_si256(),
-        };
+        let above = double.above(at);
         let mut edges = [[Lanes::ZERO; 4]; 2];
         for (edge, digits) in edges[0]
             .iter_mut()
@@ -251,18 +262,20 @@ fn square<const N: usize, const B: usize, const W: usize>(
         for (edge, digits) in edges[1].iter_mut().zip(shifts(digits, above)) {
             edge.store(digits);
         }
-        for i in 0..N {
-            let mut column = match sum.0.get(i + 1) {
-                Some(column) => column.load(),
-                None => _mm256_setzero_si256(),
-            };
-            if i > at {
-                column = add_products(column, &b, &shifted.0[i]);
-            } else if i == at {
-                column = add_products(column, &b, &edges[1]);
-            } else if i + 1 == at {
-                column = add_products(column, &b, &edges[0]);
-            }
+        // First the columns that have multiples of `m` only.
+        let zeros = at.saturating_sub(1);
+        for i in 0..zeros {
+            let column = sum.0[i + 1].load();
+            sum.0[i].store(add_products(column, &u, &constants.shifted.0[i]));
+        }
+        if at > 0 {
+            let column = add_products(sum.0[at].load(), &b, &edges[0]);
+            sum.0[at - 1].store(add_products(column, &u, &constants.shifted.0[at - 1]));
+        }
+        let column = add_products(sum.above(at), &b, &edges[1]);
+        sum.0[at].store(add_products(column, &u, &constants.shifted.0[at]));
+        for i in at + 1..N {
+            let column = add_products(sum.above(i), &b, &shifted.0[i]);
             sum.0[i].store(add_products(column, &u, &constants.shifted.0[i]));
         }
     }
