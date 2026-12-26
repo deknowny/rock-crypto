@@ -21,9 +21,9 @@
 
 use core::arch::x86_64::{
     __m256i, _mm_cvtsi64_si128, _mm256_add_epi64, _mm256_alignr_epi8, _mm256_and_si256,
-    _mm256_blend_epi32, _mm256_load_si256, _mm256_mul_epu32, _mm256_or_si256,
-    _mm256_permute2x128_si256, _mm256_permute4x64_epi64, _mm256_set1_epi64x, _mm256_setzero_si256,
-    _mm256_srl_epi64, _mm256_store_si256,
+    _mm256_blend_epi32, _mm256_load_si256, _mm256_or_si256, _mm256_permute2x128_si256,
+    _mm256_permute4x64_epi64, _mm256_set1_epi64x, _mm256_setzero_si256, _mm256_srl_epi64,
+    _mm256_srli_epi64, _mm256_store_si256,
 };
 
 use super::{Modulus, TABLE_LEN, Uint, WINDOW_BITS, ct_eq_u64};
@@ -386,11 +386,16 @@ fn lookup<const N: usize>(table: &Table<N>, index: u64) -> Digits<N> {
             entry[i] = _mm256_or_si256(entry[i], _mm256_and_si256(candidate[i].load(), mask));
         }
     }
-    let shift = _mm_cvtsi64_si128(32 * (index / (TABLE_LEN as u64 / 2)).cast_signed());
-    let mask = _mm256_set1_epi64x(u32::MAX.into());
+    // The lower halves of the words for the entries below 16, else the upper ones.
+    let lower = ct_eq_u64(index / (TABLE_LEN as u64 / 2), 0);
+    let (lower, upper) = (lower & u64::from(u32::MAX), !lower & u64::from(u32::MAX));
+    let lower = _mm256_set1_epi64x(lower.cast_signed());
+    let upper = _mm256_set1_epi64x(upper.cast_signed());
     let mut out = Digits::ZERO;
     for i in 0..N {
-        out.0[i].store(_mm256_and_si256(_mm256_srl_epi64(entry[i], shift), mask));
+        let low = _mm256_and_si256(entry[i], lower);
+        let high = _mm256_and_si256(_mm256_srli_epi64::<32>(entry[i]), upper);
+        out.0[i].store(_mm256_or_si256(low, high));
     }
     out
 }

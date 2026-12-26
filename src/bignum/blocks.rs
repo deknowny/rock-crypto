@@ -18,15 +18,18 @@ use super::{Choice, Modulus, Uint, adc, mac};
 #[rustfmt::skip]
 mod aarch64;
 #[cfg(target_arch = "aarch64")]
-use aarch64 as kernels;
+#[rustfmt::skip]
+mod karatsuba;
+#[cfg(target_arch = "aarch64")]
+use {aarch64 as kernels, karatsuba as wide_kernels};
 #[cfg(target_arch = "x86_64")]
 #[rustfmt::skip]
 mod x86_64;
 #[cfg(target_arch = "x86_64")]
-use x86_64 as kernels;
-#[cfg(target_arch = "x86_64")]
 #[rustfmt::skip]
 mod adx;
+#[cfg(target_arch = "x86_64")]
+use {adx as wide_kernels, x86_64 as kernels};
 
 /// Whether the functions of this module may be called for integers of `words` words.
 #[inline(always)]
@@ -39,27 +42,31 @@ pub(super) fn available(words: usize) -> bool {
 }
 
 /// Whether the kernels for blocks of eight words may be called for integers of `words` words.
-#[cfg(target_arch = "x86_64")]
 #[inline(always)]
 fn wide(words: usize) -> bool {
-    words != 0 && words.is_multiple_of(8) && crate::cpu::adx()
+    #[cfg(target_arch = "aarch64")]
+    let instructions = true;
+    #[cfg(target_arch = "x86_64")]
+    let instructions = crate::cpu::adx();
+    words != 0 && words.is_multiple_of(8) && instructions
 }
 
 /// Eight words of `words` from `at` on.
-#[cfg(target_arch = "x86_64")]
 #[inline(always)]
 fn eight(words: &mut [u64], at: usize) -> &mut [u64; 8] {
     words[at..].first_chunk_mut().expect("eight words")
 }
 
-/// Calls a kernel.
+/// Calls a kernel for blocks of four words, or with `wide` for blocks of eight.
 macro_rules! kernel {
-    ($name:ident($($argument:expr),*)) => {{
+    (wide $name:ident($($argument:expr),*)) => { kernel!(wide_kernels, $name($($argument),*)) };
+    ($name:ident($($argument:expr),*)) => { kernel!(kernels, $name($($argument),*)) };
+    ($module:ident, $name:ident($($argument:expr),*)) => {{
         #[cfg(target_arch = "aarch64")]
-        let result = kernels::$name($($argument),*);
-        // SAFETY: the callers of this module checked `available`.
+        let result = $module::$name($($argument),*);
+        // SAFETY: the callers of this module checked `available`, and `wide` before the kernels of that name.
         #[cfg(target_arch = "x86_64")]
-        let result = unsafe { kernels::$name($($argument),*) };
+        let result = unsafe { $module::$name($($argument),*) };
         result
     }};
 }
@@ -96,21 +103,16 @@ pub(super) fn reduce<const L: usize>(mut t: [[u64; L]; 2], modulus: &Modulus<L>)
     let m = &modulus.m.limbs;
     let words = t.as_flattened_mut();
     let mut high = 0;
-    #[cfg(target_arch = "x86_64")]
     if wide(L) {
         let (lowest, others) = m.split_first_chunk::<8>().expect("eight words");
         for i in (0..L).step_by(8) {
             let (digit, rest) = words[i..]
                 .split_first_chunk_mut::<8>()
                 .expect("eight words");
-            // SAFETY: `wide` checked for the instructions.
-            let above = unsafe {
-                let mut above = adx::reduce_block(digit, lowest, modulus.m_inv[0]);
-                if !others.is_empty() {
-                    adx::row(&mut rest[..L - 8], digit, others, &mut above);
-                }
-                above
-            };
+            let mut above = kernel!(wide reduce_block(digit, lowest, modulus.m_inv[0]));
+            if !others.is_empty() {
+                kernel!(wide row(&mut rest[..L - 8], digit, others, &mut above));
+            }
             for (word, carry) in rest[L - 8..L].iter_mut().zip(above) {
                 (*word, high) = adc(*word, carry, high);
             }
@@ -144,12 +146,10 @@ fn subtract<const L: usize>(value: [u64; L], high: u64, modulus: &Modulus<L>) ->
 pub(super) fn mul<const L: usize>(a: &Uint<L>, b: &Uint<L>, modulus: &Modulus<L>) -> Uint<L> {
     let mut t = [[0; L]; 2];
     let words = t.as_flattened_mut();
-    #[cfg(target_arch = "x86_64")]
     if wide(L) {
         for (i, x) in a.limbs.as_chunks::<8>().0.iter().enumerate() {
             let mut above = [0; 8];
-            // SAFETY: `wide` checked for the instructions.
-            unsafe { adx::row(&mut words[8 * i..8 * i + L], x, &b.limbs, &mut above) };
+            kernel!(wide row(&mut words[8 * i..8 * i + L], x, &b.limbs, &mut above));
             *eight(words, 8 * i + L) = above;
         }
         return reduce(t, modulus);
@@ -170,23 +170,17 @@ pub(super) fn mul<const L: usize>(a: &Uint<L>, b: &Uint<L>, modulus: &Modulus<L>
 pub(super) fn square<const L: usize>(a: &Uint<L>, modulus: &Modulus<L>) -> Uint<L> {
     let mut t = [[0; L]; 2];
     let words = t.as_flattened_mut();
-    #[cfg(target_arch = "x86_64")]
     if wide(L) {
         for (i, x) in a.limbs.as_chunks::<8>().0.iter().enumerate() {
             let i = 8 * i;
             let rest = &a.limbs[i + 8..];
-            // SAFETY: `wide` checked for the instructions.
-            let above = unsafe {
-                let mut above = adx::square_block(eight(words, 2 * i), x);
-                if !rest.is_empty() {
-                    adx::row(&mut words[2 * i + 8..i + L], x, rest, &mut above);
-                }
-                above
-            };
+            let mut above = kernel!(wide square_block(eight(words, 2 * i), x));
+            if !rest.is_empty() {
+                kernel!(wide row(&mut words[2 * i + 8..i + L], x, rest, &mut above));
+            }
             *eight(words, i + L) = above;
         }
-        // SAFETY: as above.
-        unsafe { adx::double_and_add_squares(words, &a.limbs) };
+        kernel!(wide double_and_add_squares(words, &a.limbs));
         return reduce(t, modulus);
     }
     for i in (0..L).step_by(4) {
