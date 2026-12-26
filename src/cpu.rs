@@ -220,7 +220,8 @@ pub(crate) fn vaes512() -> bool {
     }
 }
 
-/// The widest registers that the kernels of AES-GCM and AES-CTR may use.
+/// The widest registers that the kernels of AES-GCM may use. AES-CTR has none for
+/// [`Width::Zmm`] and takes those for [`Width::Ymm`] then.
 #[cfg(target_arch = "x86_64")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, PartialOrd)]
 pub(crate) enum Width {

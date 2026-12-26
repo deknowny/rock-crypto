@@ -42,7 +42,8 @@ pub(crate) struct Keys {
     enc: RoundKeys,
     dec: RoundKeys,
     rounds: usize,
-    width: Width,
+    /// Proves `VAES` with the registers of AVX2.
+    vaes: bool,
 }
 
 impl Keys {
@@ -56,16 +57,14 @@ impl Keys {
             enc: [[0u8; 16]; MAX_ROUNDS + 1],
             dec: [[0u8; 16]; MAX_ROUNDS + 1],
             rounds: crate::aes::rounds(key_len),
-            width: Width::widest(),
+            vaes: Width::widest() >= Width::Ymm,
         })
     }
 
-    /// Restricts CTR to registers that this CPU has and not wider than `width`.
+    /// Turns the kernel with `VAES` off and says whether it was on.
     #[cfg(test)]
-    pub(crate) fn limit(&mut self, width: Width) {
-        if width < self.width {
-            self.width = width;
-        }
+    pub(crate) fn without_vaes(&mut self) -> bool {
+        core::mem::take(&mut self.vaes)
     }
 
     /// Expands `key` in place.
@@ -205,11 +204,11 @@ impl Keys {
         blocks: &mut [[u8; 16]],
         next: Option<&mut [u8; 16]>,
     ) {
-        // SAFETY: a `Keys` value proves AES-NI with `SSSE3`, and `Width::widest` the rest (see module docs).
+        // SAFETY: a `Keys` value proves AES-NI with `SSSE3` (see module docs), and `self.vaes` the rest.
         unsafe {
             match self.rounds {
-                10 => ctr::xor::<10>(&self.enc, self.width, counter, blocks, next),
-                _ => ctr::xor::<14>(&self.enc, self.width, counter, blocks, next),
+                10 => ctr::xor::<10>(&self.enc, self.vaes, counter, blocks, next),
+                _ => ctr::xor::<14>(&self.enc, self.vaes, counter, blocks, next),
             }
         }
     }

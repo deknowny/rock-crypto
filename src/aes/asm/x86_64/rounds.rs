@@ -3,7 +3,9 @@
 //! Not for Miri, which does not run assembly, and not with 32-bit pointers, where the upper half of
 //! a register with a pointer is undefined. The kernels have the same rounds in intrinsics for them.
 
-/// One round for eight registers in an `asm!` block, with instructions of the caller, such as for GHASH, in the middle.
+/// One round for eight registers in an `asm!` block, with instructions of the caller in the middle,
+/// such as for GHASH.
+///
 /// From intrinsics the compiler makes code that takes one register after the other through all
 /// rounds, in which nearly every instruction waits for the one before.
 #[cfg(all(not(miri), target_pointer_width = "64"))]

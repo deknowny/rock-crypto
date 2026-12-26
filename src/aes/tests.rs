@@ -46,48 +46,38 @@ impl Rng {
 
 /// Every backend this build can run: the default selection plus the forced
 /// portable one. On AArch64 asm builds this is hardware + bitsliced, so each
-/// vector test checks both and they are differentially compared. On x86_64 the hardware one comes
-/// with every width of registers that this CPU has, for CTR.
+/// vector test checks both and they are differentially compared. On x86_64 a CPU with `VAES` adds
+/// the kernel of CTR for one without.
 fn aes128_all(key: &[u8; 16]) -> Vec<Aes128> {
     let mut all = vec![Aes128::new(key), Aes128::new_portable(key)];
-    for limit in narrower() {
-        all.push(Aes128::new(key));
-        limit(&mut all.last_mut().unwrap().0);
+    let mut narrow = Aes128::new(key);
+    if without_vaes(&mut narrow.0) {
+        all.push(narrow);
     }
     all
 }
 
 fn aes256_all(key: &[u8; 32]) -> Vec<Aes256> {
     let mut all = vec![Aes256::new(key), Aes256::new_portable(key)];
-    for limit in narrower() {
-        all.push(Aes256::new(key));
-        limit(&mut all.last_mut().unwrap().0);
+    let mut narrow = Aes256::new(key);
+    if without_vaes(&mut narrow.0) {
+        all.push(narrow);
     }
     all
 }
 
-/// What restricts a schedule to narrower registers than the CPU has.
-fn narrower() -> Vec<fn(&mut Schedule)> {
-    #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
-    {
-        use crate::cpu::Width;
-        fn limit(schedule: &mut Schedule, width: Width) {
-            if let super::Backend::X86(keys) = &mut schedule.backend {
-                keys.limit(width);
-            }
-        }
-        let all: [(Width, fn(&mut Schedule)); 2] = [
-            (Width::Xmm, |schedule| limit(schedule, Width::Xmm)),
-            (Width::Ymm, |schedule| limit(schedule, Width::Ymm)),
-        ];
-        let widest = Width::widest();
-        all.into_iter()
-            .filter(|(width, _)| *width < widest)
-            .map(|(_, limit)| limit)
-            .collect()
+/// Whether the schedule used wider registers for CTR until this call.
+#[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+fn without_vaes(schedule: &mut Schedule) -> bool {
+    match &mut schedule.backend {
+        super::Backend::X86(keys) => keys.without_vaes(),
+        super::Backend::Portable(_) => false,
     }
-    #[cfg(not(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64")))]
-    Vec::new()
+}
+
+#[cfg(not(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64")))]
+fn without_vaes(_: &mut Schedule) -> bool {
+    false
 }
 
 // ---------------------------------------------------------------------------
@@ -637,7 +627,9 @@ fn ctr_carries_at_every_place_of_every_group() {
             let mut expected: Vec<_> = (0..75)
                 .map(|block| iv.wrapping_add(block).to_be_bytes())
                 .collect();
-            reference.encrypt_blocks(&mut expected);
+            reference
+                .encrypt_blocks(expected.as_flattened_mut())
+                .unwrap();
             let expected = expected.as_flattened();
             for aes in &ciphers {
                 for len in [1200, 1100 + before as usize, before as usize * 16 + 1] {
