@@ -7,19 +7,22 @@
 //! the identity, `Z = 0`, gives `Z = 0` again, and the group order is odd.) This is why
 //! [`base`] and [`point`], whose scalar is secret, never meet the second case:
 //!
-//! 1. The scalar becomes 64 digits `d[i]` with `|d[i]| <= 8`, [`signed_digits`].
-//! 2. Every addition is `A + d[j] 16^j P`, after multiplying both by a power of 16, where `d[j]` is
-//!    not zero and `A` is the sum of `d[i] 16^i P` over some other places `i`. `P` has the prime
-//!    order `n`. So the operands have the same `x` only if `n` divides
-//!    `S = sum of c[i] 16^i`, with `c[j] = d[j]` or `-d[j]`, and `c[i] = d[i]` or 0 elsewhere.
+//! 1. The scalar becomes `D` digits `d[i]` of radix `2^w` with `|d[i]| <= 2^(w - 1)`, the last one
+//!    at least 0 and `d[D - 1] 2^(w (D - 1)) <= 2^255`, [`signed_digits`]. [`point`] has `w = 4`,
+//!    [`base`] `w = WIDTH`; both have `w >= 4`.
+//! 2. Every addition is `A + d[j] 2^(w j) P`, after multiplying both by a power of 2, where `d[j]`
+//!    is not zero and `A` is the sum of `d[i] 2^(w i) P` over some other places `i`. `P` has the
+//!    prime order `n`. So the operands have the same `x` only if `n` divides
+//!    `S = sum of c[i] 2^(w i)`, with `c[j] = d[j]` or `-d[j]`, and `c[i] = d[i]` or 0 elsewhere.
 //! 3. `S` is not 0: let `m` be the lowest place with `c[m] != 0`. All other terms are multiples of
-//!    `16^(m + 1)`, but `c[m] 16^m` is not, because `0 < |c[m]| <= 8 < 16`.
-//! 4. `|S| <= 8 (16^64 - 1) / 15 < 0.54 * 2^256 < n`. So `n` does not divide `S`.
+//!    `2^(w (m + 1))`, but `c[m] 2^(w m)` is not, because `0 < |c[m]| <= 2^(w - 1) < 2^w`.
+//! 4. `|S| <= 2^(w - 1) (2^(w (D - 1)) - 1) / (2^w - 1) + 2^255 < (8 / 15 + 1) 2^255
+//!    < 0.77 * 2^256 < n`. So `n` does not divide `S`.
 //!
 //! The same argument without `d[j]` shows that `A` is the identity only if all its digits are 0.
 //! That case and `d[j] = 0` do occur; the sum is then replaced under a mask, in constant time.
 
-use super::table::{BASE_TABLE, ODD_TABLE};
+use super::table::{BASE_TABLE, GROUPS, ODD_TABLE, WIDTH};
 use super::{Base, P256, Scalar};
 use crate::curve25519::field::Mask;
 use crate::nist::field::{Elem, FieldParams, reduce_once, sub_mod};
@@ -209,10 +212,20 @@ impl Jacobian {
     }
 }
 
+/// Digits of the scalar of [`base`].
+const DIGITS: usize = 255 / WIDTH as usize + 1;
+
 /// Writes digits of `k mod n` or, where that is `>= 2^255`, of `n - (k mod n)`, and returns a mask
-/// that is true in the second case: `+-k = sum of digits[i] 16^i`, with `digits[i]` in `[-8, 8)`
-/// and the last one in `[0, 8]`. Constant time. The digits are as secret as `k`.
-fn signed_digits(scalar: &[u64; 4], digits: &mut [i8; 64]) -> Mask {
+/// that is true in the second case: `+-k = sum of digits[i] 2^(W i)`, with `digits[i]` in
+/// `[-2^(W - 1), 2^(W - 1))` and the last one at least 0, `digits[D - 1] 2^(W (D - 1)) <= 2^255`.
+/// Constant time. The digits are as secret as `k`.
+fn signed_digits<const W: u32, const D: usize>(scalar: &[u64; 4], digits: &mut [i8; D]) -> Mask {
+    // 255 bits in D - 1 digits and what remains, with the carry, in the last one, which the
+    // second condition keeps within the range of the others. Digits fit in i8.
+    const {
+        assert!(W >= 4 && W <= 6 && D == 255 / W as usize + 1);
+        assert!(255 - W as usize * (D - 1) < W as usize);
+    };
     let n = &Scalar::MODULUS.m;
     // One subtraction is enough: 2^256 < 2 n.
     let mut k = reduce_once(scalar, 0, n);
@@ -225,17 +238,25 @@ fn signed_digits(scalar: &[u64; 4], digits: &mut [i8; 64]) -> Mask {
     }
     let mut carry = 0;
     for (i, digit) in digits.iter_mut().enumerate() {
-        // At most 15 + 1; the last one at most 7 + 1, which stays as it is.
-        let value = ((k[i / 16] >> (4 * (i % 16))) & 15) as i8 + carry;
-        carry = if i == 63 { 0 } else { (value + 8) >> 4 };
-        *digit = value - (carry << 4);
+        let (word, shift) = (W as usize * i / 64, W as usize * i % 64);
+        // The second shift is by 1 to 64, as two shifts. Place W (D - 1) is at most 255.
+        let next = if word < 3 { k[word + 1] } else { 0 };
+        let bits = ((k[word] >> shift) | ((next << 1) << (63 - shift))) & ((1 << W) - 1);
+        // At most 2^W - 1 + 1; the last one stays as it is.
+        let value = bits as i8 + carry;
+        carry = if i == D - 1 {
+            0
+        } else {
+            (value + (1 << (W - 1))) >> W
+        };
+        *digit = value - (carry << W);
     }
     zeroize::u64s(&mut k);
     zeroize::u64s(&mut opposite);
     negated
 }
 
-fn wipe_digits(digits: &mut [i8; 64]) {
+fn wipe_digits<const D: usize>(digits: &mut [i8; D]) {
     digits.fill(0);
     let _ = core::hint::black_box(digits);
 }
@@ -248,10 +269,14 @@ fn magnitude_and_sign(digit: i8) -> (u64, Mask) {
     (magnitude as u64, Mask::from_bit((sign & 1) as u64))
 }
 
-/// `accumulator + digit * row[0]`, where `row[i]` is `(i + 1) row[0]`. Constant time: reads the
-/// whole row and always computes the addition.
+/// `accumulator + digit * row[0]`, where `row[i]` is `(i + 1) row[0]` and `|digit| <= H`. Constant
+/// time: reads the whole row and always computes the addition.
 #[inline(always)]
-fn add_from_row(accumulator: &Jacobian, row: &[[u64; 8]; 8], digit: i8) -> Jacobian {
+fn add_from_row<const H: usize>(
+    accumulator: &Jacobian,
+    row: &[[u64; 8]; H],
+    digit: i8,
+) -> Jacobian {
     let (magnitude, negative) = magnitude_and_sign(digit);
     let mut words = [0u64; 8];
     for (i, entry) in row.iter().enumerate() {
@@ -270,8 +295,9 @@ fn add_from_row(accumulator: &Jacobian, row: &[[u64; 8]; 8], digit: i8) -> Jacob
 
 /// `k G` for a secret scalar, in constant time.
 ///
-/// 64 additions of points from the 16 KiB table and 4 doublings: the table has the multiples of
-/// `256^i G`, so the digits at odd places are added first and multiplied by 16 together.
+/// `DIGITS` additions of points from the table and `WIDTH (GROUPS - 1)` doublings: row `i` of the
+/// table has the multiples of `2^(WIDTH GROUPS i) G`, so the digits at places `GROUPS i + g` are
+/// added first for the highest `g`, then the sum is multiplied by `2^WIDTH`, and so on.
 pub(super) fn base(scalar: &[u64; 4]) -> Point<P256, 4> {
     let _clear = zeroize::ClearStack::<4096>;
     base_core(scalar)
@@ -279,17 +305,21 @@ pub(super) fn base(scalar: &[u64; 4]) -> Point<P256, 4> {
 
 #[inline(never)]
 fn base_core(scalar: &[u64; 4]) -> Point<P256, 4> {
-    let mut digits = [0i8; 64];
-    let negated = signed_digits(scalar, &mut digits);
+    let mut digits = [0i8; DIGITS];
+    let negated = signed_digits::<WIDTH, DIGITS>(scalar, &mut digits);
     let mut sum = Jacobian::IDENTITY;
-    for (row, pair) in BASE_TABLE.iter().zip(digits.as_chunks::<2>().0) {
-        sum = add_from_row(&sum, row, pair[1]);
-    }
-    for _ in 0..4 {
-        sum = sum.double();
-    }
-    for (row, pair) in BASE_TABLE.iter().zip(digits.as_chunks::<2>().0) {
-        sum = add_from_row(&sum, row, pair[0]);
+    for group in (0..GROUPS).rev() {
+        if group + 1 < GROUPS {
+            for _ in 0..WIDTH {
+                sum = sum.double();
+            }
+        }
+        for (row, digit) in BASE_TABLE
+            .iter()
+            .zip(digits.iter().skip(group).step_by(GROUPS))
+        {
+            sum = add_from_row(&sum, row, *digit);
+        }
     }
     wipe_digits(&mut digits);
     let result = sum.negate_if(negated).to_point();
@@ -301,7 +331,7 @@ fn base_core(scalar: &[u64; 4]) -> Point<P256, 4> {
 /// and 64 additions of a multiple up to `8 P`, which a masked scan takes from a table on the stack.
 pub(super) fn point(point: &Point<P256, 4>, scalar: &[u64; 4]) -> Point<P256, 4> {
     let mut digits = [0i8; 64];
-    let negated = signed_digits(scalar, &mut digits);
+    let negated = signed_digits::<4, 64>(scalar, &mut digits);
     // table[i] = (i + 1) P. No addition here is of equal or opposite points: the order is large.
     let mut table = [Jacobian::from_point(point); 8];
     for i in 1..8 {
