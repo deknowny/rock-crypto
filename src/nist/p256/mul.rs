@@ -108,22 +108,21 @@ impl Jacobian {
 
     /// `2 self`, for every point: 4 multiplications and 4 squarings.
     ///
-    /// `M = 3 (X - Z^2) (X + Z^2)` since `a = -3`, `S = X (2Y)^2`, `X3 = M^2 - 2S`,
-    /// `Y3 = M (S - X3) - 8 Y^4`, `Z3 = 2 Y Z`.
+    /// The usual formulas with `Z3 = Y Z` instead of `2 Y Z`, so with `X3` and `Y3` divided by 4 and
+    /// 8, which takes fewer additions: `M = 3 (X - Z^2) (X + Z^2) / 2` since `a = -3`, `S = X Y^2`,
+    /// `X3 = M^2 - 2S`, `Y3 = M (S - X3) - Y^4`.
     fn double(&self) -> Self {
         let zz = self.z.square();
         let t = self.x.sub(&zz).mul(&self.x.add(&zz));
-        let m = t.double().add(&t);
-        let y2 = self.y.double();
-        let yy4 = y2.square();
-        let s = yy4.mul(&self.x);
+        let m = t.half().add(&t);
+        let yy = self.y.square();
+        let s = yy.mul(&self.x);
         let x = m.square().sub(&s).sub(&s);
-        // (4 Y^2)^2 / 2 = 8 Y^4.
-        let y = m.mul(&s.sub(&x)).sub(&yy4.square().half());
+        let y = m.mul(&s.sub(&x)).sub(&yy.square());
         Self {
             x,
             y,
-            z: y2.mul(&self.z),
+            z: self.y.mul(&self.z),
         }
     }
 
