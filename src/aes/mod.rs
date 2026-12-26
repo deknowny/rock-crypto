@@ -79,7 +79,10 @@ const fn rounds(key_len: usize) -> usize {
     not(feature = "portable"),
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
-pub(crate) use portable::RoundKeys;
+pub(crate) use {asm::middle_rounds, portable::RoundKeys};
+
+#[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+pub(crate) use asm::x86_64::rounds;
 
 /// Stack that the operations on more than one block use, overwritten afterwards: x86_64 without
 /// AVX-512 has too few registers for all round keys and the blocks.
@@ -318,8 +321,14 @@ impl Schedule {
         }
     }
 
-    /// XORs keystream for counters `*counter..` into whole blocks.
-    fn ctr_xor_core(&self, counter: &mut u128, blocks: &mut [[u8; 16]]) {
+    /// XORs keystream for counters `*counter..` into whole blocks and writes the block of
+    /// keystream after that into `next`, if there is one.
+    fn ctr_xor_core(
+        &self,
+        counter: &mut u128,
+        blocks: &mut [[u8; 16]],
+        next: Option<&mut [u8; 16]>,
+    ) {
         match &self.backend {
             Backend::Portable(sliced) => {
                 for group in blocks.chunks_mut(4) {
@@ -334,11 +343,16 @@ impl Schedule {
                     }
                     crate::zeroize::bytes(stream.as_flattened_mut());
                 }
+                if let Some(next) = next {
+                    *next = counter.to_be_bytes();
+                    *counter = counter.wrapping_add(1);
+                    sliced.encrypt_blocks(core::slice::from_mut(next));
+                }
             }
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
-            Backend::Aarch64(keys) => keys.ctr_xor(counter, blocks),
+            Backend::Aarch64(keys) => keys.ctr_xor(counter, blocks, next),
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
-            Backend::X86(keys) => keys.ctr_xor(counter, blocks),
+            Backend::X86(keys) => keys.ctr_xor(counter, blocks, next),
         }
     }
 }

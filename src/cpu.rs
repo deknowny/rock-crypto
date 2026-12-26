@@ -220,6 +220,37 @@ pub(crate) fn vaes512() -> bool {
     }
 }
 
+/// The widest registers that the kernels of AES-GCM and AES-CTR may use.
+#[cfg(target_arch = "x86_64")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, PartialOrd)]
+pub(crate) enum Width {
+    Xmm,
+    /// What [`vaes`] stands for.
+    Ymm,
+    /// What [`vaes512`] stands for.
+    Zmm,
+}
+
+#[cfg(target_arch = "x86_64")]
+impl Width {
+    /// The widest that the CPU and the system have; [`Width::Xmm`] says nothing about the CPU.
+    ///
+    /// `--cfg rock_gcm_width="xmm"` or `"ymm"` keeps the kernels narrower, to check and measure them on
+    /// a machine with wider registers. Nothing sets it otherwise. A misspelt value changes nothing and
+    /// gives no error, so `scripts/kernels.py` compares the width with the one it expects.
+    pub(crate) fn widest() -> Self {
+        if cfg!(rock_gcm_width = "xmm") {
+            Self::Xmm
+        } else if vaes512() && !cfg!(rock_gcm_width = "ymm") {
+            Self::Zmm
+        } else if vaes() {
+            Self::Ymm
+        } else {
+            Self::Xmm
+        }
+    }
+}
+
 /// `MULX` (BMI2), on general registers.
 #[cfg(target_arch = "x86_64")]
 #[inline]

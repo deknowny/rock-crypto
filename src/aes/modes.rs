@@ -253,11 +253,12 @@ impl<C: BlockCipher> Ctr<C> {
     #[inline(never)]
     fn xor_blocks(&mut self, data: &mut [u8]) {
         let (blocks, tail) = data.as_chunks_mut::<BLOCK_LEN>();
+        // The block of keystream that the tail begins is made together with the last whole blocks.
+        let next = (!tail.is_empty()).then_some(&mut self.stream);
         self.cipher
             .schedule()
-            .ctr_xor_core(&mut self.counter, blocks);
+            .ctr_xor_core(&mut self.counter, blocks, next);
         if !tail.is_empty() {
-            self.refill();
             for (byte, &key_byte) in tail.iter_mut().zip(&self.stream) {
                 *byte ^= key_byte;
             }
@@ -268,10 +269,9 @@ impl<C: BlockCipher> Ctr<C> {
     /// Generates keystream block `counter` into `stream` and advances. The caller clears the stack.
     #[inline(never)]
     fn refill(&mut self) {
-        self.stream = [0; BLOCK_LEN];
         self.cipher
             .schedule()
-            .ctr_xor_core(&mut self.counter, core::slice::from_mut(&mut self.stream));
+            .ctr_xor_core(&mut self.counter, &mut [], Some(&mut self.stream));
         self.used = 0;
     }
 }

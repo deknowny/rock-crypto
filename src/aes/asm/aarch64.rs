@@ -25,6 +25,8 @@ use crate::aes::portable::{MAX_ROUNDS, RoundKeys};
 use crate::sha2::asm::compress256_sha2;
 use crate::zeroize;
 
+mod ctr;
+
 /// Number of blocks interleaved by the parallel kernels. AESE+AESMC fuse into
 /// one macro-op with roughly 3-cycle latency and up to 4 per cycle throughput
 /// on Apple cores, so 8 independent blocks keep the pipes busy.
@@ -177,12 +179,40 @@ impl Keys {
         }
     }
 
-    pub(crate) fn ctr_xor(&self, counter: &mut u128, blocks: &mut [[u8; 16]]) {
-        // SAFETY: a `Keys` value proves the `aes` feature (see module docs).
+    /// XORs CTR keystream into `blocks`, writes the block of keystream after that into `next` and
+    /// moves `counter` past them.
+    pub(crate) fn ctr_xor(
+        &self,
+        counter: &mut u128,
+        mut blocks: &mut [[u8; 16]],
+        next: Option<&mut [u8; 16]>,
+    ) {
+        // The kernels add to the lower half of the counter alone, so the carry into the upper one
+        // is between two calls. Both halves are public.
+        let before_carry = (*counter as u64).wrapping_neg();
+        let count = blocks.len() as u64 + u64::from(next.is_some());
+        if before_carry != 0 && before_carry < count {
+            let (first, rest) = blocks.split_at_mut(before_carry as usize);
+            self.ctr_xor_without_carry(*counter, first, None);
+            *counter = counter.wrapping_add(u128::from(before_carry));
+            blocks = rest;
+        }
+        let count = blocks.len() + usize::from(next.is_some());
+        self.ctr_xor_without_carry(*counter, blocks, next);
+        *counter = counter.wrapping_add(count as u128);
+    }
+
+    fn ctr_xor_without_carry(
+        &self,
+        counter: u128,
+        blocks: &mut [[u8; 16]],
+        next: Option<&mut [u8; 16]>,
+    ) {
+        // SAFETY: a `Keys` value proves the AES instructions (see module docs).
         unsafe {
             match self.rounds {
-                10 => ctr_xor::<10>(&self.enc, counter, blocks),
-                _ => ctr_xor::<14>(&self.enc, counter, blocks),
+                10 => ctr::xor::<10>(&self.enc, counter, blocks, next),
+                _ => ctr::xor::<14>(&self.enc, counter, blocks, next),
             }
         }
     }
@@ -534,32 +564,4 @@ fn cbc_decrypt<const R: usize>(round_keys: &RoundKeys, iv: &mut [u8; 16], blocks
         previous = cipher;
     }
     store(iv, previous);
-}
-
-#[inline]
-#[target_feature(enable = "aes")]
-fn counter_block(counter: u128) -> uint8x16_t {
-    load(&counter.to_be_bytes())
-}
-
-/// XORs CTR keystream (128-bit big-endian counter starting at `*counter`)
-/// into whole blocks, eight interleaved; advances `*counter` modulo 2^128.
-#[target_feature(enable = "aes")]
-fn ctr_xor<const R: usize>(round_keys: &RoundKeys, counter: &mut u128, blocks: &mut [[u8; 16]]) {
-    let keys = load_keys(round_keys);
-    let (wide, rest) = blocks.as_chunks_mut::<LANES>();
-    for group in wide {
-        let base = *counter;
-        let mut x = core::array::from_fn(|lane| counter_block(base.wrapping_add(lane as u128)));
-        *counter = base.wrapping_add(LANES as u128);
-        encrypt8::<R>(&keys, &mut x);
-        for (block, stream) in group.iter_mut().zip(x) {
-            store(block, veorq_u8(load(block), stream));
-        }
-    }
-    for block in rest {
-        let stream = encrypt1::<R>(&keys, counter_block(*counter));
-        *counter = counter.wrapping_add(1);
-        store(block, veorq_u8(load(block), stream));
-    }
 }

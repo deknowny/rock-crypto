@@ -15,6 +15,7 @@ use core::arch::x86_64::{
     _mm_storeu_si128, _mm_xor_si128,
 };
 
+pub(crate) use crate::cpu::Width;
 use crate::zeroize;
 
 /// Blocks per reduction here.
@@ -22,16 +23,6 @@ const WIDTH: usize = 8;
 /// Precomputed key powers.
 pub(crate) const POWERS: usize = 16;
 const FOLD: i64 = 0xc200_0000_0000_0000_u64 as i64;
-
-/// The widest registers the one-pass kernels may use with a key.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, PartialOrd)]
-pub(crate) enum Width {
-    Xmm,
-    /// `VAES` and `VPCLMULQDQ` with AVX2.
-    Ymm,
-    /// The same with AVX-512 F and BW.
-    Zmm,
-}
 
 /// Powers of the POLYVAL key, little-endian bytes, the highest first: `powers[j]` is `H^(16 - j)`,
 /// so any consecutive ones can be loaded together for consecutive blocks. `folds[j]` is that power
@@ -53,23 +44,10 @@ impl Key {
         if !crate::cpu::aes_clmul() {
             return None;
         }
-        // `--cfg rock_gcm_width="xmm"` or `"ymm"` keeps the one-pass kernels narrower than the CPU
-        // allows, to check and measure them on a machine with wider registers. Nothing sets it
-        // otherwise. A misspelt value changes nothing and gives no error, so `scripts/kernels.py`
-        // compares the width with the one it expects.
-        let width = if cfg!(rock_gcm_width = "xmm") {
-            Width::Xmm
-        } else if crate::cpu::vaes512() && !cfg!(rock_gcm_width = "ymm") {
-            Width::Zmm
-        } else if crate::cpu::vaes() {
-            Width::Ymm
-        } else {
-            Width::Xmm
-        };
         Some(Self {
             powers: [[0u8; 16]; POWERS],
             folds: [[0u8; 16]; POWERS],
-            width,
+            width: Width::widest(),
         })
     }
 
