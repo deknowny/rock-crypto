@@ -77,7 +77,7 @@ fn tables_hold_the_documented_multiples() {
             expected = expected.add(&row_base);
             assert_eq!(as_point(entry), encoding(&expected));
         }
-        for _ in 0..8 {
+        for _ in 0..WIDTH as usize * GROUPS {
             row_base = row_base.double();
         }
     }
@@ -89,25 +89,41 @@ fn tables_hold_the_documented_multiples() {
     }
 }
 
-#[test]
-fn signed_digits_add_up() {
+fn check_signed_digits<const W: u32, const D: usize>() {
     let n = BigInt::from(to_big(&Scalar::MODULUS.m));
     let mut rng = TestRng::new(0xd161);
     let mut scalars = edge_scalars();
     scalars.extend((0..500).map(|_| random_scalar(&mut rng)));
+    let half = 1i8 << (W - 1);
+    let top = BigInt::from(1u8) << 255usize;
     for scalar in &scalars {
-        let mut digits = [0i8; 64];
-        let negated = signed_digits(scalar, &mut digits).bit() == 1;
+        let mut digits = [0i8; D];
+        let negated = signed_digits::<W, D>(scalar, &mut digits).bit() == 1;
         let mut sum = BigInt::ZERO;
         for digit in digits.iter().rev() {
-            sum = sum * 16 + *digit;
+            sum = (sum << W as usize) + *digit;
         }
         // The bounds that the module's proof relies on.
-        assert!(digits.iter().all(|digit| (-8..=8).contains(digit)));
-        assert!(digits[63] >= 0 && sum <= BigInt::from(1u8) << 255usize);
+        assert!(digits.iter().all(|digit| (-half..=half).contains(digit)));
+        assert!(digits[D - 1] >= 0 && sum <= top);
+        assert!(BigInt::from(digits[D - 1]) << (W as usize * (D - 1)) <= top);
         let sum = if negated { -sum } else { sum };
         assert_eq!((BigInt::from(to_big(scalar)) - sum) % &n, BigInt::ZERO);
     }
+    // Step 4 of the proof: the largest |S| is below n.
+    let mut largest = BigInt::from(1u8) << 255usize;
+    for place in 0..D - 1 {
+        largest += BigInt::from(half) << (W as usize * place);
+    }
+    assert!(largest < n);
+}
+
+#[test]
+fn signed_digits_add_up() {
+    check_signed_digits::<4, 64>();
+    check_signed_digits::<5, 52>();
+    check_signed_digits::<6, 43>();
+    check_signed_digits::<WIDTH, DIGITS>();
 }
 
 #[test]
