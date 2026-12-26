@@ -285,7 +285,8 @@ Nanoseconds before / after / OpenSSL, by message length in bytes, on virtual mac
 minimum of five alternating runs of each program. OpenSSL is 3.5.5 on x86_64, 3.0.13 on Neoverse
 N2 and 4.1.1 on the Mac. The Xeon changed its clock during the run, so its numbers are less certain.
 These are from before the CPU was asked in the call (see below). After that the times for 16 bytes changed by less than
-3 ns and those for 16 KiB by less than 4 %.
+3 ns and those for 16 KiB by less than 4 %; 64 bytes from the middle of a block took 4 to 5.5 ns more on an EPYC 9V74,
+still less than before this kernel.
 
 | Processor | Key | 16 | 64 | 256 | 1024 | 4096 | 16384 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -320,7 +321,8 @@ five alternating runs; AES-128, then AES-256):
 | Xeon 6975P-C | 672 | 716 | 671 | 864 | 895 | 851 |
 | EPYC 9V74 | 729 | 761 | 740 | 890 | 913 | 881 |
 
-In a second program, with other cases, the version with the field was at most 1.5 % slower. There the present one took, for
+In a second program, with other cases, the version with the field was at most 1.5 % slower on x86_64
+(up to 4 % on the Neoverse N2 and 3 % on the M1). There the present one took, for
 AES and AES-GCM keys, from 0.9 % less to 2.3 % more than before in seven runs on EPYC processors, up to
 4.2 % more in an eighth, and up to 4.7 % more on the Xeon 8573C. With all functions aligned to 64 bytes the same versions became up to 6 % slower or faster,
 so differences of this size also come from the place of the code.
