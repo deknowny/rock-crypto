@@ -92,9 +92,6 @@ fn profile() {
     time("invert_scalar windows", 300, || {
         black_box(black_box(&scalar).invert_by_windows());
     });
-    time("divsteps scalar vartime", 300, || {
-        black_box(black_box(&scalar).invert_vartime());
-    });
     time("divsteps base", 300, || {
         black_box(crate::nist::divsteps::invert::<Base>(black_box(&fe)));
     });
