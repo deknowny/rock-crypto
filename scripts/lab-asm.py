@@ -19,3 +19,6 @@ print("ASM", target, len(old), "functions of sha2 before,", len(new), "after")
 for name in sorted(old.keys() | new.keys()):
     same = old.get(name) == new.get(name)
     print("ASM", "same" if same else "DIFFERENT", len(old.get(name, [])), len(new.get(name, [])), name)
+    if not same:
+        for a, b in zip(old.get(name, []), new.get(name, [])):
+            if a != b: print("ASM   -", a, "\nASM   +", b)

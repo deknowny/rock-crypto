@@ -38,6 +38,7 @@ env:
 
 jobs:
   compare:
+    if: inputs.what == 'compare'
     name: sha512 old and new (${{ matrix.machine }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -59,6 +60,7 @@ jobs:
           ROCK_BENCH_ONLY: sha512,sha384,ed25519-sign,sha256
           ROCK_BENCH_SIZES: 64
   code:
+    if: inputs.what == 'timing'
     name: machine code on arm64
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
