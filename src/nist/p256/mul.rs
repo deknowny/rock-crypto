@@ -48,6 +48,47 @@ impl Affine {
     }
 }
 
+/// A point to add many times: with `Z^2` and `Z^3`, which every addition needs.
+#[derive(Clone, Copy)]
+struct Addend {
+    point: Jacobian,
+    zz: Fe,
+    zzz: Fe,
+}
+
+impl Addend {
+    /// All words 0.
+    const EMPTY: Self = Self {
+        point: Jacobian {
+            x: Fe::ZERO,
+            y: Fe::ZERO,
+            z: Fe::ZERO,
+        },
+        zz: Fe::ZERO,
+        zzz: Fe::ZERO,
+    };
+
+    fn new(point: Jacobian) -> Self {
+        let zz = point.z.square();
+        let zzz = zz.mul(&point.z);
+        Self { point, zz, zzz }
+    }
+
+    fn select(&self, rhs: &Self, choice: Mask) -> Self {
+        Self {
+            point: self.point.select(&rhs.point, choice),
+            zz: self.zz.select(&rhs.zz, choice),
+            zzz: self.zzz.select(&rhs.zzz, choice),
+        }
+    }
+
+    fn zeroize(&mut self) {
+        self.point.zeroize();
+        self.zz.zeroize();
+        self.zzz.zeroize();
+    }
+}
+
 /// A point in Jacobian coordinates; the identity has `Z = 0` and `Y != 0`.
 #[derive(Clone, Copy)]
 struct Jacobian {
@@ -155,22 +196,21 @@ impl Jacobian {
         Self::finish_add(&self.x, &self.y, &h, &r, &self.z)
     }
 
-    /// `U1`, `S1`, `H` and `R` of `self + rhs`, 6 multiplications and 2 squarings.
+    /// `U1`, `S1`, `H` and `R` of `self + rhs`, 5 multiplications and 1 squaring.
     #[inline(always)]
-    fn differences(&self, rhs: &Self) -> (Fe, Fe, Fe, Fe) {
+    fn differences(&self, rhs: &Addend) -> (Fe, Fe, Fe, Fe) {
         let zz1 = self.z.square();
-        let zz2 = rhs.z.square();
-        let u1 = self.x.mul(&zz2);
-        let u2 = rhs.x.mul(&zz1);
-        let s1 = self.y.mul(&rhs.z.mul(&zz2));
-        let s2 = rhs.y.mul(&self.z.mul(&zz1));
+        let u1 = self.x.mul(&rhs.zz);
+        let u2 = rhs.point.x.mul(&zz1);
+        let s1 = self.y.mul(&rhs.zzz);
+        let s2 = rhs.point.y.mul(&self.z.mul(&zz1));
         (u1, s1, u2.sub(&u1), s2.sub(&s1))
     }
 
     /// `self + rhs`, wrong if one of them is the identity or `self` is `rhs` or `-rhs`.
-    fn add(&self, rhs: &Self) -> Self {
+    fn add(&self, rhs: &Addend) -> Self {
         let (u1, s1, h, r) = self.differences(rhs);
-        Self::finish_add(&u1, &s1, &h, &r, &self.z.mul(&rhs.z))
+        Self::finish_add(&u1, &s1, &h, &r, &self.z.mul(&rhs.point.z))
     }
 
     /// `self + rhs` for all points. Branches on them: public inputs only.
@@ -186,18 +226,18 @@ impl Jacobian {
     }
 
     /// `self + rhs` for all points. Branches on them: public inputs only.
-    fn add_vartime(&self, rhs: &Self) -> Self {
-        if rhs.is_identity().bit() == 1 {
+    fn add_vartime(&self, rhs: &Addend) -> Self {
+        if rhs.point.is_identity().bit() == 1 {
             return *self;
         }
         if self.is_identity().bit() == 1 {
-            return *rhs;
+            return rhs.point;
         }
         let (u1, s1, h, r) = self.differences(rhs);
         if h.is_zero().bit() == 1 {
             return self.same_x_vartime(&r);
         }
-        Self::finish_add(&u1, &s1, &h, &r, &self.z.mul(&rhs.z))
+        Self::finish_add(&u1, &s1, &h, &r, &self.z.mul(&rhs.point.z))
     }
 
     /// The sum with a point of the same `x`: the same point if `R = 0`, else the opposite one.
@@ -332,13 +372,13 @@ pub(super) fn point(point: &Point<P256, 4>, scalar: &[u64; 4]) -> Point<P256, 4>
     let mut digits = [0i8; 64];
     let negated = signed_digits::<4, 64>(scalar, &mut digits);
     // table[i] = (i + 1) P. No addition here is of equal or opposite points: the order is large.
-    let mut table = [Jacobian::from_point(point); 8];
+    let mut table = [Addend::new(Jacobian::from_point(point)); 8];
     for i in 1..8 {
-        table[i] = if i % 2 == 1 {
-            table[i / 2].double()
+        table[i] = Addend::new(if i % 2 == 1 {
+            table[i / 2].point.double()
         } else {
-            table[i - 1].add(&table[0])
-        };
+            table[i - 1].point.add(&table[0])
+        });
     }
     let mut sum = Jacobian::IDENTITY;
     for (place, digit) in digits.iter().enumerate().rev() {
@@ -348,14 +388,14 @@ pub(super) fn point(point: &Point<P256, 4>, scalar: &[u64; 4]) -> Point<P256, 4>
             }
         }
         let (magnitude, negative) = magnitude_and_sign(*digit);
-        let mut addend = Jacobian::IDENTITY;
+        let mut addend = Addend::EMPTY;
         for (i, entry) in table.iter().enumerate() {
             addend = addend.select(entry, Mask::eq_u64(magnitude, i as u64 + 1));
         }
-        addend = addend.negate_if(negative);
+        addend.point = addend.point.negate_if(negative);
         sum = sum
             .add(&addend)
-            .select(&addend, sum.is_identity())
+            .select(&addend.point, sum.is_identity())
             .select(&sum, Mask::eq_u64(magnitude, 0));
         addend.zeroize();
     }
@@ -374,10 +414,10 @@ pub(super) fn double_vartime(u1: &[u64; 4], u2: &[u64; 4], q: &Point<P256, 4>) -
     let digits1 = wnaf_vartime::<7>(u1);
     let digits2 = wnaf_vartime::<5>(u2);
     // q, 3 q, ..., 15 q.
-    let mut table = [Jacobian::from_point(q); 8];
-    let twice = table[0].double();
+    let mut table = [Addend::new(Jacobian::from_point(q)); 8];
+    let twice = Addend::new(table[0].point.double());
     for i in 1..8 {
-        table[i] = table[i - 1].add_vartime(&twice);
+        table[i] = Addend::new(table[i - 1].point.add_vartime(&twice));
     }
     let mut sum = Jacobian::IDENTITY;
     for (digit1, digit2) in digits1.iter().zip(&digits2).rev() {
@@ -394,7 +434,7 @@ pub(super) fn double_vartime(u1: &[u64; 4], u2: &[u64; 4], q: &Point<P256, 4>) -
         if *digit2 != 0 {
             let mut addend = table[usize::from(digit2.unsigned_abs() / 2)];
             if *digit2 < 0 {
-                addend.y = addend.y.neg();
+                addend.point.y = addend.point.y.neg();
             }
             sum = sum.add_vartime(&addend);
         }
