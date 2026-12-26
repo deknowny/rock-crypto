@@ -5,8 +5,8 @@ Covers `src/nist/` (field, point, curve constants), `src/ecdh/` and
 multiplications (next section), with assembly for its fields on AArch64 and
 x86_64. Zeroization goes through `crate::zeroize`.
 
-Provenance: the arithmetic is textbook (word-serial Montgomery CIOS, Fermat
-inversion), the group law is Renes-Costello-Batina 2016 Algorithms 4 and 6
+Provenance: the arithmetic is textbook (word-serial Montgomery CIOS, inversion by
+Fermat's theorem for P-384 and by division steps for P-256), the group law is Renes-Costello-Batina 2016 Algorithms 4 and 6
 (`a = -3`) transcribed from the paper and first checked in Python against
 affine arithmetic, ECDSA follows SEC 1 §4.1 / FIPS 186-5 and nonce
 generation RFC 6979 §3.2. No code was taken from ring, BoringSSL, graviola,
@@ -21,30 +21,37 @@ checks `G` on the curve, `n G = O` and the modulus shapes and prints the limbs.
 below, which P-384 uses. P-256 replaces them. The tests compare each replacement
 with the generic code, which shares neither formulas nor tables with it.
 
-**Generator table.** `BASE_TABLE[i][j] = (j + 1) 256^i G`, 32 rows of 8 affine
-points, 16 KiB. The scalar becomes 64 signed digits in `[-8, 8]`; the digits at
-odd places are added first, then 4 doublings, then those at even places: 64
-mixed additions. The size is a choice: with 5-bit digits (26 rows of 16 points,
-26 KiB) 12 additions less are needed, but each scan reads twice as many
-points; with 6 bits it is 44 KiB. By the count of operations neither saves more than
-about a tenth of the time (an estimate, not measured), so the smallest one stays.
-Verification has 2 KiB more, `ODD_TABLE[i] = (2 i + 1) G` for 32 values of `i`.
+**Generator table.** `BASE_TABLE[i][j] = (j + 1) 32^i G`, 52 rows of 16 affine
+points, 53,248 bytes. The scalar becomes 52 signed digits in `[-16, 16]`, one for each row:
+52 mixed additions and no doubling. The size is a choice. The code allows digits of 4 to 6
+bits and fewer rows with doublings between them; the time of the public key against the
+earlier 16 KiB (4 bits, 32 rows, 64 additions, 4 doublings), both with the earlier inversion modulo `p`:
+
+| digits, rows, size | EPYC 7763 | Neoverse N2 |
+| --- | ---: | ---: |
+| 5 bits, 26 rows, 26 KiB | 0.88 | 0.88 |
+| 6 bits, 22 rows, 44 KiB | 0.84 | 0.87 |
+| 5 bits, 52 rows, 52 KiB | 0.83 | 0.84 |
+
+The last row has only one point that a digit can select, but keeps its 16. Every scan reads
+all points of its row. Verification has 2 KiB more, `ODD_TABLE[i] = (2 i + 1) G` for 32 values of `i`.
 `scripts/gen_p256_tables.py` makes both from the curve definition with Python
 integers, and a test computes every entry again with the complete formulas.
 
 **Exceptional cases.** Secret scalars use Jacobian coordinates and the textbook
 additions, which fail for equal and for opposite operands and for the identity.
 `src/nist/p256/mul.rs` has the proof that the first two never occur: such a case
-needs the order `n` to divide a number `sum c[i] 16^i` with `|c[i]| <= 8` and
-not all `c[i] = 0`; this number is not 0, by its lowest non-zero digit, and is at
-most `8 (16^64 - 1) / 15 < 0.54 * 2^256 < n`. It holds for every order of the
-additions, so for the generator and for other points alike. The scalar is first
-reduced mod `n`, and `n - k` is used for `k >= 2^255`, or the last digit could
-exceed 8. The identity (only zero digits so far) and a zero digit do occur:
+needs the order `n` to divide a number `sum c[i] 2^(w i)` with `|c[i]| <= 2^(w - 1)` and
+not all `c[i] = 0`; this number is not 0, by its lowest non-zero digit, and is
+below `0.77 * 2^256 < n`. It holds for every order of the
+additions, so for the generator (`w = 5`) and for other points (`w = 4`) alike. The scalar is first
+reduced mod `n`, and `n - k` is used for `k >= 2^255`, or the last digit could be too large. The identity (only zero digits so far) and a zero digit do occur:
 the sum is always computed and then replaced under a mask. The formulas are the
 usual ones for `y^2 = x^3 - 3x + b` (Cohen, Miyaji and Ono, "Efficient elliptic
 curve exponentiation using mixed coordinates", ASIACRYPT 1998): doubling 4M + 4S,
-addition 12M + 4S, mixed addition 8M + 3S.
+addition 12M + 4S, mixed addition 8M + 3S. The doubling computes `Z3 = Y Z` instead of `2 Y Z`, which
+divides `X3` by 4 and `Y3` by 8: the same point with fewer additions, but one halving. The table of
+multiples of a point keeps `Z^2` and `Z^3` with each, so an addition from it takes 11M + 3S.
 
 **Verification** handles public data: width-7 digits for the generator, width 5
 for the key, and branches for the exceptional cases.
@@ -53,9 +60,17 @@ for the key, and branches for the exceptional cases.
 time. Since `-p^-1 mod 2^64 = 1`, the multiple of `p` to add is the lowest word
 itself, and adding it takes shifts, one subtraction and one carry chain. For `n`,
 only its two lower words need multiplications. The bounds are in
-`src/nist/p256/arith.rs`. Inversions have fixed chains: 255 squarings and 12
-multiplications mod `p`; mod `n` the upper half of the exponent is a chain
-and the lower half goes through a sliding window. Both exponents are public.
+`src/nist/p256/arith.rs`. 
+**Inversion** (`src/nist/divsteps.rs`), modulo `p` and modulo `n`, for secret values: the division
+steps of Bernstein and Yang, "Fast constant-time gcd computation and modular inversion" (2019).
+Theorem 11.2 there bounds the number of steps for 256-bit inputs by
+`floor((49 * 256 + 57) / 17) = 741`; the code always runs 744, as 12 batches of 62. A batch looks at the
+lowest words only and gives a matrix of four signed words, which is then applied to the whole numbers. The
+bounds of all intermediate values are in the module. No carry chain or wide register is needed, so it is safe Rust on
+all targets. The tests compare every batch with single steps of the definition on big integers, and
+the inverses with Fermat's method. LLVM keeps the selections of the steps free of jumps: they
+use masks made by arithmetic, without `black_box`, and `ct-check` looks at the result as for the
+other code.
 
 **Assembly** (`arith/aarch64.rs`, `arith/x86_64.rs`): whole operations, that is
 multiplication and squaring with their reduction modulo `p` and `n`, and addition and
@@ -86,7 +101,7 @@ data operand independent timing.
   `borrow & !carry` mask). `add`/`sub` correct with one masked
   subtraction/addition. All selects are bitwise; no data-dependent
   branches or indices.
-- Inversion: `x^(m-2)`, fixed 4-bit window over the public exponent (16-entry
+- Inversion (P-384): `x^(m-2)`, fixed 4-bit window over the public exponent (16-entry
   table indexed by exponent nibbles only, 64N squarings + 16N
   multiplications). Inverse of zero is zero.
 - Decoding: `from_be_bytes_ct` returns the element and a canonical mask
@@ -137,7 +152,7 @@ data operand independent timing.
 ## ECDSA (`src/ecdsa/`)
 
 - Verification: `r, s in [1, n-1]`, `e` = leftmost `8L` bytes of the digest
-  (or the shorter digest right-aligned) reduced mod `n`, `w = s^-1` (Fermat),
+  (or the shorter digest right-aligned) reduced mod `n`, `w = s^-1`,
   `R = u1 G + u2 Q` with the variable-time double multiplication, reject the
   identity, accept iff `x(R) mod n = r` (one conditional subtraction since
   `p < 2n`). This is the plain comparison; Maxwell's `r + n` shortcut is not
@@ -152,7 +167,7 @@ data operand independent timing.
   `qlen = 8L`), candidate rejected if `0` or `>= n` (masked range check,
   branch on the public rejection outcome only, probability `< 2^-32`),
   `r = x(kG) mod n`, `s = k^-1 (e + r d)` with constant-time multiplication
-  and Fermat inversion, restart on `r = 0` or `s = 0`. DRBG state, nonce,
+  and inversion, restart on `r = 0` or `s = 0`. DRBG state, nonce,
   nonce inverse, `r d` and scalar copies are wiped. No additional
   randomness (hedging) is mixed in: signatures are exactly RFC 6979, which
   ring does not produce (ring randomizes nonces), so cross-checks verify
@@ -217,8 +232,8 @@ The barrier has a cost for P-384 (README.md). The assembly kernels of P-256 do w
 
 ## Open items
 
-- Speed of P-384: special-form reduction, dedicated squaring, a generator table.
-- Speed of P-256: a variable-time inversion of `s` in the verification.
+- Speed of P-384: special-form reduction, dedicated squaring, a generator table, and an inversion by
+  division steps, which needs 7 limbs and `floor((49 * 384 + 57) / 17) = 1110` steps, so 18 batches of 62.
 - Timing results on an idle machine, and on Apple Silicon.
 - Compressed point decoding is intentionally absent (ring rejects it too).
 
