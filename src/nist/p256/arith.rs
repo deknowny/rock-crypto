@@ -262,46 +262,6 @@ pub(super) fn invert_base(x: &Elem<Base, 4>) -> Elem<Base, 4> {
     out
 }
 
-/// `x^(n - 2)`, the inverse of `x`, or 0 for 0. The exponent is public, so the operations are
-/// always the same: its upper half is `ffffffff 00000000 ffffffff ffffffff`, the lower one goes in
-/// windows of up to 4 bits that end in a one.
-pub(super) fn invert_scalar(x: &Elem<Scalar, 4>) -> Elem<Scalar, 4> {
-    const LOW: u128 = 0xbce6_faad_a717_9e84_f3b9_cac2_fc63_254f;
-    // odd[i] = x^(2 i + 1)
-    let mut odd = [*x; 8];
-    let mut square = x.square();
-    for i in 1..8 {
-        odd[i] = odd[i - 1].mul(&square);
-    }
-    let mut ones8 = square_mul(&odd[7], 4, &odd[7]);
-    let mut ones16 = square_mul(&ones8, 8, &ones8);
-    let mut ones32 = square_mul(&ones16, 16, &ones16);
-    let mut out = square_mul(&ones32, 64, &ones32);
-    out = square_mul(&out, 32, &ones32);
-    let mut left = 128;
-    while left > 0 {
-        if (LOW >> (left - 1)) & 1 == 0 {
-            out = out.square();
-            left -= 1;
-            continue;
-        }
-        let mut width = left.min(4);
-        while (LOW >> (left - width)) & 1 == 0 {
-            width -= 1;
-        }
-        left -= width;
-        let window = (LOW >> left) as usize & ((1 << width) - 1);
-        out = square_mul(&out, width, &odd[window / 2]);
-    }
-    for power in odd
-        .iter_mut()
-        .chain([&mut square, &mut ones8, &mut ones16, &mut ones32])
-    {
-        power.zeroize();
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
