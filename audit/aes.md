@@ -69,8 +69,8 @@ full four-block cost per block; CTR, CBC decryption and ECB fill all lanes.
 `#[target_feature(enable = "aes")]` functions. Intrinsics were chosen over
 `global_asm!` because LLVM already schedules `AESE`+`AESMC` pairs adjacently
 (so Apple/Cortex cores fuse them) and keeps all round keys in `v` registers
-once the kernel is monomorphised on the round count; there is no
-sequence here LLVM gets wrong that hand assembly would fix.
+once the kernel is monomorphised on the round count. The one exception is CTR
+with AES-256, see "CTR kernels" below.
 
 Dispatch: `Keys::empty` returns `None` unless
 `cfg!(target_feature = "aes") || is_aarch64_feature_detected!("aes")`. A `Keys`
@@ -264,9 +264,9 @@ What took time before, found by reading the compiled loops and by adding one cha
 - Counter blocks were made in general registers. They are made in vector registers now, with
   additions to the lower 64 bits only. A call in which these 64 bits overflow is split there, so the
   kernels never see the carry. That is a branch on the counter, which is public.
-
 - On AArch64 `EOR3` of the SHA-3 extension XORs the last round key, the block and the keystream at
-  once: 5 to 7 % at 16 KiB on Neoverse N2, nothing on Apple M1. The loop is compiled twice, with
+  once: 5 to 7 % at 16 KiB on Neoverse N2, nothing on Apple M1, measured with the compiler's order of
+  the rounds. The loop is compiled twice, with
   and without it.
 - The compiler made a function for the rounds, with the blocks passed in memory, when the loop and
   the code for the end both used it. They are a macro on AArch64.
