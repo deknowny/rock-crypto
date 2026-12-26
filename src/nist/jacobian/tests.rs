@@ -144,7 +144,8 @@ fn signed_digits_add_up() {
 
 #[test]
 fn magnitude_and_sign_of_every_digit() {
-    for digit in -8..=8i8 {
+    // `signed_digits` allows at most 6 bits.
+    for digit in -32..=32i8 {
         let (magnitude, negative) = magnitude_and_sign(digit);
         assert_eq!(magnitude, u64::from(digit.unsigned_abs()));
         assert_eq!(negative.bit() == 1, digit < 0);

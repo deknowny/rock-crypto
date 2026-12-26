@@ -207,9 +207,9 @@ jobs:
       - run: cargo check --locked --lib --target ${{ matrix.target }} ${{ matrix.flags }}
 
   vectors:
-    # The vectors of RFC 8439 on every kind of target: the program needs none of the oracles in C.
+    # Published vectors (RFC 8439, P-256 and P-384) on every kind of target: the program needs none of the oracles in C.
     if: github.event.pull_request.draft != true
-    name: RFC 8439 vectors on ${{ matrix.target }}
+    name: published vectors on ${{ matrix.target }}
     runs-on: ${{ matrix.os || 'ubuntu-latest' }}
     timeout-minutes: 30
     env:

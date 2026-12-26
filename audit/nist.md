@@ -220,14 +220,22 @@ with the field code for `p`, which is this version. ring 0.17.14, whose keys are
 | agree, field | 233.8 | 159.8 | 233.5 | 246.6 |
 | agree, ring | 310.0 | 231.4 | 372.2 | 361.6 |
 | public key: before, this version, ring | 430.1, 53.0, 309.7 | 303.0, 35.0, 230.9 | 414.9, 51.3, 371.8 | 435.5, 55.7, 361.1 |
+| sign: before, this version, ring | 462.8, 63.5, 335.1 | 323.1, 41.6, 248.9 | 444.1, 59.8, 400.6 | 467.4, 62.9, 389.3 |
 | verify: before, this version, ring | 353.0, 239.0, 600.5 | 247.2, 162.0, 446.5 | 348.2, 237.7, 722.0 | 360.4, 251.4, 700.0 |
 
 Runs 51949708962, 51949705894, 51949712138 and 51949721464, in the order of the columns. P-256 stayed within 1% in all four. Measured and
 not taken, each of them under 5% of the agreement or not on two kinds of processor:
 
-- 5-bit digits for points other than the generator, with a table of 16: 0 to 2% faster;
-- `Z3` before the rest in the doubling: 1 to 2% faster;
-- multiplication and squaring inlined into the formulas: 5% faster on a Neoverse V3, 3% slower on a Xeon 8573C.
+- 5-bit digits for points other than the generator, with a table of 16: 0 to 2% faster (Xeon 8573C, run 51946815712;
+  EPYC 7763, 51946818759 and 51946822841; Neoverse V3, 51946826594);
+- multiplication and squaring inlined into the formulas: 5% faster on the Neoverse V3, 3% slower on the Xeon 8573C,
+  1% slower on the EPYC 7763 (the same runs);
+- `Z3` before the rest in the doubling: 0.5 to 2% faster (Neoverse N2, run 51948892144; Xeon 6975P-C, 51948895207;
+  EPYC 7763, 51948897657; EPYC 9V45, 51948900243).
+
+The multiplication reduces after every row. Against a reduction of the finished product the agreement takes 3 to 5% less on
+the Xeon 6975P-C, the EPYC 7763 and an EPYC 9V74 (run 51948541572), and up to 1% more on the Neoverse N2 and the EPYC 9V45.
+
 P-256 on x86_64, 2026-12-26: one kernel for each operation on points. Four versions in turn on one machine,
 `examples/hot_paths_bench.rs`, fastest of 12 passes, in µs: the version of the next table; "order", the Rust code with one
 check of the processor for each scalar multiplication and the new order of the steps, but without new kernels;
@@ -311,7 +319,7 @@ guarantee, so `ct-check` looks at the result: no jump or address depends on a se
 the checked builds, except for the public outcomes of the range checks. README.md lists the builds
 and the timing results.
 
-The barrier has a cost for P-384, whose additions and subtractions modulo `p` go through memory for it. The assembly kernels of P-256 do without it.
+The barrier has a cost for P-384: the mask of every addition and subtraction modulo `p` goes through memory. The assembly kernels of P-256 do without it.
 
 ## Open items
 

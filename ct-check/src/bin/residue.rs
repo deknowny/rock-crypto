@@ -583,6 +583,11 @@ fn main() {
         let key = ecdsa::SigningKey::from_private_key(algorithm, s);
         black_box(key.as_ref().unwrap().sign(b"message"));
     });
+    check("p384 sign", &secret(48), |s, _| {
+        let algorithm = &ecdsa::ECDSA_P384_SHA384_FIXED_SIGNING;
+        let key = ecdsa::SigningKey::from_private_key(algorithm, s);
+        black_box(key.as_ref().unwrap().sign(b"message"));
+    });
     check("ed25519 sign", &secret(32), |s, _| {
         let key = ed25519::SigningKey::from_seed_slice(s);
         black_box(key.as_ref().unwrap().sign(b"message"));

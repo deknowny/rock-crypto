@@ -114,6 +114,11 @@ fn main() {
             let key = ecdh::p384::PrivateKey::from_slice(bytes).unwrap();
             timed!(key.public_key())
         });
+        secret("p384-sign", scaled(10_000), 48, |bytes| {
+            let algorithm = &ecdsa::ECDSA_P384_SHA384_FIXED_SIGNING;
+            let key = ecdsa::SigningKey::from_private_key(algorithm, bytes).unwrap();
+            timed!(key.sign(black_box(&[0x4d; 64])))
+        });
     }
     if wanted("chacha") {
         // The kernels that Valgrind cannot run (AVX-512, SVE2, `XAR`) have only this. The secret is the key,

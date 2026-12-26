@@ -1,4 +1,5 @@
-//! The test vectors of RFC 8439 and of the XChaCha draft through the public functions.
+//! The test vectors of RFC 8439, of the XChaCha draft, and for P-256 and P-384 of RFC 6979 (signatures) and of
+//! RFC 5903 and NIST (agreements) through the public functions.
 //!
 //! The unit tests of the crate need oracles in C, which cannot be built for every target. This
 //! program needs nothing, so it also runs for 32-bit, big-endian and WebAssembly targets, under an
@@ -7,9 +8,14 @@
 use std::collections::HashMap;
 
 use rock::aead::{chacha20poly1305 as aead, xchacha20poly1305 as xaead};
-use rock::{chacha20, poly1305};
+use rock::{chacha20, ecdh, ecdsa, poly1305};
 
 const VECTORS: &str = include_str!("../../../tests/data/rfc8439_tests.txt");
+const SIGNATURES: &str = include_str!("../../../tests/data/rfc6979_ecdsa_tests.txt");
+const AGREEMENTS: &str = include_str!("../../../tests/data/agreement_tests.txt");
+
+/// The interpreter needs seconds for each operation on a curve: there one vector of each kind and curve.
+const PER_CURVE: usize = if cfg!(miri) { 1 } else { usize::MAX };
 
 fn hex(text: &str) -> Vec<u8> {
     text.as_bytes()
@@ -107,6 +113,82 @@ fn check(case: &Case) {
     }
 }
 
+/// The records of a file whose fields are `NAME = value`, without its comments.
+fn records(text: &str) -> impl Iterator<Item = Case<'_>> {
+    text.split("\n\n").filter_map(|record| {
+        let fields: HashMap<_, _> = record
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .filter_map(|line| line.split_once(" = "))
+            .collect();
+        (!fields.is_empty()).then_some(Case(fields))
+    })
+}
+
+/// Signs and verifies, and rejects the signature of another message.
+fn check_signatures(
+    curve: &str,
+    digest: &str,
+    signing: &'static ecdsa::SigningAlgorithm,
+    verifying: &ecdsa::VerificationAlgorithm,
+) -> usize {
+    let mut count = 0;
+    let wanted = |case: &Case| case.0["Curve"] == curve && case.0["Digest"] == digest;
+    for case in records(SIGNATURES).filter(wanted).take(PER_CURVE) {
+        let message = case.0["Msg"].trim_matches('"').as_bytes();
+        let key = ecdsa::SigningKey::from_private_key(signing, &case.bytes("X")).unwrap();
+        let public = [vec![4], case.bytes("Ux"), case.bytes("Uy")].concat();
+        assert_eq!(key.public_key(), public);
+        let signature = key.sign(message);
+        let expected = [case.bytes("R"), case.bytes("S")].concat();
+        assert_eq!(signature.as_bytes(), expected);
+        verifying.verify(&public, message, &expected).unwrap();
+        assert!(verifying.verify(&public, b"other", &expected).is_err());
+        println!("ok: {curve} {digest} signature");
+        count += 1;
+    }
+    count
+}
+
+macro_rules! check_agreements {
+    ($module:ident, $curve:literal) => {{
+        let mut count = 0;
+        let wanted = |case: &Case| case.0["Curve"] == $curve && case.0.contains_key("Output");
+        for case in records(AGREEMENTS).filter(wanted).take(PER_CURVE) {
+            let key = ecdh::$module::PrivateKey::from_slice(&case.bytes("D")).unwrap();
+            assert_eq!(key.public_key().as_bytes()[..], case.bytes("MyQ"));
+            let peer = ecdh::$module::PublicKey::from_sec1(&case.bytes("PeerQ")).unwrap();
+            assert_eq!(key.agree(&peer).as_bytes()[..], case.bytes("Output"));
+            println!("ok: {} agreement", $curve);
+            count += 1;
+        }
+        count
+    }};
+}
+
+fn check_curves() {
+    let signatures = [
+        check_signatures(
+            "P-256",
+            "SHA256",
+            &ecdsa::ECDSA_P256_SHA256_FIXED_SIGNING,
+            &ecdsa::ECDSA_P256_SHA256_FIXED,
+        ),
+        check_signatures(
+            "P-384",
+            "SHA384",
+            &ecdsa::ECDSA_P384_SHA384_FIXED_SIGNING,
+            &ecdsa::ECDSA_P384_SHA384_FIXED,
+        ),
+    ];
+    let agreements = [
+        check_agreements!(p256, "P-256"),
+        check_agreements!(p384, "P-384"),
+    ];
+    assert_eq!(signatures, [PER_CURVE.min(2); 2]);
+    assert!(agreements.iter().all(|&count| count >= PER_CURVE.min(25)));
+}
+
 fn main() {
     println!(
         "{}, {} bits, {} endian, {}",
@@ -138,4 +220,5 @@ fn main() {
     }
     assert_eq!(count, 32);
     println!("{count} vectors");
+    check_curves();
 }
