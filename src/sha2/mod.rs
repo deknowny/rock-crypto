@@ -8,7 +8,7 @@
 //! # Constant-Time Scope
 //!
 //! The compression functions use only fixed add/rotate/shift/boolean
-//! operations (or the equivalent ARMv8 SHA instructions) and no
+//! operations (or the equivalent SHA instructions) and no
 //! data-dependent table lookups or branches. The total message length and the
 //! boundaries of `update` calls are public: buffering and padding branch on
 //! them.
@@ -20,8 +20,8 @@
 //! `SHA256SU1`) when runtime detection reports `sha2`, and SHA-384/512 use the
 //! ARMv8.2 SHA-512 instructions when it reports `sha3` (Apple M-series and
 //! other cores with FEAT_SHA512). On x86_64, SHA-256 uses the SHA extensions
-//! (`SHA256RNDS2`, `SHA256MSG1`, `SHA256MSG2`) when the CPU has them. Every other target, and portable builds, use
-//! the safe Rust implementation. See `audit/sha2.md`.
+//! (`SHA256RNDS2`, `SHA256MSG1`, `SHA256MSG2`) when the CPU has them, and SHA-384/512 a kernel for AVX2, BMI1 and BMI2.
+//! Every other target, and portable builds, use the safe Rust implementation. See `audit/sha2.md`.
 //!
 //! # Zeroization
 //!
@@ -35,6 +35,8 @@ mod portable;
 
 #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
 pub(crate) mod asm;
+#[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+mod avx2;
 #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
 pub(crate) mod shani;
 
@@ -522,6 +524,11 @@ fn compress512(state: &mut [u64; 8], blocks: &[[u8; SHA512_BLOCK_LEN]]) {
             asm::compress512(state, blocks);
             return;
         }
+    }
+    #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+    if avx2::available() {
+        avx2::compress512(state, blocks);
+        return;
     }
     portable::compress512(state, blocks);
 }

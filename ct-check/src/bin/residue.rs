@@ -718,6 +718,24 @@ fn main() {
     check_part("hmac key sha512", &key, &with_pads(&key), |s, _| {
         black_box(&hmac::Key::<Sha512>::new(s));
     });
+    // The schedule adds a constant to every word of the padded key, here the first four (FIPS 180-4,
+    // section 4.2.3).
+    let mut part = with_pads(&key);
+    let constants = [
+        0x428a_2f98_d728_ae22u64,
+        0x7137_4491_23ef_65cd,
+        0xb5c0_fbcf_ec4d_3b2f,
+        0xe9b5_dba5_8189_dbbc,
+    ];
+    for pad in [0x36, 0x5c] {
+        for (word, constant) in key.as_chunks::<8>().0.iter().zip(constants) {
+            let word = u64::from_be_bytes(word.map(|byte| byte ^ pad));
+            part.extend_from_slice(&word.wrapping_add(constant).to_be_bytes());
+        }
+    }
+    check_part("hmac sign sha512", &key, &part, |s, _| {
+        black_box(hmac::sign(&hmac::Key::<Sha512>::new(s), b"message"));
+    });
     check("hmac sign", &key, |s, _| {
         black_box(hmac::sign(&hmac::Key::<Sha256>::new(s), b"message"));
     });

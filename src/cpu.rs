@@ -266,6 +266,20 @@ pub(crate) fn bmi2() -> bool {
     }
 }
 
+/// `ANDN` (BMI1), on general registers.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+pub(crate) fn bmi1() -> bool {
+    #[cfg(feature = "std")]
+    {
+        std::arch::is_x86_feature_detected!("bmi1")
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        crate::backend::has(crate::backend::BMI1)
+    }
+}
+
 /// The x86 SHA extensions with `SSSE3` (byte reversal and word alignment).
 #[cfg(target_arch = "x86_64")]
 #[inline]

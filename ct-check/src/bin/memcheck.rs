@@ -149,12 +149,13 @@ fn main() -> ExitCode {
     // Valgrind emulates only some instructions, and the kernels that need others are not checked.
     #[cfg(target_arch = "x86_64")]
     println!(
-        "seen by the library: aes {}, pclmulqdq {}, ssse3 {}, avx2 {}, sha {}, bmi2 {}",
+        "seen by the library: aes {}, pclmulqdq {}, ssse3 {}, avx2 {}, sha {}, bmi1 {}, bmi2 {}",
         std::arch::is_x86_feature_detected!("aes"),
         std::arch::is_x86_feature_detected!("pclmulqdq"),
         std::arch::is_x86_feature_detected!("ssse3"),
         std::arch::is_x86_feature_detected!("avx2"),
         std::arch::is_x86_feature_detected!("sha"),
+        std::arch::is_x86_feature_detected!("bmi1"),
         std::arch::is_x86_feature_detected!("bmi2"),
     );
     #[cfg(target_arch = "aarch64")]

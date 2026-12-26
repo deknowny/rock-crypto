@@ -24,8 +24,8 @@ FEATURES = features()
 if platform.machine() == "x86_64":
     KERNELS = {
         "scalar": ([], "scalar of scalar"),
-        "avx2": (["avx2", "bmi2"], "avx2 of scalar avx2"),
-        "avx512vl": (["avx2", "bmi2", "avx512f", "avx512vl"], "avx512vl of scalar avx2 avx512vl"),
+        "avx2": (["avx2", "bmi1", "bmi2"], "avx2 of scalar avx2"),
+        "avx512vl": (["avx2", "bmi1", "bmi2", "avx512f", "avx512vl"], "avx512vl of scalar avx2 avx512vl"),
     }
     WIDTHS = {
         "xmm": (["aes", "pclmulqdq", "ssse3"], "xmm"),

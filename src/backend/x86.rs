@@ -5,14 +5,15 @@ use core::arch::x86::{__cpuid, __cpuid_count, _xgetbv};
 #[cfg(target_arch = "x86_64")]
 use core::arch::x86_64::{__cpuid, __cpuid_count, _xgetbv};
 
-use super::{AES_CLMUL, AVX2, AVX512, BMI2, IFMA, SHA_NI, VAES, VAES512};
+use super::{AES_CLMUL, AVX2, AVX512, BMI1, BMI2, IFMA, SHA_NI, VAES, VAES512};
 
 // Leaf 1 ECX: PCLMULQDQ, SSSE3, AES-NI.
 pub(super) const AES_CLMUL_BITS: u32 = (1 << 1) | (1 << 9) | (1 << 25);
 // Leaf 1 ECX: SSSE3; leaf 7 subleaf 0 EBX: SHA.
 pub(super) const SSSE3_BIT: u32 = 1 << 9;
 pub(super) const SHA_BIT: u32 = 1 << 29;
-// Leaf 7 subleaf 0 EBX: BMI2.
+// Leaf 7 subleaf 0 EBX: BMI1, BMI2.
+pub(super) const BMI1_BIT: u32 = 1 << 3;
 pub(super) const BMI2_BITS: u32 = 1 << 8;
 // Leaf 1 ECX: XSAVE, OSXSAVE, AVX.
 pub(super) const AVX_PREREQUISITES: u32 = (1 << 26) | (1 << 27) | (1 << 28);
@@ -47,6 +48,9 @@ pub(super) fn detect() -> u16 {
         let ebx = leaf7.ebx;
         if ebx & SHA_BIT != 0 && ecx & SSSE3_BIT != 0 {
             features |= SHA_NI;
+        }
+        if ebx & BMI1_BIT != 0 {
+            features |= BMI1;
         }
         if ebx & BMI2_BITS != 0 {
             features |= BMI2;
