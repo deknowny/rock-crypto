@@ -100,16 +100,9 @@ fn check_inverses<F: FieldParams<4>>(seed: u64) {
     let mut rng = TestRng::new(seed);
     for x in values::<F>(&mut rng) {
         let x = Elem::<F, 4>::from_mont_limbs(x);
-        let expected = x.invert_by_windows().mont_limbs();
         assert_eq!(
-            invert::<F, false>(&x).mont_limbs(),
-            expected,
-            "{:x?}",
-            x.mont_limbs()
-        );
-        assert_eq!(
-            invert::<F, true>(&x).mont_limbs(),
-            expected,
+            invert(&x).mont_limbs(),
+            x.invert_by_windows().mont_limbs(),
             "{:x?}",
             x.mont_limbs()
         );

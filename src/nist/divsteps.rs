@@ -16,9 +16,8 @@
 //! The inverse of 0 is 0, as with Fermat's method: `f` stays `m` and `d` stays 0.
 //!
 //! Numbers are five signed limbs of 62 bits, `sum of l[i] 2^(62 i)`, with `l[0..4]` in
-//! `[0, 2^62)` and a signed top limb; products go through `i128`. The constant-time version always
-//! runs the 12 batches, and selects with masks made by arithmetic. The other one, for public
-//! values, stops when `g` is 0.
+//! `[0, 2^62)` and a signed top limb; products go through `i128`. All 12 batches always run, and
+//! selections use masks made by arithmetic.
 
 use super::field::{Elem, FieldParams};
 use crate::zeroize;
@@ -162,17 +161,14 @@ fn negate_if(x: &mut Limbs, mask: i64) {
     x[4] = ((x[4] ^ mask) - mask) + carry;
 }
 
-/// `1 / x` in Montgomery form, or 0 for 0. In constant time unless `VARTIME`.
-pub(super) fn invert<F: FieldParams<4>, const VARTIME: bool>(x: &Elem<F, 4>) -> Elem<F, 4> {
+/// `1 / x` in Montgomery form, or 0 for 0. Constant time.
+pub(super) fn invert<F: FieldParams<4>>(x: &Elem<F, 4>) -> Elem<F, 4> {
     let c = const { Constants::of::<F>() };
     let (mut f, mut g) = (c.m, from_words(&x.mont_limbs()));
     let (mut d, mut e) = ([0; 5], c.r2);
     let mut zeta = -1;
     let mut matrix = [0; 4];
     for _ in 0..BATCHES {
-        if VARTIME && g == [0; 5] {
-            break;
-        }
         let low = |l: &Limbs| l[0] as u64 | ((l[1] as u64) << BITS);
         (zeta, matrix) = steps(zeta, low(&f), low(&g));
         let [u, v, q, r] = matrix;

@@ -100,6 +100,22 @@ pub(super) const fn add_mod<const N: usize>(a: &[u64; N], b: &[u64; N], m: &[u64
     reduce_once(&s, carry, m)
 }
 
+/// `a / 2 mod m` for `a < m`: `(a + m) / 2` for odd `a`, which is below `m` too.
+#[inline(always)]
+pub(super) fn half_mod<const N: usize>(a: &[u64; N], m: &[u64; N]) -> [u64; N] {
+    let odd = Mask::from_bit(a[0] & 1);
+    let mut out = [0u64; N];
+    let mut carry = 0;
+    for ((out, a), m) in out.iter_mut().zip(a).zip(m) {
+        (*out, carry) = adc(*a, m & odd.0, carry);
+    }
+    for i in 0..N {
+        let above = if i + 1 < N { out[i + 1] } else { carry };
+        out[i] = (out[i] >> 1) | (above << 63);
+    }
+    out
+}
+
 /// `(a - b) mod m` for `a, b < m`: subtract, then add `m` under the borrow
 /// mask.
 #[inline(always)]
@@ -255,16 +271,16 @@ pub(crate) trait FieldParams<const N: usize>: Copy + 'static {
         sub_mod(a, b, &Self::MODULUS.m)
     }
 
-    /// `x^(m - 2)`, in constant time.
+    /// `a / 2 mod m` for `a < m`, below `m`, in constant time.
+    #[inline(always)]
+    fn half(a: &[u64; N]) -> [u64; N] {
+        half_mod(a, &Self::MODULUS.m)
+    }
+
+    /// The inverse of `x`, or 0 for 0, in constant time.
     #[inline(always)]
     fn invert(x: &Elem<Self, N>) -> Elem<Self, N> {
         x.invert_by_windows()
-    }
-
-    /// The same for a public `x`, in any time.
-    #[inline(always)]
-    fn invert_vartime(x: &Elem<Self, N>) -> Elem<Self, N> {
-        Self::invert(x)
     }
 }
 
@@ -420,20 +436,10 @@ impl<F: FieldParams<N>, const N: usize> Elem<F, N> {
         self.add(self)
     }
 
-    /// `self / 2`: `(self + m) / 2` for odd limbs, which is below `m` too.
+    /// `self / 2`.
     #[inline]
     pub(crate) fn half(&self) -> Self {
-        let odd = Mask::from_bit(self.limbs[0] & 1);
-        let mut limbs = [0u64; N];
-        let mut carry = 0;
-        for ((out, a), m) in limbs.iter_mut().zip(&self.limbs).zip(&F::MODULUS.m) {
-            (*out, carry) = adc(*a, m & odd.0, carry);
-        }
-        for i in 0..N {
-            let above = if i + 1 < N { limbs[i + 1] } else { carry };
-            limbs[i] = (limbs[i] >> 1) | (above << 63);
-        }
-        Self::from_mont_limbs(limbs)
+        Self::from_mont_limbs(F::half(&self.limbs))
     }
 
     /// `self * rhs`.
@@ -452,11 +458,6 @@ impl<F: FieldParams<N>, const N: usize> Elem<F, N> {
     /// and zero for zero.
     pub(crate) fn invert(&self) -> Self {
         F::invert(self)
-    }
-
-    /// [`Elem::invert`] for a public value, in any time.
-    pub(crate) fn invert_vartime(&self) -> Self {
-        F::invert_vartime(self)
     }
 
     /// [`Elem::invert`] for every modulus.

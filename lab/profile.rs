@@ -96,10 +96,7 @@ fn profile() {
         black_box(black_box(&scalar).invert_vartime());
     });
     time("divsteps base", 300, || {
-        black_box(crate::nist::divsteps::invert::<Base, false>(black_box(&fe)));
-    });
-    time("divsteps base vartime", 300, || {
-        black_box(crate::nist::divsteps::invert::<Base, true>(black_box(&fe)));
+        black_box(crate::nist::divsteps::invert::<Base>(black_box(&fe)));
     });
     time("to_canonical_limbs (generic)", 3000, || {
         black_box(black_box(fe).to_canonical_limbs());
@@ -117,6 +114,7 @@ fn profile() {
     ];
     let j = Jacobian::from_point(&g.double().add(&g));
     let affine = Affine::from_table(&BASE_TABLE[3][5]);
+    let addend = Addend::new(j);
     time("jacobian double x100", 300, || {
         let mut v = black_box(j);
         for _ in 0..100 {
@@ -134,7 +132,7 @@ fn profile() {
     time("jacobian add x100", 300, || {
         let mut v = black_box(j);
         for _ in 0..100 {
-            v = v.add(&j);
+            v = v.add(&addend);
         }
         black_box(v.x);
     });
