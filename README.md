@@ -44,7 +44,7 @@ primitive are in `audit/*.md`.
 | `sha1` | SHA-1, HMAC-SHA1 | portable, AArch64 SHA1 instructions, x86_64 SHA extensions | legacy (MTProto, TURN) |
 | `md5` | MD5 (RFC 1321) | portable | broken, only where an old protocol fixes it |
 | `blake3` | BLAKE3: hash, keyed hash, key derivation | portable | for short inputs; the designers' vectors |
-| `sha2` | SHA-224, SHA-256, SHA-384, SHA-512 | portable, AArch64 SHA2/SHA512 instructions, x86_64 SHA extensions (SHA-224/256) | |
+| `sha2` | SHA-224, SHA-256, SHA-384, SHA-512 | portable, AArch64 SHA2/SHA512 instructions, x86_64 SHA extensions (SHA-224/256), x86_64 AVX2 with BMI1 and BMI2 (SHA-384/512) | |
 | `hmac`, `hkdf` | HMAC, HKDF (RFC 2104, RFC 5869) | generic over `hash::Hash` | constant-time tag check |
 | `chacha20` | ChaCha20 (RFC 8439) | portable, AArch64 NEON and SVE2, x86_64 AVX2 and AVX-512VL | |
 | `poly1305` | Poly1305 (RFC 8439) | portable | |

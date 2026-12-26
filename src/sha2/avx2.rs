@@ -132,7 +132,7 @@ fn compress512_avx2(state: &mut [u64; 8], blocks: &[[u8; SHA512_BLOCK_LEN]]) {
         macro_rules! round {
             ($t:literal, $a:ident $b:ident $c:ident $d:ident $e:ident $f:ident $g:ident $h:ident) => {
                 // In assembly because the compiler orders the additions in another way and spills
-                // working variables, which costs 7 to 15 % (`audit/sha2.md`).
+                // working variables, which costs 4 to 15 % (`audit/sha2.md`).
                 #[cfg(all(not(miri), target_pointer_width = "64"))]
                 // SAFETY: reads the word `$t` of the sixteen in `sums` and changes only registers
                 // that are declared, and flags. BMI1 and BMI2 are target features of this function.
