@@ -4,11 +4,12 @@
 Everything is derived with Python integers from the P-256 parameters of FIPS 186-5 and the affine
 group law of `gen_nist_vectors.py`; nothing is copied from another implementation.
 
-BASE_TABLE[i][j] = (j + 1) * 256^i * G for i in 0..32, j in 0..8: every even place of a signed
-radix-16 scalar. ODD_TABLE[i] = (2 i + 1) * G for i in 0..32: the digits of a width-7 NAF.
+BASE_TABLE[i][j] = (j + 1) * 2^(WIDTH GROUPS i) * G for j below 2^(WIDTH - 1): the digits of a signed
+radix-2^WIDTH scalar, whose places i GROUPS, ..., i GROUPS + GROUPS - 1 share row i (the others are
+reached by doublings). ODD_TABLE[i] = (2 i + 1) * G for i in 0..32: the digits of a width-7 NAF.
 An entry is the affine x and then y, in Montgomery form (times 2^256 mod p), little-endian limbs.
 
-Usage: python3 -I scripts/gen_p256_tables.py > src/nist/p256/table.rs
+Usage: python3 -I scripts/gen_p256_tables.py [WIDTH GROUPS] > src/nist/p256/table.rs
 """
 
 import importlib.util
@@ -24,6 +25,11 @@ spec.loader.exec_module(vectors)
 CURVE = vectors.CURVES["P-256"]
 P = CURVE["p"]
 G = (CURVE["gx"], CURVE["gy"])
+WIDTH, GROUPS = (int(sys.argv[1]), int(sys.argv[2])) if len(sys.argv) > 2 else (5, 1)
+# Digits of a scalar below 2^255: the last one takes the carry.
+DIGITS = 255 // WIDTH + 1
+ROWS = -(-DIGITS // GROUPS)
+ENTRIES = 1 << (WIDTH - 1)
 
 
 def entry(point, indent):
@@ -45,20 +51,25 @@ def main():
         "//! Public multiples of the P-256 generator: affine `x`, then `y`, in Montgomery form,",
         "//! little-endian limbs.",
         "",
-        "/// `BASE_TABLE[i][j] = (j + 1) * 256^i * G` (16 KiB).",
+        "/// Bits of a digit of the scalar.",
+        f"pub(super) const WIDTH: u32 = {WIDTH};",
+        "/// Places of digits that share a row of the table.",
+        f"pub(super) const GROUPS: usize = {GROUPS};",
+        "",
+        f"/// `BASE_TABLE[i][j] = (j + 1) * 2^({WIDTH * GROUPS} i) * G` ({ROWS * ENTRIES * 64} bytes).",
         "#[rustfmt::skip]",
-        "pub(super) static BASE_TABLE: [[[u64; 8]; 8]; 32] = [",
+        f"pub(super) static BASE_TABLE: [[[u64; 8]; {ENTRIES}]; {ROWS}] = [",
     ]
     row = G
-    for _ in range(32):
+    for _ in range(ROWS):
         out.append("    [")
         point = row
-        for j in range(8):
+        for j in range(ENTRIES):
             out += entry(point, 8)
-            if j < 7:
+            if j < ENTRIES - 1:
                 point = vectors.add(CURVE, point, row)
         out.append("    ],")
-        for _ in range(8):
+        for _ in range(WIDTH * GROUPS):
             row = vectors.add(CURVE, row, row)
     out += ["];", "", "/// `ODD_TABLE[i] = (2 i + 1) * G` (2 KiB)."]
     out += ["#[rustfmt::skip]", "pub(super) static ODD_TABLE: [[u64; 8]; 32] = ["]
