@@ -136,10 +136,14 @@ fn run(operation: fn(&[u8], &mut Vec<u8>), input: &[u8], result: &mut Vec<u8>) {
     black_box(&mut gap);
 }
 
-/// With the argument `chacha` only ChaCha20 and Poly1305 are checked.
+/// With the argument `chacha` only ChaCha20, Poly1305 and AES-CTR are checked, which have kernels that
+/// `rock_check_only_kernel` chooses.
 fn skipped(name: &str) -> bool {
     let only_chacha = std::env::args().nth(1).is_some_and(|only| only == "chacha");
-    only_chacha && !name.contains("chacha") && !name.contains("poly1305")
+    only_chacha
+        && !["chacha", "poly1305", "ctr"]
+            .iter()
+            .any(|part| name.contains(part))
 }
 
 /// `operation` gets the secret and the place for its result, both on the heap.
@@ -852,37 +856,36 @@ fn main() {
     // operations. Nothing runs after the clearing here.
     static GCM: OnceLock<aes_gcm::Aes256Gcm> = OnceLock::new();
     GCM.get_or_init(|| aes_gcm::Aes256Gcm::from_slice(&key).unwrap());
-    static CTR: OnceLock<aes::Aes256> = OnceLock::new();
-    CTR.get_or_init(|| aes::Aes256::from_slice(&key).unwrap());
     // The state is not dropped, because that would write to the cleared stack again. Seeking is by
     // itself: two calls that clear at different depths leave a return address between their zeros.
-    check_depth("aes256ctr seek", &[], 512, |_, _| {
-        black_box(&ManuallyDrop::new(modes::Ctr::new_at(
-            CTR.get().unwrap(),
-            &[1; 16],
-            5,
-        )));
-    });
-    for len in LENGTHS.into_iter().filter(|&len| len > 0) {
-        LEN.store(len, Ordering::Relaxed);
-        check_depth(
-            &format!("aes256ctr {len}"),
-            &[7; 4096][..len],
-            512,
-            |_, out| {
-                let mut ctr = ManuallyDrop::new(modes::Ctr::new(CTR.get().unwrap(), &[1; 16]));
-                ctr.apply_keystream(out);
-            },
-        );
-        let mut stream = vec![0; len];
-        modes::Ctr::new(CTR.get().unwrap(), &[1; 16]).apply_keystream(&mut stream);
-        let both = [&key[..], &stream].concat();
-        check_part(&format!("aes256ctr {len}"), &key, &both, |_, out| {
-            out.resize(LEN.load(Ordering::Relaxed), 7);
-            modes::Ctr::new(CTR.get().unwrap(), &[1; 16]).apply_keystream(out);
-            out.clear();
-        });
+    macro_rules! ctr {
+        ($aes:ident, $name:literal, $key:expr) => {{
+            static CTR: OnceLock<aes::$aes> = OnceLock::new();
+            let key = $key;
+            CTR.get_or_init(|| aes::$aes::from_slice(key).unwrap());
+            check_depth(concat!($name, "ctr seek"), &[], 512, |_, _| {
+                let ctr = modes::Ctr::new_at(CTR.get().unwrap(), &[1; 16], 5);
+                black_box(&ManuallyDrop::new(ctr));
+            });
+            for len in LENGTHS.into_iter().filter(|&len| len > 0) {
+                LEN.store(len, Ordering::Relaxed);
+                let name = format!(concat!($name, "ctr {}"), len);
+                check_depth(&name, &[7; 4096][..len], 512, |_, out| {
+                    let mut ctr = ManuallyDrop::new(modes::Ctr::new(CTR.get().unwrap(), &[1; 16]));
+                    ctr.apply_keystream(out);
+                });
+                let mut stream = vec![0; len];
+                modes::Ctr::new(CTR.get().unwrap(), &[1; 16]).apply_keystream(&mut stream);
+                check_part(&name, key, &[key, &stream].concat(), |_, out| {
+                    out.resize(LEN.load(Ordering::Relaxed), 7);
+                    modes::Ctr::new(CTR.get().unwrap(), &[1; 16]).apply_keystream(out);
+                    out.clear();
+                });
+            }
+        }};
     }
+    ctr!(Aes128, "aes128", &key[..16]);
+    ctr!(Aes256, "aes256", &key[..]);
     for len in LENGTHS {
         LEN.store(len, Ordering::Relaxed);
         let seal: fn(&[u8], &mut Vec<u8>) = |_, out| {

@@ -172,7 +172,7 @@ How to read it:
   P-256 public key and X25519 include making a key.
 - The large gap to `aes` in IGE is in part a matter of its version: on some processors 0.9.3 is slower
   than 0.9.1 when it gets one block at a time, as IGE must. Against 0.9.1 (2026-12-25), IGE of 16 KiB
-  took 0.84× its time and CTR 0.64× on a Xeon 6975P-C, 0.70× and 0.94× on AArch64 Linux. On an
+  took 0.84× its time on a Xeon 6975P-C and 0.70× on AArch64 Linux. On an
   older x86_64 processor, without VAES, both versions take the same time for IGE, and rock 0.6× of it.
 - OpenSSL's IGE does not use the AES instructions, so that gap says more about OpenSSL than about rock.
 - For modexp OpenSSL uses a constant-time exponent in the first row, as rock does, and a prepared

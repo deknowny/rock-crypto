@@ -10,7 +10,8 @@
 //!
 //! - `scalar`: no AVX2 and nothing that builds on it, the code for a baseline x86_64 CPU;
 //! - `avx2`: no AVX-512;
-//! - `neon5`, `neon8`: no SVE2, no `XAR`, and that number of ChaCha20 blocks at a time;
+//! - `neon5`, `neon8`: no SVE2, no `XAR`, and that number of ChaCha20 blocks at a time; AES-CTR
+//!   without `EOR3`;
 //! - `xar`: no SVE2, but `XAR` of the SHA-3 extension as on the CPUs of Apple;
 //! - `avx512vl`, `sve2`: hide nothing, but the tests fail if the kernel is not used.
 //!
@@ -141,6 +142,17 @@ pub(crate) fn sha3() -> bool {
     }
 }
 
+/// `EOR3` of the SHA-3 extension, for AES-CTR.
+#[cfg(target_arch = "aarch64")]
+#[inline]
+pub(crate) fn eor3() -> bool {
+    const HIDDEN: bool = cfg!(any(
+        rock_check_only_kernel = "neon5",
+        rock_check_only_kernel = "neon8"
+    ));
+    !HIDDEN && sha3()
+}
+
 /// SVE2, of which the kernels use `XAR` on the NEON registers. Without `std` only a target that
 /// guarantees it counts.
 #[cfg(target_arch = "aarch64")]
@@ -220,8 +232,15 @@ pub(crate) fn vaes512() -> bool {
     }
 }
 
-/// The widest registers that the kernels of AES-GCM may use. AES-CTR has none for
-/// [`Width::Zmm`] and takes those for [`Width::Ymm`] then.
+/// [`vaes`] for AES-CTR, whose kernels are for XMM and YMM registers. `--cfg rock_gcm_width="xmm"`
+/// turns it off, see [`Width::widest`].
+#[cfg(target_arch = "x86_64")]
+#[inline]
+pub(crate) fn vaes_ctr() -> bool {
+    !cfg!(rock_gcm_width = "xmm") && vaes()
+}
+
+/// The widest registers that the kernels of AES-GCM may use.
 #[cfg(target_arch = "x86_64")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, PartialOrd)]
 pub(crate) enum Width {

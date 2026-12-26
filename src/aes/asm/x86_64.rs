@@ -22,7 +22,6 @@ use core::arch::x86_64::{
 };
 
 use crate::aes::portable::{self, MAX_ROUNDS, RoundKeys};
-use crate::cpu::Width;
 use crate::sha2::shani::compress256_shani;
 use crate::zeroize;
 
@@ -42,8 +41,9 @@ pub(crate) struct Keys {
     enc: RoundKeys,
     dec: RoundKeys,
     rounds: usize,
-    /// Proves `VAES` with the registers of AVX2.
-    vaes: bool,
+    /// Set by tests to take the kernel of CTR for the AES instructions alone.
+    #[cfg(test)]
+    plain_ctr: bool,
 }
 
 impl Keys {
@@ -57,14 +57,16 @@ impl Keys {
             enc: [[0u8; 16]; MAX_ROUNDS + 1],
             dec: [[0u8; 16]; MAX_ROUNDS + 1],
             rounds: crate::aes::rounds(key_len),
-            vaes: Width::widest() >= Width::Ymm,
+            #[cfg(test)]
+            plain_ctr: false,
         })
     }
 
     /// Turns the kernel of CTR with `VAES` off and says whether it was on.
     #[cfg(test)]
     pub(crate) fn plain_ctr(&mut self) -> bool {
-        core::mem::take(&mut self.vaes)
+        self.plain_ctr = true;
+        crate::cpu::vaes_ctr()
     }
 
     /// Expands `key` in place.
@@ -204,11 +206,15 @@ impl Keys {
         blocks: &mut [[u8; 16]],
         next: Option<&mut [u8; 16]>,
     ) {
-        // SAFETY: a `Keys` value proves AES-NI with `SSSE3` (see module docs), and `self.vaes` the rest.
+        // Not a field of the key: that made the setup of every key slower, also for other modes.
+        let vaes = blocks.len() >= 2 * LANES && crate::cpu::vaes_ctr();
+        #[cfg(test)]
+        let vaes = vaes && !self.plain_ctr;
+        // SAFETY: a `Keys` value proves AES-NI with `SSSE3` (see module docs), and `vaes` the rest.
         unsafe {
             match self.rounds {
-                10 => ctr::xor::<10>(&self.enc, self.vaes, counter, blocks, next),
-                _ => ctr::xor::<14>(&self.enc, self.vaes, counter, blocks, next),
+                10 => ctr::xor::<10>(&self.enc, vaes, counter, blocks, next),
+                _ => ctr::xor::<14>(&self.enc, vaes, counter, blocks, next),
             }
         }
     }

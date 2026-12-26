@@ -43,8 +43,9 @@ pub(crate) struct Keys {
     enc: RoundKeys,
     dec: RoundKeys,
     rounds: usize,
-    /// Proves the SHA-3 extension, of which CTR uses `EOR3`.
-    eor3: bool,
+    /// Set by tests to take the kernel of CTR for the AES instructions alone.
+    #[cfg(test)]
+    plain_ctr: bool,
 }
 
 impl Keys {
@@ -58,14 +59,16 @@ impl Keys {
             enc: [[0u8; 16]; MAX_ROUNDS + 1],
             dec: [[0u8; 16]; MAX_ROUNDS + 1],
             rounds: crate::aes::rounds(key_len),
-            eor3: crate::cpu::sha3(),
+            #[cfg(test)]
+            plain_ctr: false,
         })
     }
 
     /// Turns the kernel of CTR with `EOR3` off and says whether it was on.
     #[cfg(test)]
     pub(crate) fn plain_ctr(&mut self) -> bool {
-        core::mem::take(&mut self.eor3)
+        self.plain_ctr = true;
+        crate::cpu::eor3()
     }
 
     /// Expands `key` in place with the hardware path.
@@ -217,11 +220,15 @@ impl Keys {
         blocks: &mut [[u8; 16]],
         next: Option<&mut [u8; 16]>,
     ) {
-        // SAFETY: a `Keys` value proves the AES instructions (see module docs), `self.eor3` the rest.
+        // Not a field of the key: that made the setup of every key slower, also for other modes.
+        let eor3 = blocks.len() >= LANES && crate::cpu::eor3();
+        #[cfg(test)]
+        let eor3 = eor3 && !self.plain_ctr;
+        // SAFETY: a `Keys` value proves the AES instructions (see module docs), `eor3` the rest.
         unsafe {
             match self.rounds {
-                10 => ctr::xor::<10>(&self.enc, self.eor3, counter, blocks, next),
-                _ => ctr::xor::<14>(&self.enc, self.eor3, counter, blocks, next),
+                10 => ctr::xor::<10>(&self.enc, eor3, counter, blocks, next),
+                _ => ctr::xor::<14>(&self.enc, eor3, counter, blocks, next),
             }
         }
     }

@@ -96,7 +96,7 @@ pub(crate) use asm::x86_64::rounds;
 const WORK_STACK: usize = 2048;
 
 /// The same for CTR with the AES instructions, whose kernels need little: `ct-check` (`residue`)
-/// finds nothing below it with any optimization level.
+/// finds nothing used below it at the optimization levels 1, 2, 3, s and z. See `audit/aes.md`.
 const HARDWARE_CTR_STACK: usize = 1024;
 
 /// Stack that the expansion of a key uses, overwritten afterwards. The frames add up to at most
