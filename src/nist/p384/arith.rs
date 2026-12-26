@@ -82,13 +82,13 @@ fn reduce(t: &[u64; 12]) -> [u64; 6] {
 // Not inlined: a doubling and an addition of points have 22 of these.
 
 /// `a b / 2^384 mod p` for `a, b < p`.
-#[inline(never)]
+#[inline(always)]
 pub(super) fn mul(a: &[u64; 6], b: &[u64; 6]) -> [u64; 6] {
     reduce(&wide_mul(a, b))
 }
 
 /// `a^2 / 2^384 mod p` for `a < p`.
-#[inline(never)]
+#[inline(always)]
 pub(super) fn square(a: &[u64; 6]) -> [u64; 6] {
     reduce(&wide_square(a))
 }
