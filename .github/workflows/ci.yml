@@ -40,7 +40,7 @@ jobs:
         env:
           PRIVATE_NAMES: ${{ secrets.PRIVATE_NAMES }}
           # Pull requests from forks get no secrets.
-          PRIVATE_NAMES_REQUIRED: ${{ github.repository == 'deknowny/rock-crypto' && github.event.pull_request.head.repo.fork != true }}
+          PRIVATE_NAMES_REQUIRED: ${{ (github.repository == 'deknowny/rock' || github.repository == 'deknowny/rock-crypto') && github.event.pull_request.head.repo.fork != true }}
 
   fmt:
     if: github.event.pull_request.draft != true
