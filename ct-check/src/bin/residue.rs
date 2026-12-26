@@ -854,26 +854,26 @@ fn main() {
     GCM.get_or_init(|| aes_gcm::Aes256Gcm::from_slice(&key).unwrap());
     static CTR: OnceLock<aes::Aes256> = OnceLock::new();
     CTR.get_or_init(|| aes::Aes256::from_slice(&key).unwrap());
-    // One more than the key: the first block of the stream may be left where the key was.
+    // The state is not dropped, because that would write to the cleared stack again. Seeking is by
+    // itself: two calls that clear at different depths leave a return address between their zeros.
+    check_depth("aes256ctr seek", &[], 512, |_, _| {
+        black_box(&ManuallyDrop::new(modes::Ctr::new_at(
+            CTR.get().unwrap(),
+            &[1; 16],
+            5,
+        )));
+    });
     for len in LENGTHS.into_iter().filter(|&len| len > 0) {
         LEN.store(len, Ordering::Relaxed);
-        // The state is not dropped, because that would write to the cleared stack again.
-        let from_start: fn(&[u8], &mut Vec<u8>) = |_, out| {
-            let mut ctr = ManuallyDrop::new(modes::Ctr::new(CTR.get().unwrap(), &[1; 16]));
-            ctr.apply_keystream(out);
-        };
-        let from_middle: fn(&[u8], &mut Vec<u8>) = |_, out| {
-            let start = modes::Ctr::new_at(CTR.get().unwrap(), &[1; 16], 5);
-            ManuallyDrop::new(start).apply_keystream(out);
-        };
-        for (name, operation) in [("", from_start), (" at 5", from_middle)] {
-            check_depth(
-                &format!("aes256ctr{name} {len}"),
-                &[7; 4096][..len],
-                256,
-                operation,
-            );
-        }
+        check_depth(
+            &format!("aes256ctr {len}"),
+            &[7; 4096][..len],
+            512,
+            |_, out| {
+                let mut ctr = ManuallyDrop::new(modes::Ctr::new(CTR.get().unwrap(), &[1; 16]));
+                ctr.apply_keystream(out);
+            },
+        );
         let mut stream = vec![0; len];
         modes::Ctr::new(CTR.get().unwrap(), &[1; 16]).apply_keystream(&mut stream);
         let both = [&key[..], &stream].concat();
