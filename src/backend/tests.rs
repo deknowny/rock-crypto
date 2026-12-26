@@ -88,6 +88,7 @@ fn detected_vector_features_match_std() {
         has(SHA_NI),
         std::arch::is_x86_feature_detected!("sha") && std::arch::is_x86_feature_detected!("ssse3")
     );
+    assert_eq!(has(BMI1), std::arch::is_x86_feature_detected!("bmi1"));
     assert_eq!(has(BMI2), std::arch::is_x86_feature_detected!("bmi2"));
     let vaes = has(AES_CLMUL)
         && has(AVX2)

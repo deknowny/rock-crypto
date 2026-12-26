@@ -42,6 +42,9 @@ pub(crate) const VAES512: u16 = 1 << 7;
 /// BMI2: general registers only, so no XCR0 check either.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub(crate) const BMI2: u16 = 1 << 8;
+/// BMI1, like [`BMI2`].
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+pub(crate) const BMI1: u16 = 1 << 9;
 
 // The cache holds the complete decision, including an initialized portable
 // result. Relaxed ordering suffices because the bits publish no other data.
@@ -64,7 +67,8 @@ pub enum Backend {
     /// ChaCha20 and ChaCha20-Poly1305 have no baseline kernel on x86_64: they use portable code there.
     Baseline,
     /// Permit AVX2 and baseline kernels, and `VAES` with `VPCLMULQDQ` on YMM
-    /// registers when present.
+    /// registers when present. SHA-384 and SHA-512 have a kernel from here on, for CPUs
+    /// that also have BMI1 and BMI2.
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     Avx2,
     /// Permit AVX-512 (F, DQ and VL), `VAES` with `VPCLMULQDQ` on ZMM registers
@@ -150,7 +154,7 @@ fn checked_features(required: u16, allowed: u16) -> Result<u16, ConfigureError> 
 /// Extensions every non-portable policy permits when the CPU has them.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 const fn always_allowed() -> u16 {
-    AES_CLMUL | SHA_NI | BMI2
+    AES_CLMUL | SHA_NI | BMI1 | BMI2
 }
 
 #[cfg(target_arch = "aarch64")]

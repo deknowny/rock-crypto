@@ -16,8 +16,8 @@ use rock::aead::aes_gcm::{Aes128Gcm, Aes256Gcm};
 use rock::aead::chacha20poly1305;
 use rock::aes::Aes256;
 use rock::aes::modes::{Ctr, ige_decrypt, ige_decrypt_sha256, ige_encrypt};
-use rock::sha2::{Sha256, Sha384};
-use rock::{ecdh, ecdsa, hkdf, hmac, mlkem, poly1305, rsa, sha2, sha3, x25519};
+use rock::sha2::{Sha256, Sha384, Sha512};
+use rock::{ecdh, ecdsa, ed25519, hkdf, hmac, mlkem, poly1305, rsa, sha2, sha3, x25519};
 
 fn min_time() -> Duration {
     Duration::from_millis(
@@ -189,6 +189,20 @@ fn main() {
         });
     }
 
+    // Through ring as well, because the ratio depends much on the processor.
+    for &size in &[64usize, 128, 256, 1024, 16384] {
+        let data = vec![0x61u8; size];
+        bench("sha512", size, || {
+            black_box(sha2::sha512(black_box(&data)));
+        });
+        bench("ring sha512", size, || {
+            black_box(ring::digest::digest(
+                &ring::digest::SHA512,
+                black_box(&data),
+            ));
+        });
+    }
+
     // MTProto: 256 B is a small message, 128 KiB a file part. "then" is what
     // receiving costs without the fused kernel.
     let aes = Aes256::new(&[0x42; 32]);
@@ -228,6 +242,48 @@ fn main() {
     let hmac_key = hmac::Key::<Sha256>::new(&[0x0b; 32]);
     bench("hmac-sha256-32B", 32, || {
         black_box(hmac::sign(&hmac_key, black_box(&[0u8; 32])));
+    });
+    let hmac_key = hmac::Key::<Sha512>::new(&[0x0b; 32]);
+    let ring_key = ring::hmac::Key::new(ring::hmac::HMAC_SHA512, &[0x0b; 32]);
+    for &size in &[32usize, 1024] {
+        let data = vec![0x61u8; size];
+        bench("hmac-sha512", size, || {
+            black_box(hmac::sign(&hmac_key, black_box(&data)));
+        });
+        bench("ring hmac-sha512", size, || {
+            black_box(ring::hmac::sign(&ring_key, black_box(&data)));
+        });
+    }
+    bench("hmac-sha512-key", 0, || {
+        black_box(&hmac::Key::<Sha512>::new(black_box(&[0x0b; 32])));
+    });
+    // PBKDF2 (RFC 8018) as a caller builds it from HMAC: a hundred iterations for one block.
+    bench("pbkdf2-hmac-sha512-100", 0, || {
+        let key = hmac::Key::<Sha512>::new(black_box(b"password"));
+        let mut block = hmac::sign(&key, b"salt\0\0\0\x01");
+        let mut sum = [0u8; 64];
+        for _ in 0..100 {
+            for (sum, byte) in sum.iter_mut().zip(block.as_bytes()) {
+                *sum ^= byte;
+            }
+            block = hmac::sign(&key, block.as_bytes());
+        }
+        black_box(sum);
+    });
+    let mut derived = [0u8; 64];
+    bench("ring pbkdf2-hmac-sha512-100", 0, || {
+        ring::pbkdf2::derive(
+            ring::pbkdf2::PBKDF2_HMAC_SHA512,
+            std::num::NonZeroU32::new(100).expect("not zero"),
+            b"salt",
+            black_box(b"password"),
+            &mut derived,
+        );
+        black_box(&derived);
+    });
+    let signer = ed25519::SigningKey::from_seed(&[0x55; 32]);
+    bench("ed25519-sign", 0, || {
+        black_box(signer.sign(black_box(&[0x20; 64])));
     });
     // A TLS 1.3 key-schedule step: extract plus one 32-byte expand.
     bench("hkdf-sha256-extract+expand", 0, || {
