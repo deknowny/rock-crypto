@@ -11,7 +11,7 @@
 //! fallback, and the reference in their tests.
 
 use super::{Base, Scalar};
-use crate::nist::field::{Elem, FieldParams, adc, add_mod, mac, reduce_once, sbb, sub_mod};
+use crate::nist::field::{FieldParams, adc, add_mod, mac, reduce_once, sbb, sub_mod};
 
 // Miri does not run assembly.
 #[cfg(all(
@@ -227,39 +227,6 @@ pub(super) fn add_base(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
 #[inline(always)]
 pub(super) fn sub_base(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
     with_kernel!(sub(a, b), true, sub_mod(a, b, &Base::MODULUS.m))
-}
-
-/// `x^(2^count) y`.
-fn square_mul<F: FieldParams<4>>(x: &Elem<F, 4>, count: u32, y: &Elem<F, 4>) -> Elem<F, 4> {
-    let mut out = *x;
-    for _ in 0..count {
-        out = out.square();
-    }
-    out.mul(y)
-}
-
-/// `x^(p - 2)`, the inverse of `x`, or 0 for 0. The exponent is public: 255 squarings and 12
-/// multiplications, always the same ones. Written in words of 32 bits it is
-/// `ffffffff 00000001 00000000 00000000 00000000 ffffffff ffffffff fffffffd`.
-pub(super) fn invert_base(x: &Elem<Base, 4>) -> Elem<Base, 4> {
-    // ones[i] is x to the power of a number of 2, 3, 6, 12, 15, 30, 32 binary ones.
-    let mut ones = [*x; 7];
-    ones[0] = square_mul(x, 1, x);
-    ones[1] = square_mul(&ones[0], 1, x);
-    ones[2] = square_mul(&ones[1], 3, &ones[1]);
-    ones[3] = square_mul(&ones[2], 6, &ones[2]);
-    ones[4] = square_mul(&ones[3], 3, &ones[1]);
-    ones[5] = square_mul(&ones[4], 15, &ones[4]);
-    ones[6] = square_mul(&ones[5], 2, &ones[0]);
-    let mut out = square_mul(&ones[6], 32, x);
-    out = square_mul(&out, 96 + 32, &ones[6]);
-    out = square_mul(&out, 32, &ones[6]);
-    out = square_mul(&out, 30, &ones[5]);
-    out = square_mul(&out, 2, x);
-    for power in &mut ones {
-        power.zeroize();
-    }
-    out
 }
 
 #[cfg(test)]

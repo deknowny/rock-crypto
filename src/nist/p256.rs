@@ -52,7 +52,7 @@ impl FieldParams<4> for Base {
     }
 
     fn invert(x: &Elem<Self, 4>) -> Elem<Self, 4> {
-        arith::invert_base(x)
+        divsteps::invert::<Self, false>(x)
     }
 }
 

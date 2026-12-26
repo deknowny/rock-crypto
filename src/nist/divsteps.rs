@@ -70,40 +70,32 @@ impl Constants {
 }
 
 /// 62 division steps on the lowest words of `f` and `g`, which are correct for as many steps as
-/// they have bits. Returns the new `delta` and `[u, v, q, r]`.
+/// they have bits. Takes and returns `zeta = -delta`, and returns `[u, v, q, r]`.
 ///
 /// After `i` steps `2^i (f_i, g_i) = (u f + v g, q f + r g)`: a step doubles one row and adds or
 /// subtracts the two rows for the other, so `|u| + |v|` and `|q| + |r|` stay at most `2^i`.
 /// Constant time.
 #[inline(always)]
-fn steps(mut delta: i64, mut f: u64, mut g: u64) -> (i64, [i64; 4]) {
+fn steps(mut zeta: i64, mut f: u64, mut g: u64) -> (i64, [i64; 4]) {
     let (mut u, mut v, mut q, mut r) = (1i64, 0i64, 0i64, 1i64);
     for _ in 0..BITS {
-        // All ones if delta > 0 and g is odd: then (delta, f, g) becomes (-delta, g, -f) and the
-        // rows change places, the new second one negated. The rest is the other case.
-        let swap = (delta.wrapping_neg() >> 63) & ((g & 1) as i64).wrapping_neg();
-        let flip = (f ^ g) & swap as u64;
-        f ^= flip;
-        g ^= flip;
-        g = (g ^ swap as u64).wrapping_sub(swap as u64);
-        let flip = (u ^ q) & swap;
-        u ^= flip;
-        q ^= flip;
-        let flip = (v ^ r) & swap;
-        v ^= flip;
-        r ^= flip;
-        q = (q ^ swap) - swap;
-        r = (r ^ swap) - swap;
-        delta = (delta ^ swap) - swap + 1;
-        // g + (g mod 2) f, halved.
+        // All ones if g is odd, and if also delta > 0. In the second case f becomes g and g
+        // becomes (g - f) / 2, else g becomes (g + f) / 2 or g / 2. The rows follow.
         let odd = ((g & 1) as i64).wrapping_neg();
-        g = g.wrapping_add(f & odd as u64) >> 1;
-        q += u & odd;
-        r += v & odd;
-        u <<= 1;
-        v <<= 1;
+        let swap = odd & (zeta >> 63);
+        let addend = (f ^ swap as u64).wrapping_sub(swap as u64) & odd as u64;
+        f ^= (f ^ g) & swap as u64;
+        g = g.wrapping_add(addend) >> 1;
+        let (minus_u, minus_v) = ((u ^ swap) - swap, (v ^ swap) - swap);
+        let (new_u, new_v) = (u ^ ((u ^ q) & swap), v ^ ((v ^ r) & swap));
+        q += minus_u & odd;
+        r += minus_v & odd;
+        u = new_u << 1;
+        v = new_v << 1;
+        // delta becomes 1 - delta or 1 + delta.
+        zeta = ((zeta ^ swap) - swap) - 1;
     }
-    (delta, [u, v, q, r])
+    (zeta, [u, v, q, r])
 }
 
 /// `(a x + b y) / 2^62`, which the caller knows to be an integer.
@@ -175,14 +167,14 @@ pub(super) fn invert<F: FieldParams<4>, const VARTIME: bool>(x: &Elem<F, 4>) -> 
     let c = const { Constants::of::<F>() };
     let (mut f, mut g) = (c.m, from_words(&x.mont_limbs()));
     let (mut d, mut e) = ([0; 5], c.r2);
-    let mut delta = 1;
+    let mut zeta = -1;
     let mut matrix = [0; 4];
     for _ in 0..BATCHES {
         if VARTIME && g == [0; 5] {
             break;
         }
         let low = |l: &Limbs| l[0] as u64 | ((l[1] as u64) << BITS);
-        (delta, matrix) = steps(delta, low(&f), low(&g));
+        (zeta, matrix) = steps(zeta, low(&f), low(&g));
         let [u, v, q, r] = matrix;
         (f, g) = (combine(u, &f, v, &g), combine(q, &f, r, &g));
         add_m_if_negative(&mut d, &c.m);
