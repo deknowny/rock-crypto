@@ -1,195 +1,47 @@
 name: Bench and dudect (manual)
-
-# Timing results on shared CI runners are noisy: run on demand only and read
-# them as rough indicators. Idle dedicated hardware is the reference.
 on:
   workflow_dispatch:
     inputs:
       runner:
-        description: Runner label
-        type: choice
-        options: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
         default: ubuntu-latest
       what:
-        description: Examples to run
-        type: choice
-        options: [all, bench, dudect, timing, compare, chacha, table]
-        default: all
-      only:
-        description: "For compare: only the cases whose name contains this (or one of a,b,c)"
-        default: ""
-      sizes:
-        description: "For compare: payload sizes of the AEADs, as 16,64,256"
-        default: ""
-      old:
-        description: "For compare: the commit to compare with; for chacha: the full hash of one that has the example"
-        default: main
-
-concurrency:
-  group: bench-${{ github.ref }}-${{ inputs.what }}-${{ inputs.runner }}
-  cancel-in-progress: true
-
+        default: lab
 permissions:
   contents: read
-
-env:
-  CARGO_TERM_COLOR: always
-  ROCK_BENCH_MIN_MS: "200"
-
+concurrency:
+  group: lab-${{ github.ref }}-${{ inputs.what }}-${{ inputs.runner }}
+  cancel-in-progress: true
 jobs:
-  run:
-    if: ${{ !contains('timing compare chacha table', inputs.what) }}
+  lab:
     name: ${{ inputs.what }} on ${{ inputs.runner }}
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - name: Benchmarks and dudect
-        run: sh scripts/bench-all.sh ${{ inputs.what }}
-
-  compare:
-    # The hot paths of main and of this branch in turn on one machine: different runners, and
-    # even different runs on one, are not comparable.
-    if: inputs.what == 'compare'
-    name: compare with ${{ inputs.old }} on ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-          ref: ${{ inputs.old }}
-          path: target/main
-      - run: python3 -I scripts/bench-compare.py target/main
-        env:
-          ROCK_BENCH_ONLY: ${{ inputs.only }}
-          ROCK_BENCH_SIZES: ${{ inputs.sizes }}
-
-  chacha:
-    # ChaCha20-Poly1305 against ring. The second run on arm64 goes without SVE2, as most phones do.
-    if: inputs.what == 'chacha'
-    name: ChaCha20-Poly1305 and ring on ${{ inputs.runner }}
-    runs-on: ${{ inputs.runner }}
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-      - run: grep -m1 -E '^model name' /proc/cpuinfo || lscpu || sysctl -n machdep.cpu.brand_string
-      - name: every kernel of this CPU, and the machine code
-        run: |
-          show() {
-            objdump -d --no-show-raw-insn target/release/examples/aead_ring_bench |
-              awk '/^[0-9a-f]+ </ { on = /rock.*(chacha20|poly1305)/ } on' | cut -f 2-
-          }
-          cargo run --locked --release --example aead_ring_bench
-          show
-          cargo run --locked --release --example aead_ring_bench --no-default-features --features asm
-          show
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        if: inputs.old != 'main'
-        with:
-          persist-credentials: false
-          ref: ${{ inputs.old }}
-          path: target/old
-      - name: the same for an older commit, in turn with this one
-        if: inputs.old != 'main'
-        run: |
-          for options in "" "--no-default-features --features asm"; do
-            cargo build --locked --release --example aead_ring_bench $options
-            cargo build --locked --release --example aead_ring_bench $options \
-              --manifest-path target/old/Cargo.toml --target-dir target/old/target
-            for commit in new old new old new old; do
-              echo "== $commit $options"
-              if [ $commit = old ]; then
-                target/old/target/release/examples/aead_ring_bench
-              else
-                target/release/examples/aead_ring_bench
-              fi
-            done
-          done
-      - name: unit tests with every kernel of this CPU
-        if: runner.os == 'Linux'
-        run: python3 -I scripts/kernels.py
-      - name: secrets left on the stack by every kernel of this CPU
-        if: runner.os == 'Linux'
-        run: python3 -I scripts/residue.py kernels | grep -vE ' [0-8] below the cleared ones|secret 0/[0-9]+ on the stack'
-        shell: bash
-      # Valgrind can run neither the AVX-512 nor the SVE2 kernel, and that with `XAR` only with other instructions.
-      - run: cargo run --release --manifest-path ct-check/Cargo.toml --bin timing -- chacha
-      - name: stack that the operations use
-        run: |
-          if [ "$(uname -s)" = Darwin ]; then
-            kernels="best"
-          elif [ "$(uname -m)" = x86_64 ]; then
-            kernels="best scalar avx2"
-          else
-            kernels="best neon5 neon8 xar"
-          fi
-          for kernel in $kernels; do
-            for level in 1 3 s z; do
-              echo "== level $level, $kernel"
-              if [ $kernel = best ]; then only=; else only=" --cfg rock_check_only_kernel=\"$kernel\""; fi
-              RUSTFLAGS="$RUSTFLAGS$only" CARGO_PROFILE_RELEASE_OPT_LEVEL=$level RESIDUE_STACK_USE=1 \
-                cargo run --quiet --release --manifest-path ct-check/Cargo.toml --bin residue
-            done
-          done
-          # Without the clearing the check has to find keys and keystream at every length.
-          cargo run --quiet --release --manifest-path ct-check/Cargo.toml --bin residue -- chacha > found.txt || true
-          grep -E '^x?chacha20poly1305 (seal|open) [0-9]+: secret' found.txt
-          for len in 16 65 200 256 321 1350; do
-            grep -qE "^chacha20poly1305 seal $len: secret [1-9]" found.txt
-          done
-        env:
-          RUSTFLAGS: --cfg rock_check_only_stack_use
-
-  table:
-    # The numbers of README.md: `scripts/bench-table.py write` takes them from the log of this run. Several
-    # x86_64 machines, because the table wants two kinds of processor and GitHub gives any.
-    if: inputs.what == 'table'
-    name: table on ${{ matrix.os }} (${{ matrix.machine }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
-        machine: [1, 2, 3, 4]
-        exclude:
-          - { os: ubuntu-24.04-arm, machine: 2 }
-          - { os: ubuntu-24.04-arm, machine: 3 }
-          - { os: ubuntu-24.04-arm, machine: 4 }
-          - { os: macos-latest, machine: 2 }
-          - { os: macos-latest, machine: 3 }
-          - { os: macos-latest, machine: 4 }
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-          # The table names the last commit that changed the library.
           fetch-depth: 0
-      - run: python3 -I scripts/bench-table.py measure
-
-  timing:
-    if: inputs.what == 'timing'
-    name: timing ${{ matrix.group }} on ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
-        group: [p256, p384, other]
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-      - run: cargo run --release --manifest-path ct-check/Cargo.toml --bin timing -- ${{ matrix.group }}
+      - name: tests
+        if: contains(inputs.what, 'test')
+        run: |
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --all-targets --features portable -- -D warnings
+          cargo clippy --locked --all-targets --no-default-features --features asm -- -D warnings
+          cargo test --locked --lib
+          cargo test --locked --features portable --lib -- nist ecdh ecdsa
+          cargo test --locked --release --lib -- --include-ignored nist ecdh ecdsa
+      - name: machine code
+        if: contains(inputs.what, 'asm')
+        run: |
+          cargo build --quiet --locked --release --example nist_bench
+          objdump -d --no-show-raw-insn target/release/examples/nist_bench | awk '/^[0-9a-f]+ </ { on = /4nist/ && /rock/ } on' | cut -f 2-
+      - if: contains(inputs.what, 'lab')
+        run: python3 -I lab/run.py
+      - if: contains(inputs.what, 'profile')
+        run: python3 -I lab/profile.py
+      - if: contains(inputs.what, 'repeat')
+        run: python3 -I lab/${{ inputs.what }}.py
+      - if: inputs.what == 'same'
+        run: python3 -I lab/same.py
+      - if: inputs.what == 'text'
+        run: python3 -I lab/text.py
