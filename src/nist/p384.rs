@@ -95,7 +95,7 @@ impl Curve<6> for P384 {
     ]);
 
     fn mul_ct(point: &Point<Self, 6>, scalar: &[u64; 6]) -> Point<Self, 6> {
-        jacobian::point::<_, 6, 4, 96, 8>(point, scalar)
+        jacobian::point::<_, 6, 5, 77, 16>(point, scalar)
     }
 
     fn mul_base_ct(scalar: &[u64; 6]) -> Point<Self, 6> {
