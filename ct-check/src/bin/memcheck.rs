@@ -8,7 +8,7 @@
 //! valgrind --suppressions=public-values.supp target/release/memcheck
 //! ```
 //!
-//! With the argument `chacha` only ChaCha20 and Poly1305 are checked.
+//! With the argument `kernels` only ChaCha20, Poly1305 and modular powers are checked.
 //!
 //! Some outcomes are public by design: a key is out of range, a tag is wrong, a shared secret is
 //! zero. Each operation states how many such jumps it makes, and any other number is a failure: a
@@ -89,8 +89,13 @@ fn check_between<const N: usize, T>(
 }
 
 fn skipped(name: &str) -> bool {
-    let only_chacha = std::env::args().nth(1).is_some_and(|only| only == "chacha");
-    only_chacha && !name.contains("chacha") && !name.contains("poly1305")
+    let only_kernels = std::env::args()
+        .nth(1)
+        .is_some_and(|only| only == "kernels");
+    only_kernels
+        && !["chacha", "poly1305", "dh ", "srp ", "rsa_raw "]
+            .iter()
+            .any(|part| name.contains(part))
 }
 
 fn judge(name: &str, public: u64, found: u64) {

@@ -48,7 +48,8 @@ use crate::zeroize;
 #[cfg(all(
     feature = "asm",
     not(any(feature = "portable", miri)),
-    target_arch = "x86_64"
+    target_arch = "x86_64",
+    target_pointer_width = "64"
 ))]
 mod avx2;
 #[cfg(all(
@@ -58,10 +59,11 @@ mod avx2;
     target_pointer_width = "64"
 ))]
 mod blocks;
+// The tests run it everywhere, with portable code for the instructions.
 #[cfg(all(
     feature = "asm",
     not(any(feature = "portable", miri)),
-    target_arch = "x86_64"
+    any(test, all(target_arch = "x86_64", target_pointer_width = "64"))
 ))]
 mod ifma;
 #[cfg(all(
@@ -107,8 +109,8 @@ const WINDOW_BITS: usize = 5;
 const TABLE_LEN: usize = 1 << WINDOW_BITS;
 
 /// Stack that an operation with a secret 2048-bit exponent uses, for `ClearStack`: the table takes
-/// 8 KiB of it.
-pub(crate) const WORK_STACK_2048: usize = 24 * 1024;
+/// 8 to 10 KiB of it.
+pub(crate) const WORK_STACK_2048: usize = 32 * 1024;
 
 /// A constant-time boolean represented as an all-zero or all-one 64-bit mask.
 ///
@@ -733,7 +735,8 @@ impl<const L: usize> Modulus<L> {
         #[cfg(all(
             feature = "asm",
             not(any(feature = "portable", miri)),
-            target_arch = "x86_64"
+            target_arch = "x86_64",
+            target_pointer_width = "64"
         ))]
         if windows > 0 {
             if let Some(power) = ifma::power(self, base, windows, window) {
@@ -743,7 +746,16 @@ impl<const L: usize> Modulus<L> {
                 return power;
             }
         }
+        self.pow_by_words(base, windows, window)
+    }
 
+    /// [`Self::pow_ct_bits`] on words of 64 bits: `window(i)` is the number in the window `i` of the exponent.
+    fn pow_by_words(
+        &self,
+        base: &Uint<L>,
+        windows: usize,
+        window: impl Fn(usize) -> u64,
+    ) -> Uint<L> {
         let mut table = [Uint::<L>::ZERO; TABLE_LEN];
         table[0] = self.one;
         table[1] = self.mont_mul(base, &self.r2);

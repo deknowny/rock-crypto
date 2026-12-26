@@ -374,6 +374,75 @@ fn pow_edge_values() {
     }
 }
 
+/// Every kernel for powers that this processor has, and the code for words of 64 bits, at the moduli and
+/// bases where carries go furthest. The public function takes only the best one.
+#[test]
+fn every_power_kernel_at_boundary_values() {
+    fn check<const L: usize>(m: &Uint<L>, base: &Uint<L>, exponent: &[u8]) {
+        let modulus = Modulus::new(*m).unwrap();
+        let expected = big(base).modpow(&BigUint::from_bytes_be(exponent), &big(m));
+        let bit = |i: usize| match exponent.iter().rev().nth(i / 8) {
+            Some(byte) => u64::from(byte >> (i % 8)) & 1,
+            None => 0,
+        };
+        let window =
+            |i: usize| (0..WINDOW_BITS).fold(0, |sum, j| sum | (bit(WINDOW_BITS * i + j) << j));
+        let windows = (8 * exponent.len()).div_ceil(WINDOW_BITS);
+        assert_eq!(big(&modulus.pow_ct(base, exponent).unwrap()), expected);
+        assert_eq!(big(&modulus.pow_by_words(base, windows, window)), expected);
+        #[cfg(all(feature = "asm", not(any(feature = "portable", miri))))]
+        {
+            let power = ifma::power_emulated(&modulus, base, windows, window).unwrap();
+            assert_eq!(big(&power), expected);
+            #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+            for power in [
+                ifma::power(&modulus, base, windows, window),
+                avx2::power(&modulus, base, windows, window),
+            ] {
+                assert!(power.is_none_or(|power| big(&power) == expected));
+            }
+        }
+    }
+    fn width<const L: usize>(rng: &mut TestRng) {
+        let full = Uint::from_limbs([u64::MAX; L]);
+        let top = Uint::power_of_two(64 * L - 1).unwrap();
+        let mut zeros_in_the_middle = Uint::<L>::ONE;
+        zeros_in_the_middle.limbs[L - 1] = u64::MAX;
+        let mut short = Uint::<L>::ZERO;
+        short.limbs[0] = u64::MAX;
+        let mut moduli = vec![
+            full,
+            full.sub_borrow(&Uint::from_u64(188)).0,
+            zeros_in_the_middle,
+            top.add_carry(&Uint::ONE).0,
+            top.sub_borrow(&Uint::ONE).0,
+            short,
+            Uint::from_u64(3),
+        ];
+        for _ in 0..3 {
+            let mut m = rng.odd_modulus::<L>();
+            moduli.push(m);
+            m.limbs[L - 1] |= 1 << 63;
+            moduli.push(m);
+        }
+        for m in &moduli {
+            let last = m.sub_borrow(&Uint::ONE).0;
+            let mut long = vec![0; 8 * L + 1];
+            rng.fill(&mut long);
+            for base in [Uint::ZERO, Uint::ONE, last, below(rng, m)] {
+                for exponent in [&[0][..], &[1], &[2], &[0xff, 0xff, 0xff], &long[..9]] {
+                    check(m, &base, exponent);
+                }
+            }
+            check(m, &below(rng, m), &long);
+        }
+    }
+    let mut rng = TestRng::new(0x90e5);
+    width::<32>(&mut rng);
+    width::<48>(&mut rng);
+    width::<64>(&mut rng);
+}
+
 #[test]
 fn pow_ct_uint_matches_byte_exponent() {
     let mut rng = TestRng::new(7);

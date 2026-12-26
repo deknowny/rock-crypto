@@ -90,6 +90,10 @@ fn detected_vector_features_match_std() {
     );
     assert_eq!(has(BMI1), std::arch::is_x86_feature_detected!("bmi1"));
     assert_eq!(has(BMI2), std::arch::is_x86_feature_detected!("bmi2"));
+    assert_eq!(
+        has(ADX),
+        has(BMI2) && std::arch::is_x86_feature_detected!("adx")
+    );
     let vaes = has(AES_CLMUL)
         && has(AVX2)
         && std::arch::is_x86_feature_detected!("vaes")

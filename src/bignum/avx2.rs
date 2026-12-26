@@ -6,15 +6,15 @@
 //! no final subtraction if `4 M < R`: for factors below `2 M` the result is below
 //! `(4 M^2 + R M) / R < 2 M`. Here `R = 2^(4 N W)`.
 //!
-//! The multiplication takes the second factor by `B` blocks of four digits, and so does the reduction. For
+//! The multiplication takes the second factor by blocks of four digits, and so does the reduction. For
 //! each block the four lowest columns are summed in general registers, which gives the four digits of the
-//! multiple of `m`. All other columns get their eight products in one pass, and the sum moves down by one
+//! multiple of `M`, see [`Constants`]. All other columns get their eight products in one pass, and the sum moves down by one
 //! register, which is a store at another address.
 //!
 //! # Bounds
 //!
 //! A digit of a factor is below `2^W + 2^10`, see [`normalize`], one of the multiple below `2^W`. A column has at
-//! most two products for each digit that is not zero, `D` of them, and carries below `2^40`: the sum is less than
+//! most two products for each digit that is not zero, `D` of them (in a square one, or half as many with twice the digit), and carries below `2^40`: the sum is less than
 //! `2 D (2^W + 2^10)^2 + 2^40`, which [`pow`] checks to be below `2^64`.
 //!
 //! There are no jumps and no addresses that depend on more than the length of the numbers and of the exponent.
@@ -475,4 +475,77 @@ fn pow<const N: usize, const W: usize, const L: usize>(
     power.zeroize();
     entry.zeroize();
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use num_bigint::BigUint;
+
+    use super::super::tests::TestRng;
+    use super::*;
+
+    fn value<const N: usize>(x: &Digits<N>, bits: usize) -> BigUint {
+        let digits = x.0.iter().flat_map(|lanes| lanes.0).rev();
+        digits.fold(BigUint::ZERO, |sum, digit| (sum << bits) + digit)
+    }
+
+    /// Factors with the largest digits that [`normalize`] can leave, where the columns are largest.
+    fn width<const N: usize, const W: usize, const L: usize>() {
+        let mut rng = TestRng::new(0xa2);
+        let largest = (1 << W) + (1 << 10) - 1;
+        let digits = (64 * L + W + 1).div_ceil(W);
+        for round in 0..200 {
+            let mut m = Uint::from_limbs([u64::MAX; L]);
+            if round % 2 == 1 {
+                m = rng.odd_modulus();
+                m.limbs[L - 1] |= 1 << 63;
+            }
+            let modulus = Modulus::new(m).unwrap();
+            let mut factors = [Digits::<N>::ZERO; 2];
+            for factor in &mut factors {
+                let digits = factor
+                    .0
+                    .as_mut_slice()
+                    .iter_mut()
+                    .flat_map(|lanes| &mut lanes.0)
+                    .take(digits);
+                for digit in digits {
+                    let random = rng.next_u64();
+                    *digit = if round < 2 || random % 4 != 0 {
+                        largest
+                    } else {
+                        (random >> 2) % largest
+                    };
+                }
+            }
+            let [a, b] = factors;
+            // SAFETY: the caller has checked for AVX2.
+            let (constants, product, square) = unsafe {
+                let constants = Constants::<N>::new(&modulus, W);
+                let product = mul::<N, W>(&a, &b, &constants);
+                let square = square::<N, W>(&a, &constants);
+                (constants, product, square)
+            };
+            let multiple = value(&constants.m, W);
+            for (out, b) in [(product, &b), (square, &a)] {
+                assert!(
+                    out.0
+                        .iter()
+                        .flat_map(|lanes| lanes.0)
+                        .all(|digit| digit <= largest)
+                );
+                let left = (value(&out, W) << (4 * N * W)) % &multiple;
+                assert_eq!(left, value(&a, W) * value(b, W) % &multiple);
+            }
+        }
+    }
+
+    #[test]
+    fn largest_digits() {
+        if crate::cpu::avx2() && crate::cpu::bmi2() {
+            width::<19, 28, 32>();
+            width::<28, 28, 48>();
+            width::<39, 27, 64>();
+        }
+    }
 }

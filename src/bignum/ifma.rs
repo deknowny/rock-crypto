@@ -12,8 +12,8 @@
 //! `16 B 2^52 + 2^12 < 2^61`. The carries wait there until the end of the multiplication.
 //!
 //! There are no jumps and no addresses that depend on more than the length of the numbers and of the exponent.
-//! The code is the same for the instructions and for [`Emulated`], which does their work in
-//! portable Rust: for tools that do not know the instructions.
+//! The code is the same for the instructions and for `Emulated`, which does their work in portable Rust: for the
+//! tests on every processor, and with `--cfg rock_check_only_portable_ifma` for Valgrind, which does not know them.
 
 use super::{Modulus, TABLE_LEN, Uint, WINDOW_BITS, ct_eq_u64};
 use crate::zeroize;
@@ -57,7 +57,7 @@ trait Lanes: Copy {
 }
 
 /// A register.
-#[cfg(all(target_arch = "x86_64", not(miri)))]
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 mod register {
     use core::arch::x86_64::{
         __m512i, _mm256_storeu_si256, _mm512_add_epi64, _mm512_alignr_epi64, _mm512_and_si512,
@@ -193,9 +193,11 @@ mod register {
 }
 
 /// The instructions in portable Rust, without jumps.
+#[cfg(any(test, rock_check_only_portable_ifma))]
 #[derive(Clone, Copy)]
 struct Emulated([u64; 8]);
 
+#[cfg(any(test, rock_check_only_portable_ifma))]
 impl Emulated {
     #[inline(always)]
     fn map(self, other: Self, f: impl Fn(u64, u64) -> u64) -> Self {
@@ -203,11 +205,13 @@ impl Emulated {
     }
 }
 
+#[cfg(any(test, rock_check_only_portable_ifma))]
 #[inline(always)]
 fn product(a: u64, b: u64) -> u128 {
     u128::from(a & MASK) * u128::from(b & MASK)
 }
 
+#[cfg(any(test, rock_check_only_portable_ifma))]
 impl Lanes for Emulated {
     unsafe fn load(words: &[u64; 8]) -> Self {
         Self(*words)
@@ -422,10 +426,25 @@ unsafe fn mul<V: Lanes, const N: usize, const B: usize>(
                 sum[i] = sum[i].down(if i + 1 < N { sum[i + 1] } else { zero });
             }
         }
+        normalize(&lowest, carry, &sum)
+    }
+}
+
+/// The digits below `2^52` of a sum: the columns are the four in `lowest`, with `carry` for the first one, and
+/// then the words of `sum`, all below `2^64`. The result is right modulo `2^(416 N)`.
+#[inline(always)]
+unsafe fn normalize<V: Lanes, const N: usize>(
+    lowest: &[u64; 4],
+    carry: u64,
+    sum: &[V; N],
+) -> Digits<N> {
+    // SAFETY: the caller says that the processor has the instructions of `V`.
+    unsafe {
+        let zero = V::splat(0);
         // All digits in place again, and the carries of up to 12 bits. Then a word is below 2^52 + 2^12.
         let mask = V::splat(MASK);
         let mut words = [0; 8];
-        words[4..].copy_from_slice(&lowest);
+        words[4..].copy_from_slice(lowest);
         words[4] += carry;
         let mut below = V::load(&words);
         let mut previous = zero;
@@ -477,19 +496,35 @@ unsafe fn lookup<V: Lanes, const N: usize>(
 }
 
 /// [`Modulus::pow_ct_bits`], if the processor has the instructions and there are digits for the width.
-#[cfg(all(target_arch = "x86_64", not(miri)))]
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 pub(super) fn power<const L: usize>(
     modulus: &Modulus<L>,
     base: &Uint<L>,
     windows: usize,
     window: impl Fn(usize) -> u64,
 ) -> Option<Uint<L>> {
+    #[cfg(rock_check_only_portable_ifma)]
+    return dispatch::<Emulated, L>(modulus, base, windows, window);
+    #[cfg(not(rock_check_only_portable_ifma))]
     if !crate::cpu::ifma() {
         return None;
     }
+    #[cfg(not(rock_check_only_portable_ifma))]
     dispatch::<register::Register, L>(modulus, base, windows, window)
 }
 
+/// [`power`] without the instructions.
+#[cfg(test)]
+pub(super) fn power_emulated<const L: usize>(
+    modulus: &Modulus<L>,
+    base: &Uint<L>,
+    windows: usize,
+    window: impl Fn(usize) -> u64,
+) -> Option<Uint<L>> {
+    dispatch::<Emulated, L>(modulus, base, windows, window)
+}
+
+/// The numbers of registers and of blocks of four digits for the widths.
 #[inline(always)]
 fn dispatch<V: Lanes, const L: usize>(
     modulus: &Modulus<L>,
@@ -567,5 +602,64 @@ unsafe fn pow<V: Lanes, const N: usize, const B: usize, const L: usize>(
         power.zeroize();
         entry.zeroize();
         modulus.final_subtract(result, 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::vec::Vec;
+
+    use num_bigint::BigUint;
+
+    use super::super::tests::TestRng;
+    use super::*;
+
+    fn value(digits: &[u64]) -> BigUint {
+        let digits = digits.iter().rev();
+        digits.fold(BigUint::ZERO, |sum, &digit| (sum << DIGIT) + digit)
+    }
+
+    /// The last carries at the words where they go furthest.
+    fn check_normalize<V: Lanes>() {
+        const N: usize = 5;
+        let mut rng = TestRng::new(0x52);
+        for round in 0..4000 {
+            let mut words = [0; 8 * N + 4];
+            for word in &mut words {
+                *word = match (round + rng.next_u64()) % 8 {
+                    0..=3 => MASK,
+                    4 => MASK - 1,
+                    5 => MASK + 1,
+                    6 => 0,
+                    // As large as a column gets.
+                    _ => rng.next_u64() >> 3,
+                };
+            }
+            // Short runs of random words too.
+            if round % 4 == 0 {
+                words[4..].fill(MASK);
+            }
+            words[0] >>= 3;
+            let (lowest, sum) = words.split_first_chunk::<4>().unwrap();
+            let carry = rng.next_u64() >> 12;
+            // SAFETY: the caller has checked for the instructions.
+            let digits = unsafe {
+                let sum = core::array::from_fn(|i| V::load(&sum.as_chunks::<8>().0[i]));
+                normalize::<V, N>(lowest, carry, &sum)
+            };
+            let digits: Vec<u64> = digits.0.concat();
+            assert!(digits.iter().all(|&digit| digit <= MASK));
+            let modulus = BigUint::from(1u32) << (8 * N * DIGIT);
+            assert_eq!(value(&digits), (value(&words) + carry) % modulus);
+        }
+    }
+
+    #[test]
+    fn carries() {
+        check_normalize::<Emulated>();
+        #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+        if crate::cpu::ifma() {
+            check_normalize::<register::Register>();
+        }
     }
 }

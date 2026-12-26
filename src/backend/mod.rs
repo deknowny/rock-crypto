@@ -78,7 +78,7 @@ pub enum Backend {
     /// and AVX2 when present, and baseline kernels.
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     Avx512,
-    /// Also permit kernels that require AVX-512 IFMA (none in this version).
+    /// Also permit kernels that require AVX-512 IFMA: modular powers.
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     Avx512Ifma,
     /// Permit NEON and selected cryptographic extensions guaranteed by the target.
