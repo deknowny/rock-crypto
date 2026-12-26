@@ -31,6 +31,62 @@ use crate::zeroize;
 
 type Fe = Elem<Base, 4>;
 
+/// The multiplication and squaring of the field, chosen once for a whole operation.
+trait Kernel: Copy {
+    fn mul(self, a: &Fe, b: &Fe) -> Fe;
+    fn square(self, a: &Fe) -> Fe;
+}
+
+/// Those of [`Elem`].
+#[derive(Clone, Copy)]
+struct Any;
+
+impl Kernel for Any {
+    #[inline(always)]
+    fn mul(self, a: &Fe, b: &Fe) -> Fe {
+        a.mul(b)
+    }
+
+    #[inline(always)]
+    fn square(self, a: &Fe) -> Fe {
+        a.square()
+    }
+}
+
+#[cfg(all(
+    feature = "asm",
+    not(any(feature = "portable", miri)),
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+impl Kernel for super::arith::Bmi2 {
+    #[inline(always)]
+    fn mul(self, a: &Fe, b: &Fe) -> Fe {
+        Fe::from_mont_limbs(self.mul_base(&a.mont_limbs(), &b.mont_limbs()))
+    }
+
+    #[inline(always)]
+    fn square(self, a: &Fe) -> Fe {
+        Fe::from_mont_limbs(self.square_base(&a.mont_limbs()))
+    }
+}
+
+/// Calls `$f` with the fastest [`Kernel`] of this processor.
+macro_rules! with_best {
+    ($f:ident($($argument:expr),*)) => {{
+        #[cfg(all(
+            feature = "asm",
+            not(any(feature = "portable", miri)),
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))]
+        if let Some(kernel) = super::arith::Bmi2::get() {
+            return $f(kernel, $($argument),*);
+        }
+        $f(Any, $($argument),*)
+    }};
+}
+
 /// A point other than the identity.
 #[derive(Clone, Copy)]
 struct Affine {
@@ -68,9 +124,9 @@ impl Addend {
         zzz: Fe::ZERO,
     };
 
-    fn new(point: Jacobian) -> Self {
-        let zz = point.z.square();
-        let zzz = zz.mul(&point.z);
+    fn new<K: Kernel>(k: K, point: Jacobian) -> Self {
+        let zz = k.square(&point.z);
+        let zzz = k.mul(&zz, &point.z);
         Self { point, zz, zzz }
     }
 
@@ -152,19 +208,18 @@ impl Jacobian {
     /// The usual formulas with `Z3 = Y Z` instead of `2 Y Z`, so with `X3` and `Y3` divided by 4 and
     /// 8, which takes fewer additions: `M = 3 (X - Z^2) (X + Z^2) / 2` since `a = -3`, `S = X Y^2`,
     /// `X3 = M^2 - 2S`, `Y3 = M (S - X3) - Y^4`.
-    fn double(&self) -> Self {
-        let zz = self.z.square();
-        let t = self.x.sub(&zz).mul(&self.x.add(&zz));
+    #[inline(never)]
+    fn double<K: Kernel>(&mut self, k: K) {
+        let zz = k.square(&self.z);
+        let (a, b) = (self.x.sub(&zz), self.x.add(&zz));
+        let yy = k.square(&self.y);
+        let t = k.mul(&a, &b);
         let m = t.half().add(&t);
-        let yy = self.y.square();
-        let s = yy.mul(&self.x);
-        let x = m.square().sub(&s).sub(&s);
-        let y = m.mul(&s.sub(&x)).sub(&yy.square());
-        Self {
-            x,
-            y,
-            z: self.y.mul(&self.z),
-        }
+        let s = k.mul(&yy, &self.x);
+        self.x = k.square(&m).sub(&s).sub(&s);
+        self.z = k.mul(&self.y, &self.z);
+        let y4 = k.square(&yy);
+        self.y = k.mul(&m, &s.sub(&self.x)).sub(&y4);
     }
 
     /// The rest of an addition from `U1 = x1 (Z1 Z2)^2`, `S1 = y1 (Z1 Z2)^3`,
@@ -172,79 +227,84 @@ impl Jacobian {
     ///
     /// `X3 = R^2 - H^3 - 2 U1 H^2`, `Y3 = R (U1 H^2 - X3) - S1 H^3`, `Z3 = Z H`.
     #[inline(always)]
-    fn finish_add(u1: &Fe, s1: &Fe, h: &Fe, r: &Fe, z: &Fe) -> Self {
-        let hh = h.square();
-        let hhh = hh.mul(h);
-        let v = hh.mul(u1);
-        let x = r.square().sub(&hhh).sub(&v).sub(&v);
-        let y = r.mul(&v.sub(&x)).sub(&hhh.mul(s1));
-        Self { x, y, z: z.mul(h) }
+    fn finish_add<K: Kernel>(k: K, u1: &Fe, s1: &Fe, h: &Fe, r: &Fe, z: &Fe) -> Self {
+        let z = k.mul(z, h);
+        let hh = k.square(h);
+        let v = k.mul(&hh, u1);
+        let hhh = k.mul(&hh, h);
+        let x = k.square(r).sub(&hhh).sub(&v).sub(&v);
+        let w = k.mul(&hhh, s1);
+        let y = k.mul(r, &v.sub(&x)).sub(&w);
+        Self { x, y, z }
     }
 
     /// `H` and `R` of `self + rhs`, 3 multiplications and 1 squaring.
     #[inline(always)]
-    fn differences_affine(&self, rhs: &Affine) -> (Fe, Fe) {
-        let zz = self.z.square();
-        let u2 = rhs.x.mul(&zz);
-        let s2 = rhs.y.mul(&self.z.mul(&zz));
+    fn differences_affine<K: Kernel>(&self, k: K, rhs: &Affine) -> (Fe, Fe) {
+        let zz = k.square(&self.z);
+        let u2 = k.mul(&rhs.x, &zz);
+        let s2 = k.mul(&rhs.y, &k.mul(&self.z, &zz));
         (u2.sub(&self.x), s2.sub(&self.y))
     }
 
     /// `self + rhs`, wrong if `self` is the identity, `rhs` or `-rhs`.
-    fn add_affine(&self, rhs: &Affine) -> Self {
-        let (h, r) = self.differences_affine(rhs);
-        Self::finish_add(&self.x, &self.y, &h, &r, &self.z)
+    fn add_affine<K: Kernel>(&self, k: K, rhs: &Affine) -> Self {
+        let (h, r) = self.differences_affine(k, rhs);
+        Self::finish_add(k, &self.x, &self.y, &h, &r, &self.z)
     }
 
     /// `U1`, `S1`, `H` and `R` of `self + rhs`, 5 multiplications and 1 squaring.
     #[inline(always)]
-    fn differences(&self, rhs: &Addend) -> (Fe, Fe, Fe, Fe) {
-        let zz1 = self.z.square();
-        let u1 = self.x.mul(&rhs.zz);
-        let u2 = rhs.point.x.mul(&zz1);
-        let s1 = self.y.mul(&rhs.zzz);
-        let s2 = rhs.point.y.mul(&self.z.mul(&zz1));
+    fn differences<K: Kernel>(&self, k: K, rhs: &Addend) -> (Fe, Fe, Fe, Fe) {
+        let zz1 = k.square(&self.z);
+        let u1 = k.mul(&self.x, &rhs.zz);
+        let u2 = k.mul(&rhs.point.x, &zz1);
+        let zzz1 = k.mul(&self.z, &zz1);
+        let s1 = k.mul(&self.y, &rhs.zzz);
+        let s2 = k.mul(&rhs.point.y, &zzz1);
         (u1, s1, u2.sub(&u1), s2.sub(&s1))
     }
 
     /// `self + rhs`, wrong if one of them is the identity or `self` is `rhs` or `-rhs`.
-    fn add(&self, rhs: &Addend) -> Self {
-        let (u1, s1, h, r) = self.differences(rhs);
-        Self::finish_add(&u1, &s1, &h, &r, &self.z.mul(&rhs.point.z))
+    fn add<K: Kernel>(&self, k: K, rhs: &Addend) -> Self {
+        let (u1, s1, h, r) = self.differences(k, rhs);
+        Self::finish_add(k, &u1, &s1, &h, &r, &k.mul(&self.z, &rhs.point.z))
     }
 
     /// `self + rhs` for all points. Branches on them: public inputs only.
-    fn add_affine_vartime(&self, rhs: &Affine) -> Self {
+    fn add_affine_vartime<K: Kernel>(&self, k: K, rhs: &Affine) -> Self {
         if self.is_identity().bit() == 1 {
             return Self::from_affine(rhs);
         }
-        let (h, r) = self.differences_affine(rhs);
+        let (h, r) = self.differences_affine(k, rhs);
         if h.is_zero().bit() == 1 {
-            return self.same_x_vartime(&r);
+            return self.same_x_vartime(k, &r);
         }
-        Self::finish_add(&self.x, &self.y, &h, &r, &self.z)
+        Self::finish_add(k, &self.x, &self.y, &h, &r, &self.z)
     }
 
     /// `self + rhs` for all points. Branches on them: public inputs only.
-    fn add_vartime(&self, rhs: &Addend) -> Self {
+    fn add_vartime<K: Kernel>(&self, k: K, rhs: &Addend) -> Self {
         if rhs.point.is_identity().bit() == 1 {
             return *self;
         }
         if self.is_identity().bit() == 1 {
             return rhs.point;
         }
-        let (u1, s1, h, r) = self.differences(rhs);
+        let (u1, s1, h, r) = self.differences(k, rhs);
         if h.is_zero().bit() == 1 {
-            return self.same_x_vartime(&r);
+            return self.same_x_vartime(k, &r);
         }
-        Self::finish_add(&u1, &s1, &h, &r, &self.z.mul(&rhs.point.z))
+        Self::finish_add(k, &u1, &s1, &h, &r, &k.mul(&self.z, &rhs.point.z))
     }
 
     /// The sum with a point of the same `x`: the same point if `R = 0`, else the opposite one.
     #[cold]
-    fn same_x_vartime(&self, r: &Fe) -> Self {
+    fn same_x_vartime<K: Kernel>(&self, k: K, r: &Fe) -> Self {
         if r.is_zero().bit() == 1 {
-            self.double()
+            let mut twice = *self;
+            twice.double(k);
+            twice
         } else {
             Self::IDENTITY
         }
@@ -311,7 +371,8 @@ fn magnitude_and_sign(digit: i8) -> (u64, Mask) {
 /// `accumulator + digit * row[0]`, where `row[i]` is `(i + 1) row[0]` and `|digit| <= H`. Constant
 /// time: reads the whole row and always computes the addition.
 #[inline(always)]
-fn add_from_row<const H: usize>(
+fn add_from_row<K: Kernel, const H: usize>(
+    k: K,
     accumulator: &Jacobian,
     row: &[[u64; 8]; H],
     digit: i8,
@@ -327,7 +388,7 @@ fn add_from_row<const H: usize>(
     let mut addend = Affine::from_table(&words);
     addend.y = addend.y.select(&addend.y.neg(), negative);
     accumulator
-        .add_affine(&addend)
+        .add_affine(k, &addend)
         .select(&Jacobian::from_affine(&addend), accumulator.is_identity())
         .select(accumulator, Mask::eq_u64(magnitude, 0))
 }
@@ -339,25 +400,25 @@ fn add_from_row<const H: usize>(
 /// added first for the highest `g`, then the sum is multiplied by `2^WIDTH`, and so on.
 pub(super) fn base(scalar: &[u64; 4]) -> Point<P256, 4> {
     let _clear = zeroize::ClearStack::<4096>;
-    base_core(scalar)
+    with_best!(base_core(scalar))
 }
 
 #[inline(never)]
-fn base_core(scalar: &[u64; 4]) -> Point<P256, 4> {
+fn base_core<K: Kernel>(k: K, scalar: &[u64; 4]) -> Point<P256, 4> {
     let mut digits = [0i8; DIGITS];
     let negated = signed_digits::<WIDTH, DIGITS>(scalar, &mut digits);
     let mut sum = Jacobian::IDENTITY;
     for group in (0..GROUPS).rev() {
         if group + 1 < GROUPS {
             for _ in 0..WIDTH {
-                sum = sum.double();
+                sum.double(k);
             }
         }
         for (row, digit) in BASE_TABLE
             .iter()
             .zip(digits.iter().skip(group).step_by(GROUPS))
         {
-            sum = add_from_row(&sum, row, *digit);
+            sum = add_from_row(k, &sum, row, *digit);
         }
     }
     wipe_digits(&mut digits);
@@ -369,22 +430,32 @@ fn base_core(scalar: &[u64; 4]) -> Point<P256, 4> {
 /// `k P` for a secret scalar and a point other than the identity, in constant time: 252 doublings
 /// and 64 additions of a multiple up to `8 P`, which a masked scan takes from a table on the stack.
 pub(super) fn point(point: &Point<P256, 4>, scalar: &[u64; 4]) -> Point<P256, 4> {
+    with_best!(point_core(point, scalar))
+}
+
+#[inline(never)]
+fn point_core<K: Kernel>(k: K, point: &Point<P256, 4>, scalar: &[u64; 4]) -> Point<P256, 4> {
     let mut digits = [0i8; 64];
     let negated = signed_digits::<4, 64>(scalar, &mut digits);
     // table[i] = (i + 1) P. No addition here is of equal or opposite points: the order is large.
-    let mut table = [Addend::new(Jacobian::from_point(point)); 8];
+    let mut table = [Addend::new(k, Jacobian::from_point(point)); 8];
     for i in 1..8 {
-        table[i] = Addend::new(if i % 2 == 1 {
-            table[i / 2].point.double()
-        } else {
-            table[i - 1].point.add(&table[0])
-        });
+        table[i] = Addend::new(
+            k,
+            if i % 2 == 1 {
+                let mut twice = table[i / 2].point;
+                twice.double(k);
+                twice
+            } else {
+                table[i - 1].point.add(k, &table[0])
+            },
+        );
     }
     let mut sum = Jacobian::IDENTITY;
     for (place, digit) in digits.iter().enumerate().rev() {
         if place != 63 {
             for _ in 0..4 {
-                sum = sum.double();
+                sum.double(k);
             }
         }
         let (magnitude, negative) = magnitude_and_sign(*digit);
@@ -394,7 +465,7 @@ pub(super) fn point(point: &Point<P256, 4>, scalar: &[u64; 4]) -> Point<P256, 4>
         }
         addend.point = addend.point.negate_if(negative);
         sum = sum
-            .add(&addend)
+            .add(k, &addend)
             .select(&addend.point, sum.is_identity())
             .select(&sum, Mask::eq_u64(magnitude, 0));
         addend.zeroize();
@@ -411,32 +482,44 @@ pub(super) fn point(point: &Point<P256, 4>, scalar: &[u64; 4]) -> Point<P256, 4>
 /// `u1 G + u2 q` for all public scalars and points: 256 doublings with about 32 additions from the
 /// 2 KiB table of the generator and 43 of multiples of `q`. Variable time.
 pub(super) fn double_vartime(u1: &[u64; 4], u2: &[u64; 4], q: &Point<P256, 4>) -> Point<P256, 4> {
+    with_best!(double_vartime_core(u1, u2, q))
+}
+
+#[inline(never)]
+fn double_vartime_core<K: Kernel>(
+    k: K,
+    u1: &[u64; 4],
+    u2: &[u64; 4],
+    q: &Point<P256, 4>,
+) -> Point<P256, 4> {
     let digits1 = wnaf_vartime::<7>(u1);
     let digits2 = wnaf_vartime::<5>(u2);
     // q, 3 q, ..., 15 q.
-    let mut table = [Addend::new(Jacobian::from_point(q)); 8];
-    let twice = Addend::new(table[0].point.double());
+    let mut table = [Addend::new(k, Jacobian::from_point(q)); 8];
+    let mut twice = table[0].point;
+    twice.double(k);
+    let twice = Addend::new(k, twice);
     for i in 1..8 {
-        table[i] = Addend::new(table[i - 1].point.add_vartime(&twice));
+        table[i] = Addend::new(k, table[i - 1].point.add_vartime(k, &twice));
     }
     let mut sum = Jacobian::IDENTITY;
     for (digit1, digit2) in digits1.iter().zip(&digits2).rev() {
         if sum.is_identity().bit() == 0 {
-            sum = sum.double();
+            sum.double(k);
         }
         if *digit1 != 0 {
             let mut addend = Affine::from_table(&ODD_TABLE[usize::from(digit1.unsigned_abs() / 2)]);
             if *digit1 < 0 {
                 addend.y = addend.y.neg();
             }
-            sum = sum.add_affine_vartime(&addend);
+            sum = sum.add_affine_vartime(k, &addend);
         }
         if *digit2 != 0 {
             let mut addend = table[usize::from(digit2.unsigned_abs() / 2)];
             if *digit2 < 0 {
                 addend.point.y = addend.point.y.neg();
             }
-            sum = sum.add_vartime(&addend);
+            sum = sum.add_vartime(k, &addend);
         }
     }
     sum.to_point()
