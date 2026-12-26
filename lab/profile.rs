@@ -83,8 +83,20 @@ fn profile() {
         black_box(arith::invert_base(black_box(&fe)));
     });
     let scalar = Elem::<Scalar, 4>::from_canonical_limbs(y);
-    time("invert_scalar", 300, || {
-        black_box(arith::invert_scalar(black_box(&scalar)));
+    time("invert_scalar (field)", 300, || {
+        black_box(black_box(&scalar).invert());
+    });
+    time("invert_scalar windows", 300, || {
+        black_box(black_box(&scalar).invert_by_windows());
+    });
+    time("divsteps scalar vartime", 300, || {
+        black_box(black_box(&scalar).invert_vartime());
+    });
+    time("divsteps base", 300, || {
+        black_box(crate::nist::divsteps::invert::<Base, false>(black_box(&fe)));
+    });
+    time("divsteps base vartime", 300, || {
+        black_box(crate::nist::divsteps::invert::<Base, true>(black_box(&fe)));
     });
     time("to_canonical_limbs (generic)", 3000, || {
         black_box(black_box(fe).to_canonical_limbs());
