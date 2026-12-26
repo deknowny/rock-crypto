@@ -24,6 +24,9 @@ use aarch64 as kernels;
 mod x86_64;
 #[cfg(target_arch = "x86_64")]
 use x86_64 as kernels;
+#[cfg(target_arch = "x86_64")]
+#[rustfmt::skip]
+mod adx;
 
 /// Whether the functions of this module may be called for integers of `words` words.
 #[inline(always)]
@@ -33,6 +36,20 @@ pub(super) fn available(words: usize) -> bool {
     #[cfg(target_arch = "x86_64")]
     let instructions = crate::cpu::bmi2();
     words != 0 && words.is_multiple_of(4) && instructions
+}
+
+/// Whether the kernels for blocks of eight words may be called for integers of `words` words.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn wide(words: usize) -> bool {
+    words != 0 && words.is_multiple_of(8) && crate::cpu::adx()
+}
+
+/// Eight words of `words` from `at` on.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn eight(words: &mut [u64], at: usize) -> &mut [u64; 8] {
+    words[at..].first_chunk_mut().expect("eight words")
 }
 
 /// Calls a kernel.
@@ -79,6 +96,27 @@ fn reduce<const L: usize>(mut t: [[u64; L]; 2], modulus: &Modulus<L>) -> Uint<L>
     let m = &modulus.m.limbs;
     let words = t.as_flattened_mut();
     let mut high = 0;
+    #[cfg(target_arch = "x86_64")]
+    if wide(L) {
+        let (lowest, others) = m.split_first_chunk::<8>().expect("eight words");
+        for i in (0..L).step_by(8) {
+            let (digit, rest) = words[i..]
+                .split_first_chunk_mut::<8>()
+                .expect("eight words");
+            // SAFETY: `wide` checked for the instructions.
+            let above = unsafe {
+                let mut above = adx::reduce_block(digit, lowest, modulus.m_inv[0]);
+                if !others.is_empty() {
+                    adx::row(&mut rest[..L - 8], digit, others, &mut above);
+                }
+                above
+            };
+            for (word, carry) in rest[L - 8..L].iter_mut().zip(above) {
+                (*word, high) = adc(*word, carry, high);
+            }
+        }
+        return subtract(t[1], high, modulus);
+    }
     for i in (0..L).step_by(4) {
         let u = low_product(&block(words, i), &modulus.m_inv);
         let above = kernel!(row(&mut words[i..i + L], &u, m, [0; 4]));
@@ -87,7 +125,14 @@ fn reduce<const L: usize>(mut t: [[u64; L]; 2], modulus: &Modulus<L>) -> Uint<L>
             (*word, high) = adc(*word, carry, high);
         }
     }
-    let value = Uint::from_limbs(t[1]);
+    subtract(t[1], high, modulus)
+}
+
+/// `value + high 2^(64 L)`, which is below `2 m`, modulo `m`.
+#[inline(always)]
+fn subtract<const L: usize>(value: [u64; L], high: u64, modulus: &Modulus<L>) -> Uint<L> {
+    let m = &modulus.m.limbs;
+    let value = Uint::from_limbs(value);
     let mut reduced = Uint::ZERO;
     let borrow = kernel!(sub(&mut reduced.limbs, &value.limbs, m));
     // Subtract if the value has the bit above its words or is not below m.
@@ -99,6 +144,16 @@ fn reduce<const L: usize>(mut t: [[u64; L]; 2], modulus: &Modulus<L>) -> Uint<L>
 pub(super) fn mul<const L: usize>(a: &Uint<L>, b: &Uint<L>, modulus: &Modulus<L>) -> Uint<L> {
     let mut t = [[0; L]; 2];
     let words = t.as_flattened_mut();
+    #[cfg(target_arch = "x86_64")]
+    if wide(L) {
+        for (i, x) in a.limbs.as_chunks::<8>().0.iter().enumerate() {
+            let mut above = [0; 8];
+            // SAFETY: `wide` checked for the instructions.
+            unsafe { adx::row(&mut words[8 * i..8 * i + L], x, &b.limbs, &mut above) };
+            *eight(words, 8 * i + L) = above;
+        }
+        return reduce(t, modulus);
+    }
     for i in (0..L).step_by(4) {
         let x = block(&a.limbs, i);
         let above = kernel!(row(&mut words[i..i + L], &x, &b.limbs, [0; 4]));
@@ -115,6 +170,25 @@ pub(super) fn mul<const L: usize>(a: &Uint<L>, b: &Uint<L>, modulus: &Modulus<L>
 pub(super) fn square<const L: usize>(a: &Uint<L>, modulus: &Modulus<L>) -> Uint<L> {
     let mut t = [[0; L]; 2];
     let words = t.as_flattened_mut();
+    #[cfg(target_arch = "x86_64")]
+    if wide(L) {
+        for (i, x) in a.limbs.as_chunks::<8>().0.iter().enumerate() {
+            let i = 8 * i;
+            let rest = &a.limbs[i + 8..];
+            // SAFETY: `wide` checked for the instructions.
+            let above = unsafe {
+                let mut above = adx::square_block(eight(words, 2 * i), x);
+                if !rest.is_empty() {
+                    adx::row(&mut words[2 * i + 8..i + L], x, rest, &mut above);
+                }
+                above
+            };
+            *eight(words, i + L) = above;
+        }
+        // SAFETY: as above.
+        unsafe { adx::double_and_add_squares(words, &a.limbs) };
+        return reduce(t, modulus);
+    }
     for i in (0..L).step_by(4) {
         let x = block(&a.limbs, i);
         // The products inside the block: the words 1 to 3 go to `t`, the rest to the row, which

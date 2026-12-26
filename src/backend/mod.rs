@@ -45,6 +45,9 @@ pub(crate) const BMI2: u16 = 1 << 8;
 /// BMI1, like [`BMI2`].
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub(crate) const BMI1: u16 = 1 << 9;
+/// ADX with [`BMI2`].
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+pub(crate) const ADX: u16 = 1 << 10;
 
 // The cache holds the complete decision, including an initialized portable
 // result. Relaxed ordering suffices because the bits publish no other data.
@@ -154,7 +157,7 @@ fn checked_features(required: u16, allowed: u16) -> Result<u16, ConfigureError> 
 /// Extensions every non-portable policy permits when the CPU has them.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 const fn always_allowed() -> u16 {
-    AES_CLMUL | SHA_NI | BMI1 | BMI2
+    AES_CLMUL | SHA_NI | BMI1 | BMI2 | ADX
 }
 
 #[cfg(target_arch = "aarch64")]

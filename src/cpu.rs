@@ -285,6 +285,38 @@ pub(crate) fn bmi2() -> bool {
     }
 }
 
+/// `ADCX` and `ADOX`, on general registers, with [`bmi2`].
+#[cfg(target_arch = "x86_64")]
+#[inline]
+pub(crate) fn adx() -> bool {
+    #[cfg(feature = "std")]
+    {
+        std::arch::is_x86_feature_detected!("adx") && bmi2()
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        crate::backend::has(crate::backend::ADX)
+    }
+}
+
+/// AVX-512 F and IFMA, on ZMM registers.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+pub(crate) fn ifma() -> bool {
+    if HIDE_AVX512 {
+        return false;
+    }
+    #[cfg(feature = "std")]
+    {
+        std::arch::is_x86_feature_detected!("avx512f")
+            && std::arch::is_x86_feature_detected!("avx512ifma")
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        crate::backend::has(crate::backend::IFMA)
+    }
+}
+
 /// `ANDN` (BMI1), on general registers.
 #[cfg(target_arch = "x86_64")]
 #[inline]

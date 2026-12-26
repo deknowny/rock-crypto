@@ -55,6 +55,12 @@ mod blocks;
 #[cfg(all(
     feature = "asm",
     not(any(feature = "portable", miri)),
+    target_arch = "x86_64"
+))]
+mod ifma;
+#[cfg(all(
+    feature = "asm",
+    not(any(feature = "portable", miri)),
     target_arch = "aarch64"
 ))]
 #[rustfmt::skip]
@@ -711,6 +717,22 @@ impl<const L: usize> Modulus<L> {
     /// `bit(i)` must return the exponent bit `i` (LSB = 0) as `0` or `1`
     /// without branching on its value. The schedule depends only on `bits`.
     fn pow_ct_bits(&self, base: &Uint<L>, bits: usize, bit: impl Fn(usize) -> u64) -> Uint<L> {
+        let windows = bits.div_ceil(WINDOW_BITS);
+        let window = |window: usize| {
+            let low = window * WINDOW_BITS;
+            // Bits past the top of the exponent are zero; the bound is public.
+            (0..WINDOW_BITS.min(bits - low))
+                .fold(0, |index, offset| index | (bit(low + offset) << offset))
+        };
+        #[cfg(all(
+            feature = "asm",
+            not(any(feature = "portable", miri)),
+            target_arch = "x86_64"
+        ))]
+        if let Some(power) = ifma::power(self, base, windows, window) {
+            return power;
+        }
+
         let mut table = [Uint::<L>::ZERO; TABLE_LEN];
         table[0] = self.one;
         table[1] = self.mont_mul(base, &self.r2);
@@ -722,24 +744,15 @@ impl<const L: usize> Modulus<L> {
             };
         }
 
-        let windows = bits.div_ceil(WINDOW_BITS);
         let mut acc = self.one;
         let mut entry = Uint::<L>::ZERO;
-        for window in (0..windows).rev() {
-            if window + 1 != windows {
+        for at in (0..windows).rev() {
+            if at + 1 != windows {
                 for _ in 0..WINDOW_BITS {
                     acc = self.mont_sqr(&acc);
                 }
             }
-            let low = window * WINDOW_BITS;
-            let mut index = 0u64;
-            for offset in 0..WINDOW_BITS {
-                // Bits past the top of the exponent are zero; the bound is public.
-                if low + offset < bits {
-                    index |= bit(low + offset) << offset;
-                }
-            }
-            ct_lookup(&table, index, &mut entry);
+            ct_lookup(&table, window(at), &mut entry);
             acc = self.mont_mul(&acc, &entry);
         }
 
