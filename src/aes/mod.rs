@@ -15,7 +15,8 @@
 //!   interleave eight blocks.
 //! - x86_64 with default `asm`: AES-NI via `core::arch` intrinsics, used when
 //!   the CPU reports `aes`, `pclmulqdq` and `ssse3` (AES-GCM needs all three).
-//!   Parallel modes interleave eight blocks.
+//!   Parallel modes interleave eight blocks, CTR 16 where the CPU also reports
+//!   `vaes`, `vpclmulqdq` and `avx2`.
 //!
 //! The backend is chosen once per key, when the cipher is constructed, from
 //! public CPU features; both produce identical outputs.
@@ -79,12 +80,24 @@ const fn rounds(key_len: usize) -> usize {
     not(feature = "portable"),
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
-pub(crate) use portable::RoundKeys;
+pub(crate) use {asm::middle_rounds, portable::RoundKeys};
+
+#[cfg(all(
+    feature = "asm",
+    not(any(feature = "portable", miri)),
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+pub(crate) use asm::x86_64::rounds;
 
 /// Stack that the operations on more than one block use, overwritten afterwards: x86_64 without
 /// AVX-512 has too few registers for all round keys and the blocks.
 /// The `_core` functions leave the clearing to their caller.
 const WORK_STACK: usize = 2048;
+
+/// The same for CTR with the AES instructions, whose kernels need little: `ct-check` (`residue`)
+/// finds nothing used below it at the optimization levels 1, 2, 3, s and z. See `audit/aes.md`.
+const HARDWARE_CTR_STACK: usize = 1024;
 
 /// Stack that the expansion of a key uses, overwritten afterwards. The frames add up to at most
 /// 3 KiB, with the portable backend; the rest is a margin, because their sizes differ between
@@ -318,8 +331,14 @@ impl Schedule {
         }
     }
 
-    /// XORs keystream for counters `*counter..` into whole blocks.
-    fn ctr_xor_core(&self, counter: &mut u128, blocks: &mut [[u8; 16]]) {
+    /// XORs keystream for counters `*counter..` into whole blocks and writes the block of
+    /// keystream after that into `next`, if there is one.
+    fn ctr_xor_core(
+        &self,
+        counter: &mut u128,
+        blocks: &mut [[u8; 16]],
+        next: Option<&mut [u8; 16]>,
+    ) {
         match &self.backend {
             Backend::Portable(sliced) => {
                 for group in blocks.chunks_mut(4) {
@@ -334,11 +353,16 @@ impl Schedule {
                     }
                     crate::zeroize::bytes(stream.as_flattened_mut());
                 }
+                if let Some(next) = next {
+                    *next = counter.to_be_bytes();
+                    *counter = counter.wrapping_add(1);
+                    sliced.encrypt_blocks(core::slice::from_mut(next));
+                }
             }
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
-            Backend::Aarch64(keys) => keys.ctr_xor(counter, blocks),
+            Backend::Aarch64(keys) => keys.ctr_xor(counter, blocks, next),
             #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
-            Backend::X86(keys) => keys.ctr_xor(counter, blocks),
+            Backend::X86(keys) => keys.ctr_xor(counter, blocks, next),
         }
     }
 }

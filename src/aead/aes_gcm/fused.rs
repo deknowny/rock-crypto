@@ -9,30 +9,12 @@
 //! The reference for the tests is the portable AES and GHASH in two passes.
 
 use super::{NONCE_LEN, TAG_LEN, ghash};
-use crate::aes::BlockCipher;
+use crate::aes::{BlockCipher, middle_rounds};
 
 #[cfg(target_arch = "aarch64")]
 mod aarch64;
 #[cfg(target_arch = "x86_64")]
 mod x86_64;
-
-/// Runs `$body` for each middle round, with its number in the constant `$round`. Written out
-/// so that every round has only its own share of GHASH and no loop around it.
-macro_rules! middle_rounds {
-    ($rounds:expr, $round:ident, $body:block) => {
-        middle_rounds!(@ $round, $body, 1, 2, 3, 4, 5, 6, 7, 8, 9);
-        if $rounds == 14 {
-            middle_rounds!(@ $round, $body, 10, 11, 12, 13);
-        }
-    };
-    (@ $round:ident, $body:block, $($number:literal),*) => {
-        $({
-            const $round: usize = $number;
-            $body
-        })*
-    };
-}
-use middle_rounds;
 
 /// Whether [`crypt`] takes calls with these keys.
 pub(super) fn available(cipher: &impl BlockCipher, hash: &ghash::Key) -> bool {

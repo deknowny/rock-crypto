@@ -69,8 +69,8 @@ full four-block cost per block; CTR, CBC decryption and ECB fill all lanes.
 `#[target_feature(enable = "aes")]` functions. Intrinsics were chosen over
 `global_asm!` because LLVM already schedules `AESE`+`AESMC` pairs adjacently
 (so Apple/Cortex cores fuse them) and keeps all round keys in `v` registers
-once the kernel is monomorphised on the round count; there is no
-sequence here LLVM gets wrong that hand assembly would fix.
+once the kernel is monomorphised on the round count. The one exception is CTR
+with AES-256, see "CTR kernels" below.
 
 Dispatch: `Keys::empty` returns `None` unless
 `cfg!(target_feature = "aes") || is_aarch64_feature_detected!("aes")`. A `Keys`
@@ -85,8 +85,9 @@ Kernels:
 - key expansion with `AESE(dup(w3), 0)` as `SubWord` (four equal columns make
   `ShiftRows` the identity), cross-checked against the portable expansion;
 - equivalent-inverse-cipher keys via `AESIMC` for `AESD`;
-- ECB, CTR and CBC decryption: 8 blocks interleaved round-major
+- ECB and CBC decryption: 8 blocks interleaved round-major
   (`LANES = 8`), single-block tail;
+- CTR: see "CTR kernels" below;
 - IGE (both directions) and CBC encryption: sequential and latency bound. The
   chaining XORs are folded into the first round key (`k0 ^ input ^ pending`),
   so the dependency chain per block is only the `R` AES instructions and
@@ -137,6 +138,8 @@ hardware-vs-bitsliced differential test as well.
 - FIPS-197 Appendix B and C.1/C.3 block vectors (both directions).
 - SP 800-38A F.1.1/F.1.5 (ECB), F.2.1/F.2.5 (CBC, incl. IV hand-off),
   F.5.1/F.5.5 (CTR, carry into byte 14).
+- ACVP `ACVP-AES-CTR-1.0` (AES-128 and AES-256, the 65 cases with whole bytes, up to 240 of them), whole, in two pieces
+  and from an offset: `conformance/src/bin/acvp.rs`, not in the unit tests.
 - RustCrypto `aes` oracle: random keys, 0..=19 blocks (all lane/tail shapes),
   single-block decryption.
 - OpenSSL `igetest.c` vector 1 (as carried in the `openssl` crate) and
@@ -145,13 +148,16 @@ hardware-vs-bitsliced differential test as well.
 - OpenSSL CTR oracle with random lengths and random chunking; `seek` and
   `new_at` against slices of a 4 KiB keystream; 128-bit counter wrap
   (vs OpenSSL); offsets near `u64::MAX`.
+- CTR where the counter passes 2^32, 2^64 and 2^128, with the carry at each of 70 consecutive blocks,
+  and every length up to 1200 bytes at changing alignments, with guard bytes around the message.
+  With `VAES` or `EOR3` all tests of CTR also run on the kernel without it.
 - OpenSSL CBC (no padding) oracle with a random split into two calls.
 - Negative: partial-block lengths return `InvalidLength { len }` and leave data
   and IV untouched in every block mode; wrong key-slice lengths return
   `InvalidKeyLength`; empty inputs are accepted; `Debug` is redacted.
 
 AESAVS KAT/MCT files are not in this repository, so the
-NIST coverage is FIPS-197 plus SP 800-38A; the oracles cover the rest.
+NIST coverage is FIPS-197, SP 800-38A and ACVP for CTR; the oracles cover the rest.
 
 ## Benchmarks (2026-12-13, Apple Silicon Mac under heavy shared load)
 
@@ -226,8 +232,8 @@ SHA-256 for every kind of buffer fill.
 ## x86_64 backend (AES-NI, 2026-12-16)
 
 `src/aes/asm/x86_64.rs` mirrors the AArch64 backend with
-`AESENC`/`AESDEC`/`AESIMC` intrinsics: eight-block interleaving for ECB,
-CTR and CBC decryption, sequential IGE and CBC encryption. Selected when
+`AESENC`/`AESDEC`/`AESIMC` intrinsics: eight-block interleaving for ECB
+and CBC decryption, sequential IGE and CBC encryption. Selected when
 `aes`, `pclmulqdq` and `ssse3` are all present (one capability, since
 AES-GCM needs all three; `backend::AES_CLMUL` without std). The encryption
 schedule comes from the portable constant-time expansion, so no
@@ -235,3 +241,103 @@ schedule comes from the portable constant-time expansion, so no
 inner keys. Every existing AES test runs on both backends
 (`aes128_all`/`aes256_all`), and `x86_64_selects_aes_ni_when_present`
 checks the selection against std detection.
+
+## CTR kernels (2026-12-26)
+
+`src/aes/asm/x86_64/ctr.rs` and `src/aes/asm/aarch64/ctr.rs`. Sources: SP 800-38A, FIPS 197, the
+descriptions of the instructions by Intel, AMD and Arm, and for the number of blocks in flight the
+latencies in <https://dougallj.github.io/applecpu/firestorm-simd.html>. The rounds for x86_64 are
+those of the AES-GCM kernels (`src/aes/asm/x86_64/rounds.rs`).
+
+What took time before, found by reading the compiled loops and by adding one change after the other:
+
+- x86_64 used XMM registers alone, also where `VAES` does two blocks per instruction.
+- From intrinsics the compiler carried one register after the other through all rounds and moved
+  round keys and blocks to the stack and back: 51 accesses in one pass of the AES-256 loop. The rounds are
+  one `asm!` block each now. Miri does not run assembly, and with 32-bit pointers the operands do not
+  fit, so both use the same rounds from intrinsics.
+- Blocks after the last whole group were encrypted one at a time, and then one more for a partial
+  block. Now they are one batch of one, four or eight blocks.
+- Every call overwrote 2 KiB of stack. The kernels need little of it, so it is 1024 bytes for CTR with
+  the AES instructions. `residue` checks for 19 lengths, with both key sizes, and at the
+  optimization levels 1, 2, 3, s and z that nothing below was used.
+  With 512 bytes the deepest use was 182 bytes below them on x86_64 (level z) and 48 on AArch64
+  (level z with fat LTO), and two pieces of the key were found on x86_64 (level z with fat LTO). So the
+  kernels need up to about 700 bytes with this compiler, and the rest, about 320, is the margin
+  for others. That was measured with AES-256, on AArch64 with `EOR3`.
+- Counter blocks were made in general registers. They are made in vector registers now, with
+  additions to the lower 64 bits only. A call in which these 64 bits overflow is split there, so the
+  kernels never see the carry. That is a branch on the counter, which is public.
+- On AArch64 `EOR3` of the SHA-3 extension XORs the last round key, the block and the keystream at
+  once: 5 to 7 % at 16 KiB on Neoverse N2, nothing on Apple M1, measured with the compiler's order of
+  the rounds. The loop is compiled twice, with and without it.
+- The compiler made a function for the rounds, with the blocks passed in memory, when the loop and
+  the code for the end both used it. They are a macro on AArch64.
+- On AArch64 the rounds of AES-256 for eight blocks are `asm!` blocks, one per round, that load the
+  round key and then take the registers in turn, each `AESE` with its `AESMC`. With the compiler's
+  order 16 KiB took 2150 ns on Apple M1, with this one 1764. Why is not explained: both loops have
+  the same AES instructions and keep the blocks in registers. For AES-128 the compiler's order was
+  equal on M1 and 4 % faster on Neoverse N2, so it stays. The order for AES-256 costs 2 % on
+  Neoverse N2 at 16 KiB, 2671 to 2729 ns. Miri and targets with 32-bit pointers use
+  the intrinsics for both.
+
+Nanoseconds before / after / OpenSSL, by message length in bytes, on virtual machines of GitHub Actions; the
+minimum of five alternating runs of each program. OpenSSL is 3.5.5 on x86_64, 3.0.13 on Neoverse
+N2 and 4.1.1 on the Mac. The Xeon changed its clock during the run, so its numbers are less certain.
+These are from before the CPU was asked in the call (see below). After that the times for 16 bytes changed by less than
+3 ns and those for 16 KiB by less than 4 %; 64 bytes from the middle of a block took 4 to 5.5 ns more on an EPYC 9V74,
+still less than before this kernel.
+
+| Processor | Key | 16 | 64 | 256 | 1024 | 4096 | 16384 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| EPYC 7763 | 128 | 44 / 28 / 27 | 47 / 31 / 32 | 69 / 35 / 53 | 175 / 75 / 142 | 588 / 242 / 498 | 2234 / 912 / 1931 |
+| EPYC 7763 | 256 | 48 / 33 / 30 | 52 / 36 / 36 | 90 / 40 / 60 | 245 / 96 / 166 | 858 / 319 / 588 | 3313 / 1223 / 2286 |
+| Xeon 8573C | 128 | 24 / 19 / 23 | 29 / 20 / 27 | 50 / 24 / 49 | 160 / 75 / 134 | 578 / 207 / 476 | 2253 / 833 / 1850 |
+| Xeon 8573C | 256 | 26 / 19 / 24 | 28 / 22 / 26 | 68 / 32 / 56 | 204 / 89 / 169 | 755 / 300 / 570 | 2707 / 1146 / 2444 |
+| EPYC 9V74 | 128 | 39 / 27 / 22 | 43 / 31 / 27 | 62 / 32 / 46 | 155 / 68 / 125 | 518 / 215 / 443 | 1968 / 798 / 1716 |
+| EPYC 9V74 | 256 | 43 / 32 / 24 | 45 / 33 / 28 | 79 / 36 / 51 | 212 / 85 / 142 | 744 / 282 / 506 | 2859 / 1074 / 1962 |
+| Neoverse N2 | 128 | 29 / 24 / 28 | 34 / 27 / 36 | 59 / 52 / 63 | 169 / 147 / 176 | 607 / 529 / 630 | 2359 / 2054 / 2438 |
+| Neoverse N2 | 256 | 33 / 26 / 29 | 40 / 30 / 38 | 68 / 62 / 75 | 206 / 189 / 216 | 754 / 697 / 788 | 2952 / 2729 / 3075 |
+| Apple M1 | 128 | 35 / 26 / 37 | 38 / 25 / 23 | 56 / 41 / 39 | 125 / 102 / 102 | 402 / 345 / 356 | 1505 / 1320 / 1360 |
+| Apple M1 | 256 | 40 / 30 / 19 | 44 / 28 / 25 | 70 / 49 / 53 | 176 / 130 / 131 | 597 / 456 / 478 | 2281 / 1764 / 1845 |
+
+Tried and not used:
+
+- ZMM registers, on a Xeon 8370C and a Xeon 6975P-C. At 16 KiB they gained at most 3 % over YMM registers. On the
+  second one messages of 1024 and 4096 bytes from the start of a block took 20 % and 8 % less time, but
+  about 1000 bytes with a partial block at an end took 20 % more; on the first 1024 bytes took 7 % more.
+- Twelve and 16 blocks in flight on AArch64: not faster on Neoverse N2 or Apple M1.
+
+Whether the CPU has `VAES` or `EOR3` is asked in the call (`cpu::vaes_ctr`, `cpu::eor3`), and only when
+there is a whole group for them, with the CPU features and the registers that the operating system
+saves. A field in `Keys` was tried first. With it the compiler no longer inlined `Keys::empty`, and
+`expand` copied the 496 bytes of the empty key once more, for the other modes too. Now the instructions that
+`expand` runs are those from before this change. Creating a key in ns, before, with the field, now (2026-12-26, minimum of
+five alternating runs; AES-128, then AES-256):
+
+| CPU | before | field | now | before | field | now |
+|---|---|---|---|---|---|---|
+| Xeon 8573C | 821 | 871 | 797 | 998 | 1090 | 1004 |
+| Xeon 6975P-C | 672 | 716 | 671 | 864 | 895 | 851 |
+| EPYC 9V74 | 729 | 761 | 740 | 890 | 913 | 881 |
+
+In a second program, with other cases, the version with the field was at most 1.5 % slower on x86_64
+(up to 4 % on the Neoverse N2 and 3 % on the M1). There the present one took, for
+AES and AES-GCM keys, from 0.9 % less to 2.3 % more than before in seven runs on EPYC processors, up to
+4.2 % more in an eighth, and up to 4.7 % more on the Xeon 8573C. With all functions aligned to 64 bytes the same versions became up to 6 % slower or faster,
+so differences of this size also come from the place of the code.
+
+For checks `--cfg rock_gcm_width="xmm"` turns `VAES` off and `--cfg rock_check_only_kernel="neon5"` or
+`"neon8"` turns `EOR3` off; the unit tests also turn both off in a key. Valgrind knows neither, so
+`ct-check` proves the constant time of the kernels without them; the others have the same structure.
+
+The other modes were measured in the same runs. The loops of IGE, CBC and AES-GCM have the same machine code
+before and after, but the times differ, and the cause is not known:
+
+- Xeon 8573C: up to 11.7 % more for AES-128-GCM open of 16 KiB and 9.4 % more for CBC. Its clock may have changed
+  during the run: in a later one on this model the differences were from -2.5 to 0.8 %.
+- Neoverse N2: 9 to 11 % more for IGE decryption of 16 bytes with AES-256, up to 6 % for other short messages.
+- EPYC 7763, 9V74 and 9V45: up to 5.7 % more in single runs, for AES-256-GCM, not in others.
+- Apple M1: from 11 % less to 7.5 % more. CBC encryption of 256 bytes with AES-256 took 7 % more in
+  every run of that program. In another program, which encrypts 256 bytes with the key at twelve places in memory,
+  CBC took the same time before and after.

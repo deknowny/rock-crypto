@@ -304,7 +304,13 @@ fn blocks(rng: &mut Rng) {
     use rock::aes::modes;
     let long: [u8; 32] = rng.array();
     let short: [u8; 16] = long[..16].try_into().unwrap();
-    let iv: [u8; 16] = rng.array();
+    let mut iv: [u8; 16] = rng.array();
+    // Often the counter passes 2^64, or 2^128 and starts from zero again.
+    match rng.below(4) {
+        0 => iv[8..15].fill(0xff),
+        1 => iv[..15].fill(0xff),
+        _ => {}
+    }
     let double: [u8; 32] = rng.array();
     let len = rng.len(3000);
     let message = rng.bytes(len);

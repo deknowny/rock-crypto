@@ -1,8 +1,8 @@
 //! Runs the ACVP vectors of NIST for what no other file here covers with standard vectors:
 //! `acvp PATH_TO/gen-val/json-files`, a folder of <https://github.com/usnistgov/ACVP-Server>.
 //!
-//! These are SHA-3, SHAKE and SHA-224, the length counters of the hashes on long messages, and
-//! the signatures of ML-DSA-65. The Monte Carlo cases feed each output into the next input,
+//! These are SHA-3, SHAKE and SHA-224, the length counters of the hashes on long messages, AES in
+//! CTR mode, and the signatures of ML-DSA-65. The Monte Carlo cases feed each output into the next input,
 //! 100,000 times, so one wrong bit anywhere spoils the rest. Messages that are not a whole number
 //! of bytes are skipped: rock takes bytes.
 
@@ -10,6 +10,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use openssl::hash::{Hasher, MessageDigest};
+use rock::aes::{Aes128, Aes256, modes::Ctr};
 use rock::{md5, mldsa, sha1, sha2, sha3};
 use serde_json::Value;
 
@@ -250,6 +251,47 @@ fn long_messages(tally: &mut Tally) {
     tally.check("MD5, a long message", &Value::Null, md5);
 }
 
+/// Encryption and decryption are the same operation, also in two pieces and from the second on.
+fn aes_ctr(name: &str, file: &Value, tally: &mut Tally) {
+    for group in list(file, "testGroups") {
+        let (input, output) = match group["direction"].as_str() {
+            Some("encrypt") => ("pt", "ct"),
+            Some("decrypt") => ("ct", "pt"),
+            other => panic!("direction {other:?}"),
+        };
+        for case in list(group, "tests") {
+            if !number(case, "payloadLen").is_multiple_of(8) {
+                tally.skipped += 1;
+                continue;
+            }
+            let (key, iv) = (hex(case, "key"), hex(case, "iv"));
+            let iv: [u8; 16] = iv.try_into().expect("16 bytes");
+            let (input, output) = (hex(case, input), hex(case, output));
+            let cut = input.len() / 3;
+            macro_rules! right {
+                ($aes:ty) => {{
+                    let cipher = <$aes>::from_slice(&key).expect("key");
+                    let mut whole = input.clone();
+                    Ctr::new(&cipher, &iv).apply_keystream(&mut whole);
+                    let mut pieces = input.clone();
+                    let mut stream = Ctr::new(&cipher, &iv);
+                    stream.apply_keystream(&mut pieces[..cut]);
+                    stream.apply_keystream(&mut pieces[cut..]);
+                    let mut end = input[cut..].to_vec();
+                    Ctr::new_at(&cipher, &iv, cut as u64).apply_keystream(&mut end);
+                    whole == output && pieces == output && end == output[cut..]
+                }};
+            }
+            match key.len() {
+                16 => tally.check(name, case, right!(Aes128)),
+                32 => tally.check(name, case, right!(Aes256)),
+                // There is no AES-192 here.
+                _ => tally.skipped += 1,
+            }
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let folder = std::env::args().nth(1).expect("folder with the vectors");
     let read = |name: &str| -> Value {
@@ -291,6 +333,10 @@ fn main() -> ExitCode {
         shake(name, squeeze, &read(name), &mut tally);
         finish(name, tally);
     }
+    let name = "ACVP-AES-CTR-1.0";
+    let mut tally = Tally::default();
+    aes_ctr(name, &read(name), &mut tally);
+    finish(name, tally);
     let name = "ML-DSA-sigVer-FIPS204";
     let mut tally = Tally::default();
     mldsa(name, &read(name), &mut tally);

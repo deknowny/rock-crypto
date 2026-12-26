@@ -11,7 +11,7 @@ that a small machine has enough memory. The programs then run one after the othe
 reported, also when one fails.
 
 The kernels of ChaCha20 have settings of their own: a machine would only run the best that it has.
-They check ChaCha20 and Poly1305 alone.
+They check ChaCha20, Poly1305 and AES-CTR alone; `neon5` and `neon8` also turn off `EOR3` in CTR.
 """
 import concurrent.futures, os, pathlib, platform, subprocess, sys
 

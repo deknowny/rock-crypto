@@ -45,8 +45,8 @@ pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 ring = "=0.17.14"
 sha2 = "0.10"
 
-# Set by checks and measurements alone: see src/cpu.rs, and for the width of the AES-GCM kernels
-# src/aead/aes_gcm/ghash/x86_64.rs.
+# Set by checks and measurements alone: see src/cpu.rs, also for the width of the kernels of
+# AES-GCM and AES-CTR.
 [lints.rust.unexpected_cfgs]
 level = "warn"
 check-cfg = [

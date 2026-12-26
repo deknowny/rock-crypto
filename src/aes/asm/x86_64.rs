@@ -25,6 +25,9 @@ use crate::aes::portable::{self, MAX_ROUNDS, RoundKeys};
 use crate::sha2::shani::compress256_shani;
 use crate::zeroize;
 
+mod ctr;
+pub(crate) mod rounds;
+
 const LANES: usize = 8;
 
 type Vectors = [__m128i; MAX_ROUNDS + 1];
@@ -38,6 +41,9 @@ pub(crate) struct Keys {
     enc: RoundKeys,
     dec: RoundKeys,
     rounds: usize,
+    /// Set by tests to take the kernel of CTR for the AES instructions alone.
+    #[cfg(test)]
+    plain_ctr: bool,
 }
 
 impl Keys {
@@ -51,7 +57,16 @@ impl Keys {
             enc: [[0u8; 16]; MAX_ROUNDS + 1],
             dec: [[0u8; 16]; MAX_ROUNDS + 1],
             rounds: crate::aes::rounds(key_len),
+            #[cfg(test)]
+            plain_ctr: false,
         })
+    }
+
+    /// Turns the kernel of CTR with `VAES` off and says whether it was on.
+    #[cfg(test)]
+    pub(crate) fn plain_ctr(&mut self) -> bool {
+        self.plain_ctr = true;
+        crate::cpu::vaes_ctr()
     }
 
     /// Expands `key` in place.
@@ -162,12 +177,44 @@ impl Keys {
         }
     }
 
-    pub(crate) fn ctr_xor(&self, counter: &mut u128, blocks: &mut [[u8; 16]]) {
-        // SAFETY: a `Keys` value proves AES-NI (see module docs).
+    /// XORs CTR keystream into `blocks`, writes the block of keystream after that into `next` and
+    /// moves `counter` past them.
+    pub(crate) fn ctr_xor(
+        &self,
+        counter: &mut u128,
+        mut blocks: &mut [[u8; 16]],
+        next: Option<&mut [u8; 16]>,
+    ) {
+        // The kernels add to the lower half of the counter alone, so the carry into the upper one
+        // is between two calls. Both halves are public.
+        let before_carry = (*counter as u64).wrapping_neg();
+        let count = blocks.len() as u64 + u64::from(next.is_some());
+        if before_carry != 0 && before_carry < count {
+            let (first, rest) = blocks.split_at_mut(before_carry as usize);
+            self.ctr_xor_without_carry(*counter, first, None);
+            *counter = counter.wrapping_add(u128::from(before_carry));
+            blocks = rest;
+        }
+        let count = blocks.len() + usize::from(next.is_some());
+        self.ctr_xor_without_carry(*counter, blocks, next);
+        *counter = counter.wrapping_add(count as u128);
+    }
+
+    fn ctr_xor_without_carry(
+        &self,
+        counter: u128,
+        blocks: &mut [[u8; 16]],
+        next: Option<&mut [u8; 16]>,
+    ) {
+        // Not a field of the key: with one the setup of every key copied it once more.
+        let vaes = blocks.len() >= 2 * LANES && crate::cpu::vaes_ctr();
+        #[cfg(test)]
+        let vaes = vaes && !self.plain_ctr;
+        // SAFETY: a `Keys` value proves AES-NI with `SSSE3` (see module docs), and `vaes` the rest.
         unsafe {
             match self.rounds {
-                10 => ctr_xor::<10>(&self.enc, counter, blocks),
-                _ => ctr_xor::<14>(&self.enc, counter, blocks),
+                10 => ctr::xor::<10>(&self.enc, vaes, counter, blocks, next),
+                _ => ctr::xor::<14>(&self.enc, vaes, counter, blocks, next),
             }
         }
     }
@@ -419,32 +466,4 @@ fn cbc_decrypt<const R: usize>(round_keys: &RoundKeys, iv: &mut [u8; 16], blocks
         previous = cipher;
     }
     store(iv, previous);
-}
-
-#[inline]
-#[target_feature(enable = "aes")]
-fn counter_block(counter: u128) -> __m128i {
-    load(&counter.to_be_bytes())
-}
-
-/// XORs CTR keystream (128-bit big-endian counter) into whole blocks, eight
-/// interleaved; advances `*counter` modulo 2^128.
-#[target_feature(enable = "aes")]
-fn ctr_xor<const R: usize>(round_keys: &RoundKeys, counter: &mut u128, blocks: &mut [[u8; 16]]) {
-    let keys = load_keys(round_keys);
-    let (wide, rest) = blocks.as_chunks_mut::<LANES>();
-    for group in wide {
-        let base = *counter;
-        let mut x = core::array::from_fn(|lane| counter_block(base.wrapping_add(lane as u128)));
-        *counter = base.wrapping_add(LANES as u128);
-        encrypt8::<R>(&keys, &mut x);
-        for (block, stream) in group.iter_mut().zip(x) {
-            store(block, _mm_xor_si128(load(block), stream));
-        }
-    }
-    for block in rest {
-        let stream = encrypt1::<R>(&keys, counter_block(*counter));
-        *counter = counter.wrapping_add(1);
-        store(block, _mm_xor_si128(load(block), stream));
-    }
 }
