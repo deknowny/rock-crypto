@@ -12,6 +12,7 @@ use crate::nist::field::{FieldParams, adc, mac, reduce_once, sbb};
 
 /// The product, by rows. No intermediate value overflows, see [`mac`].
 #[inline(always)]
+#[allow(dead_code)]
 fn wide_mul(a: &[u64; 6], b: &[u64; 6]) -> [u64; 12] {
     let mut t = [0u64; 12];
     for (i, y) in b.iter().enumerate() {
@@ -84,7 +85,31 @@ fn reduce(t: &[u64; 12]) -> [u64; 6] {
 /// `a b / 2^384 mod p` for `a, b < p`.
 #[inline(never)]
 pub(super) fn mul(a: &[u64; 6], b: &[u64; 6]) -> [u64; 6] {
-    reduce(&wide_mul(a, b))
+    let ([mut r0, mut r1, mut r2, mut r3, mut r4, mut r5], mut r6) = ([0u64; 6], 0u64);
+    for y in b {
+        let (t0, c) = mac(r0, a[0], *y, 0);
+        let (t1, c) = mac(r1, a[1], *y, c);
+        let (t2, c) = mac(r2, a[2], *y, c);
+        let (t3, c) = mac(r3, a[3], *y, c);
+        let (t4, c) = mac(r4, a[4], *y, c);
+        let (t5, c) = mac(r5, a[5], *y, c);
+        let (t6, t7) = adc(r6, c, 0);
+        let (u, c) = adc(t0, t0 << 32, 0);
+        let (k0, borrow) = sbb(u << 32, u >> 32, c);
+        let (k1, k2) = adc(u, u >> 32, 0);
+        let (k1, borrow) = sbb(k1, borrow, 0);
+        let k2 = k2 - borrow;
+        let (n0, b) = sbb(t1, k0, 0);
+        let (n1, b) = sbb(t2, k1, b);
+        let (n2, b) = sbb(t3, k2, b);
+        let (n3, b) = sbb(t4, 0, b);
+        let (n4, b) = sbb(t5, 0, b);
+        let (n5, b) = sbb(t6, 0, b);
+        let (n5, c) = adc(n5, u, 0);
+        // The value is not negative and below 2p.
+        (r0, r1, r2, r3, r4, r5, r6) = (n0, n1, n2, n3, n4, n5, (t7 + c).wrapping_sub(b));
+    }
+    reduce_once(&[r0, r1, r2, r3, r4, r5], r6, &Base::MODULUS.m)
 }
 
 /// `a^2 / 2^384 mod p` for `a < p`.
