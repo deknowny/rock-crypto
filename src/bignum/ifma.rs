@@ -2,14 +2,14 @@
 //! high half of a product of two such digits to a word of 64 bits.
 //!
 //! A number has `8 N` digits, one in each lane of `N` registers. The multiplication is Montgomery's, digit
-//! by digit, with `R = 2^(52 D)` for `D` digits that hold at least two bits more than the modulus. Then
+//! by digit, with `R = 2^(208 B)` for `B` blocks of four digits that hold at least two bits more than the modulus. Then
 //! `4 m < R`, and for factors below `2 m` the result is below `(4 m^2 + R m) / R < 2 m` again, so there is
 //! no subtraction between the steps: Gueron and Krasnov, "Software Implementation of Modular Exponentiation,
 //! Using Advanced Vector Instructions Architectures", WAIFI 2012, describe digits smaller than the word and
 //! this bound. Only the result of the whole power is reduced below `m`.
 //!
 //! In the loop a word gets at most four halves below `2^52` per digit and then moves on, so it stays below
-//! `4 D 2^52 + 2^12 < 2^61`. The carries wait there until the end of the multiplication.
+//! `16 B 2^52 + 2^12 < 2^61`. The carries wait there until the end of the multiplication.
 //!
 //! There are no jumps and no addresses that depend on more than the length of the numbers and of the exponent.
 //! The code is the same for the instructions and for [`Emulated`], which does their work in
@@ -37,10 +37,8 @@ trait Lanes: Copy {
     unsafe fn or_and(self, a: Self, b: Self) -> Self;
     /// The words shifted right by 52 bits.
     unsafe fn carries(self) -> Self;
-    /// The same for the lowest word, and zero in the others.
-    unsafe fn lowest_carry(self) -> Self;
-    unsafe fn lowest(self) -> u64;
-    /// The words 1 to 7 and the word 0 of `next`.
+    unsafe fn lowest_four(self) -> [u64; 4];
+    /// The words 4 to 7 and the words 0 to 3 of `next`.
     unsafe fn down(self, next: Self) -> Self;
     /// The word 7 of `previous` and the words 0 to 6.
     unsafe fn up(self, previous: Self) -> Self;
@@ -49,7 +47,7 @@ trait Lanes: Copy {
     /// Adds one to the words whose bit is set in `bits`.
     unsafe fn increment(self, bits: u8) -> Self;
     /// [`mul`], compiled for the instructions.
-    unsafe fn mul<const N: usize, const D: usize>(
+    unsafe fn mul<const N: usize, const B: usize>(
         a: &Digits<N>,
         b: &Digits<N>,
         constants: &Constants<N>,
@@ -62,11 +60,10 @@ trait Lanes: Copy {
 #[cfg(all(target_arch = "x86_64", not(miri)))]
 mod register {
     use core::arch::x86_64::{
-        __m512i, _mm_cvtsi128_si64, _mm512_add_epi64, _mm512_alignr_epi64, _mm512_and_si512,
-        _mm512_castsi512_si128, _mm512_cmpeq_epu64_mask, _mm512_cmpgt_epu64_mask,
+        __m512i, _mm256_storeu_si256, _mm512_add_epi64, _mm512_alignr_epi64, _mm512_and_si512,
+        _mm512_castsi512_si256, _mm512_cmpeq_epu64_mask, _mm512_cmpgt_epu64_mask,
         _mm512_loadu_si512, _mm512_madd52hi_epu64, _mm512_madd52lo_epu64, _mm512_mask_sub_epi64,
-        _mm512_maskz_srli_epi64, _mm512_set1_epi64, _mm512_srli_epi64, _mm512_storeu_si512,
-        _mm512_ternarylogic_epi64,
+        _mm512_set1_epi64, _mm512_srli_epi64, _mm512_storeu_si512, _mm512_ternarylogic_epi64,
     };
 
     use super::{Constants, DIGIT, Digits, Lanes, MASK, TABLE_LEN, lookup, mul};
@@ -123,19 +120,16 @@ mod register {
             unsafe { Self(_mm512_srli_epi64::<{ DIGIT as u32 }>(self.0)) }
         }
         #[inline(always)]
-        unsafe fn lowest_carry(self) -> Self {
-            // SAFETY: see above.
-            unsafe { Self(_mm512_maskz_srli_epi64::<{ DIGIT as u32 }>(1, self.0)) }
-        }
-        #[inline(always)]
-        unsafe fn lowest(self) -> u64 {
-            // SAFETY: see above.
-            unsafe { _mm_cvtsi128_si64(_mm512_castsi512_si128(self.0)).cast_unsigned() }
+        unsafe fn lowest_four(self) -> [u64; 4] {
+            let mut out = [0; 4];
+            // SAFETY: see above; this writes four words.
+            unsafe { _mm256_storeu_si256(out.as_mut_ptr().cast(), _mm512_castsi512_si256(self.0)) };
+            out
         }
         #[inline(always)]
         unsafe fn down(self, next: Self) -> Self {
             // SAFETY: see above.
-            unsafe { Self(_mm512_alignr_epi64::<1>(next.0, self.0)) }
+            unsafe { Self(_mm512_alignr_epi64::<4>(next.0, self.0)) }
         }
         #[inline(always)]
         unsafe fn up(self, previous: Self) -> Self {
@@ -166,23 +160,23 @@ mod register {
             }
         }
         #[inline(always)]
-        unsafe fn mul<const N: usize, const D: usize>(
+        unsafe fn mul<const N: usize, const B: usize>(
             a: &Digits<N>,
             b: &Digits<N>,
             constants: &Constants<N>,
         ) -> Digits<N> {
             #[inline(never)]
             #[target_feature(enable = "avx512f,avx512ifma")]
-            fn compiled<const N: usize, const D: usize>(
+            fn compiled<const N: usize, const B: usize>(
                 a: &Digits<N>,
                 b: &Digits<N>,
                 constants: &Constants<N>,
             ) -> Digits<N> {
                 // SAFETY: this function has the features.
-                unsafe { mul::<Register, N, D>(a, b, constants) }
+                unsafe { mul::<Register, N, B>(a, b, constants) }
             }
             // SAFETY: see above.
-            unsafe { compiled::<N, D>(a, b, constants) }
+            unsafe { compiled::<N, B>(a, b, constants) }
         }
         #[inline(always)]
         unsafe fn lookup<const N: usize>(table: &[Digits<N>; TABLE_LEN], index: u64) -> Digits<N> {
@@ -248,15 +242,12 @@ impl Lanes for Emulated {
     unsafe fn carries(self) -> Self {
         Self(self.0.map(|word| word >> DIGIT))
     }
-    unsafe fn lowest_carry(self) -> Self {
-        Self([self.0[0] >> DIGIT, 0, 0, 0, 0, 0, 0, 0])
-    }
-    unsafe fn lowest(self) -> u64 {
-        self.0[0]
+    unsafe fn lowest_four(self) -> [u64; 4] {
+        core::array::from_fn(|i| self.0[i])
     }
     unsafe fn down(self, next: Self) -> Self {
         Self(core::array::from_fn(|i| {
-            if i < 7 { self.0[i + 1] } else { next.0[0] }
+            if i < 4 { self.0[i + 4] } else { next.0[i - 4] }
         }))
     }
     unsafe fn up(self, previous: Self) -> Self {
@@ -279,13 +270,13 @@ impl Lanes for Emulated {
             self.0[i].wrapping_add(u64::from(bits >> i) & 1)
         }))
     }
-    unsafe fn mul<const N: usize, const D: usize>(
+    unsafe fn mul<const N: usize, const B: usize>(
         a: &Digits<N>,
         b: &Digits<N>,
         constants: &Constants<N>,
     ) -> Digits<N> {
         // SAFETY: needs no instructions.
-        unsafe { mul::<Self, N, D>(a, b, constants) }
+        unsafe { mul::<Self, N, B>(a, b, constants) }
     }
     unsafe fn lookup<const N: usize>(table: &[Digits<N>; TABLE_LEN], index: u64) -> Digits<N> {
         // SAFETY: needs no instructions.
@@ -331,15 +322,67 @@ impl<const N: usize> Digits<N> {
     }
 }
 
+/// A factor moved up by 0 to 4 digits, without the lowest four digits after that.
+struct Shifted<const N: usize>([[[u64; 8]; N]; 5]);
+
+impl<const N: usize> Shifted<N> {
+    #[inline(always)]
+    fn new(x: &Digits<N>) -> Self {
+        let mut out = Self([[[0; 8]; N]; 5]);
+        let x = x.0.as_flattened();
+        for (shift, out) in out.0.iter_mut().enumerate() {
+            let x = &x[4 - shift..];
+            out.as_flattened_mut()[..x.len()].copy_from_slice(x);
+        }
+        out
+    }
+}
+
 /// The modulus, and `-1 / m mod 2^52`.
 struct Constants<const N: usize> {
     m: Digits<N>,
+    shifted: Shifted<N>,
     inverse: u64,
 }
 
-/// `a b / 2^(52 D) mod m`, below `2 m`, for `a` and `b` below that.
+/// The four lowest columns with the products of `a` and `b`, but without the high halves in the
+/// fourth one. Returns the digits of the multiple of `m` that makes them zero, and the carry.
 #[inline(always)]
-unsafe fn mul<V: Lanes, const N: usize, const D: usize>(
+fn lowest_columns<const N: usize>(
+    columns: &[u64; 4],
+    carry: u64,
+    a: &[u64; 4],
+    b: &[u64; 4],
+    constants: &Constants<N>,
+) -> ([u64; 4], u64) {
+    let m: &[u64; 4] = constants.m.0[0].first_chunk().expect("four digits");
+    let mut u = [0; 4];
+    let mut carry = u128::from(carry);
+    for i in 0..3 {
+        let mut column = u128::from(columns[i]) + carry;
+        for j in 0..=i {
+            column += u128::from(a[j]) * u128::from(b[i - j]);
+        }
+        for j in 0..i {
+            column += u128::from(u[j]) * u128::from(m[i - j]);
+        }
+        u[i] = (column as u64).wrapping_mul(constants.inverse) & MASK;
+        carry = (column + u128::from(u[i]) * u128::from(m[0])) >> DIGIT;
+    }
+    let mut column = columns[3] + carry as u64;
+    for j in 0..4 {
+        column += a[j].wrapping_mul(b[3 - j]) & MASK;
+    }
+    for j in 0..3 {
+        column += u[j].wrapping_mul(m[3 - j]) & MASK;
+    }
+    u[3] = column.wrapping_mul(constants.inverse) & MASK;
+    (u, (column + (u[3].wrapping_mul(m[0]) & MASK)) >> DIGIT)
+}
+
+/// `a b / 2^(208 B) mod m`, below `2 m`, for `a` and `b` below that.
+#[inline(always)]
+unsafe fn mul<V: Lanes, const N: usize, const B: usize>(
     a: &Digits<N>,
     b: &Digits<N>,
     constants: &Constants<N>,
@@ -347,37 +390,54 @@ unsafe fn mul<V: Lanes, const N: usize, const D: usize>(
     // SAFETY: the caller says that the processor has the instructions of `V`.
     unsafe {
         let zero = V::splat(0);
+        let shifted = Shifted::new(a);
+        let a: &[u64; 4] = a.0[0].first_chunk().expect("four digits");
+        // The columns: four in general registers, and those above them.
+        let mut lowest = [0; 4];
         let mut sum = [zero; N];
-        for digit in &b.0.as_flattened()[..D] {
-            let digit = V::splat(*digit);
-            for i in 0..N {
-                sum[i] = sum[i].add_low(V::load(&a.0[i]), digit);
+        let mut carry = 0;
+        for b in &b.0.as_flattened().as_chunks::<4>().0[..B] {
+            let u;
+            (u, carry) = lowest_columns(&lowest, carry, a, b, constants);
+            // By themselves first, so that the sums need not wait for all of them in turn.
+            let mut products = [zero; N];
+            let mut multiples = [zero; N];
+            for j in 0..4 {
+                let (b, u) = (V::splat(b[j]), V::splat(u[j]));
+                for i in 0..N {
+                    products[i] = products[i]
+                        .add_low(V::load(&shifted.0[j][i]), b)
+                        .add_high(V::load(&shifted.0[j + 1][i]), b);
+                    multiples[i] = multiples[i]
+                        .add_low(V::load(&constants.shifted.0[j][i]), u)
+                        .add_high(V::load(&constants.shifted.0[j + 1][i]), u);
+                }
             }
-            // Only the lowest 52 bits count.
-            let factor = V::splat(sum[0].lowest().wrapping_mul(constants.inverse));
             for i in 0..N {
-                sum[i] = sum[i].add_low(V::load(&constants.m.0[i]), factor);
+                sum[i] = sum[i].add(products[i]).add(multiples[i]);
             }
-            // The lowest digit is zero now. Down by one digit, with the carry above that one.
-            let carry = sum[0].lowest_carry();
+            // Down by four digits.
+            lowest = sum[0].lowest_four();
             for i in 0..N {
                 sum[i] = sum[i].down(if i + 1 < N { sum[i + 1] } else { zero });
             }
-            sum[0] = sum[0].add(carry);
-            for i in 0..N {
-                sum[i] = sum[i].add_high(V::load(&a.0[i]), digit);
-                sum[i] = sum[i].add_high(V::load(&constants.m.0[i]), factor);
-            }
         }
-        // The carries, first those of up to 9 bits. Then a word is at most 2^52 + 2^9.
+        // All digits in place again, and the carries of up to 12 bits. Then a word is below 2^52 + 2^12.
         let mask = V::splat(MASK);
+        let mut words = [0; 8];
+        words[4..].copy_from_slice(&lowest);
+        words[4] += carry;
+        let mut below = V::load(&words);
         let mut previous = zero;
         let (mut above, mut equal) = (0u128, 0u128);
+        let mut digits = [zero; N];
         for i in 0..N {
-            let carries = sum[i].carries();
-            sum[i] = sum[i].and(mask).add(carries.up(previous));
+            let word = below.down(sum[i]);
+            below = sum[i];
+            let carries = word.carries();
+            digits[i] = word.and(mask).add(carries.up(previous));
             previous = carries;
-            let (greater, same) = sum[i].compare();
+            let (greater, same) = digits[i].compare();
             above |= u128::from(greater) << (8 * i);
             equal |= u128::from(same) << (8 * i);
         }
@@ -386,7 +446,7 @@ unsafe fn mul<V: Lanes, const N: usize, const D: usize>(
         let carries = (above << 1).wrapping_add(equal) ^ equal;
         let mut out = Digits::ZERO;
         for i in 0..N {
-            let digits = sum[i].increment((carries >> (8 * i)) as u8).and(mask);
+            let digits = digits[i].increment((carries >> (8 * i)) as u8).and(mask);
             digits.store(&mut out.0[i]);
         }
         out
@@ -440,35 +500,37 @@ fn dispatch<V: Lanes, const L: usize>(
     // SAFETY: the caller checked for the instructions of `V`.
     unsafe {
         match L {
-            32 => Some(pow::<V, 5, 40, L>(modulus, base, windows, window)),
-            48 => Some(pow::<V, 8, 60, L>(modulus, base, windows, window)),
-            64 => Some(pow::<V, 10, 79, L>(modulus, base, windows, window)),
+            32 => Some(pow::<V, 5, 10, L>(modulus, base, windows, window)),
+            48 => Some(pow::<V, 8, 15, L>(modulus, base, windows, window)),
+            64 => Some(pow::<V, 10, 20, L>(modulus, base, windows, window)),
             _ => None,
         }
     }
 }
 
 #[inline(never)]
-unsafe fn pow<V: Lanes, const N: usize, const D: usize, const L: usize>(
+unsafe fn pow<V: Lanes, const N: usize, const B: usize, const L: usize>(
     modulus: &Modulus<L>,
     base: &Uint<L>,
     windows: usize,
     window: impl Fn(usize) -> u64,
 ) -> Uint<L> {
-    assert!(D <= 8 * N && D * DIGIT >= 64 * L + 2);
+    assert!(B <= 2 * N && 4 * B * DIGIT >= 64 * L + 2);
     // SAFETY: the caller says that the processor has the instructions of `V`.
     unsafe {
+        let m = Digits::from_uint(&modulus.m);
         let constants = Constants {
-            m: Digits::from_uint(&modulus.m),
+            shifted: Shifted::new(&m),
+            m,
             inverse: modulus.m_inv[0] & MASK,
         };
-        let mul = |a: &_, b: &_| V::mul::<N, D>(a, b, &constants);
-        // R^2 = 2^(104 D) mod m. The modulus has 2^(128 L); the square of that by this multiplication is
-        // 2^(256 L - 52 D), and the product with 2^(4 (52 D - 64 L)) is it. That factor is not below 2 m for
+        let mul = |a: &_, b: &_| V::mul::<N, B>(a, b, &constants);
+        // R^2 = 2^(416 B) mod m. The modulus has 2^(128 L); the square of that by this multiplication is
+        // 2^(256 L - 208 B), and the product with 2^(4 (208 B - 64 L)) is it. That factor is not below 2 m for
         // a short modulus, but far below R, which is enough: the result is still at most m + 1.
         let r2 = Digits::from_uint(&modulus.r2);
         let mut shift = Digits::ZERO;
-        let bit = 4 * (D * DIGIT - 64 * L);
+        let bit = 4 * (4 * B * DIGIT - 64 * L);
         shift.0.as_flattened_mut()[bit / DIGIT] = 1 << (bit % DIGIT);
         let r2 = mul(&mul(&r2, &r2), &shift);
         let mut one = Digits::ZERO;

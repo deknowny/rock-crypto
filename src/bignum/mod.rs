@@ -48,6 +48,12 @@ use crate::zeroize;
 #[cfg(all(
     feature = "asm",
     not(any(feature = "portable", miri)),
+    target_arch = "x86_64"
+))]
+mod avx2;
+#[cfg(all(
+    feature = "asm",
+    not(any(feature = "portable", miri)),
     any(target_arch = "aarch64", target_arch = "x86_64"),
     target_pointer_width = "64"
 ))]
@@ -729,8 +735,13 @@ impl<const L: usize> Modulus<L> {
             not(any(feature = "portable", miri)),
             target_arch = "x86_64"
         ))]
-        if let Some(power) = ifma::power(self, base, windows, window) {
-            return power;
+        if windows > 0 {
+            if let Some(power) = ifma::power(self, base, windows, window) {
+                return power;
+            }
+            if let Some(power) = avx2::power(self, base, windows, window) {
+                return power;
+            }
         }
 
         let mut table = [Uint::<L>::ZERO; TABLE_LEN];
