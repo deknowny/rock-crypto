@@ -52,6 +52,13 @@ use crate::zeroize;
     target_pointer_width = "64"
 ))]
 mod blocks;
+#[cfg(all(
+    feature = "asm",
+    not(any(feature = "portable", miri)),
+    target_arch = "aarch64"
+))]
+#[rustfmt::skip]
+pub(crate) mod product256;
 #[cfg(test)]
 pub(crate) mod tests;
 

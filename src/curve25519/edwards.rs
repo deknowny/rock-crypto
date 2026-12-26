@@ -8,13 +8,20 @@
 //! The `a = -1` formulas used here are complete for this curve (no
 //! exceptional inputs), so they never branch on point values.
 //!
+//! Sums and differences are not carried (see "Bounds" in [`super::field`]). In terms of a
+//! tight limb `T` of the portable representation: coordinates are tight, `y - x`, `e = b - a` and `g = a - b` are at most
+//! `3 T`, `e` of a doubling and `f = d - c` at most `4 T` and `f` of a doubling at most `5 T`.
+//! The entries of tables are at most `3 T`.
+//!
 //! [`mul_base`] is constant time in the scalar (fixed-length schedule, masked
 //! table selection). [`double_scalar_mul_vartime`] and
 //! [`Point::decode_vartime`] are variable time and must only see public data
 //! (Ed25519 verification).
 
 use super::field::{Fe, Mask};
-use super::tables::{BASE_T, BASE_TABLE, BASE_X, BASE_Y, D, D2};
+use super::tables::{BASE_ODD_MULTIPLES, BASE_TABLE, D, D2};
+#[cfg(test)]
+use super::tables::{BASE_T, BASE_X, BASE_Y};
 
 /// A point in extended coordinates.
 #[derive(Clone, Copy, Debug)]
@@ -23,6 +30,14 @@ pub(crate) struct Point {
     y: Fe,
     z: Fe,
     t: Fe,
+}
+
+/// A point `(X : Y : Z)` without the `T` that only additions read.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Projective {
+    x: Fe,
+    y: Fe,
+    z: Fe,
 }
 
 /// An affine point precomputed as `(y + x, y - x, 2 d x y)`; the form used by
@@ -61,6 +76,58 @@ impl Completed {
             t: self.e.mul(&self.h),
         }
     }
+
+    /// Without `T`, which takes a multiplication less.
+    #[inline(always)]
+    fn to_projective(&self) -> Projective {
+        Projective {
+            x: self.e.mul(&self.f),
+            y: self.g.mul(&self.h),
+            z: self.f.mul(&self.g),
+        }
+    }
+}
+
+impl Projective {
+    /// The neutral element `(0, 1)`.
+    const IDENTITY: Self = Self {
+        x: Fe::ZERO,
+        y: Fe::ONE,
+        z: Fe::ONE,
+    };
+
+    /// `2 P` (dbl-2008-hwcd with `a = -1`, signs folded so the outputs match
+    /// the addition formulas).
+    #[inline(always)]
+    fn double(&self) -> Completed {
+        let a = self.x.square();
+        let b = self.y.square();
+        let zz = self.z.square();
+        let h = a.add(&b);
+        let e = h.sub(&self.x.add(&self.y).square());
+        let g = a.sub(&b);
+        let f = g.add(&zz).add(&zz);
+        Completed { e, f, g, h }
+    }
+
+    /// The RFC 8032 §5.1.2 encoding: canonical `y` with the low bit of `x`
+    /// in bit 255. Constant time.
+    pub(crate) fn encode(&self) -> [u8; 32] {
+        let z_inv = self.z.invert();
+        let x = self.x.mul(&z_inv);
+        let y = self.y.mul(&z_inv);
+        let mut out = y.to_bytes();
+        out[31] |= (x.is_negative() as u8) << 7;
+        out
+    }
+
+    /// Projective equality (`X1 Z2 = X2 Z1` and `Y1 Z2 = Y2 Z1`); for tests.
+    #[cfg(test)]
+    pub(crate) fn ct_eq(&self, other: &Point) -> bool {
+        let x_eq = self.x.mul(&other.z).ct_eq(&other.x.mul(&self.z));
+        let y_eq = self.y.mul(&other.z).ct_eq(&other.y.mul(&self.z));
+        x_eq.bit() & y_eq.bit() == 1
+    }
 }
 
 impl AffineNiels {
@@ -97,28 +164,14 @@ impl Point {
         t: Fe::ZERO,
     };
 
-    /// The RFC 8032 base point `B`.
+    /// The RFC 8032 base point `B`; for tests.
+    #[cfg(test)]
     pub(crate) const BASE: Self = Self {
         x: BASE_X,
         y: BASE_Y,
         z: Fe::ONE,
         t: BASE_T,
     };
-
-    /// `2 P` (dbl-2008-hwcd with `a = -1`, signs folded so the outputs match
-    /// the addition formulas). Does not read `T`.
-    #[inline(always)]
-    fn double(&self) -> Completed {
-        let a = self.x.square();
-        let b = self.y.square();
-        let zz = self.z.square();
-        let c = zz.add(&zz);
-        let h = a.add(&b);
-        let e = h.sub(&self.x.add(&self.y).square());
-        let g = a.sub(&b);
-        let f = c.add(&g);
-        Completed { e, f, g, h }
-    }
 
     /// `P + Q` for an affine Niels `Q` (madd-2008-hwcd-3, `Z2 = 1`).
     #[inline(always)]
@@ -131,6 +184,21 @@ impl Point {
             e: b.sub(&a),
             f: d.sub(&c),
             g: d.add(&c),
+            h: b.add(&a),
+        }
+    }
+
+    /// `P - Q` for an affine Niels `Q`, see [`Self::sub_projective`].
+    #[inline(always)]
+    fn sub_affine(&self, q: &AffineNiels) -> Completed {
+        let a = self.y.sub(&self.x).mul(&q.y_plus_x);
+        let b = self.y.add(&self.x).mul(&q.y_minus_x);
+        let c = self.t.mul(&q.xy2d);
+        let d = self.z.add(&self.z);
+        Completed {
+            e: b.sub(&a),
+            f: d.add(&c),
+            g: d.sub(&c),
             h: b.add(&a),
         }
     }
@@ -193,15 +261,25 @@ impl Point {
         }
     }
 
-    /// The RFC 8032 §5.1.2 encoding: canonical `y` with the low bit of `x`
-    /// in bit 255. Constant time.
+    /// The same point without `T`.
+    #[inline(always)]
+    fn to_projective(self) -> Projective {
+        Projective {
+            x: self.x,
+            y: self.y,
+            z: self.z,
+        }
+    }
+
+    /// `2 P`.
+    #[inline(always)]
+    fn double(&self) -> Completed {
+        self.to_projective().double()
+    }
+
+    /// See [`Projective::encode`].
     pub(crate) fn encode(&self) -> [u8; 32] {
-        let z_inv = self.z.invert();
-        let x = self.x.mul(&z_inv);
-        let y = self.y.mul(&z_inv);
-        let mut out = y.to_bytes();
-        out[31] |= (x.is_negative() as u8) << 7;
-        out
+        self.to_projective().encode()
     }
 
     /// Montgomery `u = (1 + y) / (1 - y) = (Z + Y) / (Z - Y)` of this point
@@ -244,12 +322,10 @@ impl Point {
         })
     }
 
-    /// Projective equality (`X1 Z2 = X2 Z1` and `Y1 Z2 = Y2 Z1`); for tests.
+    /// See [`Projective::ct_eq`]; for tests.
     #[cfg(test)]
     pub(crate) fn ct_eq(&self, other: &Point) -> bool {
-        let x_eq = self.x.mul(&other.z).ct_eq(&other.x.mul(&self.z));
-        let y_eq = self.y.mul(&other.z).ct_eq(&other.y.mul(&self.z));
-        x_eq.bit() & y_eq.bit() == 1
+        self.to_projective().ct_eq(other)
     }
 
     /// Wipes the coordinates (best effort).
@@ -325,48 +401,33 @@ pub(crate) fn mul_base(s: &[u8; 32]) -> Point {
     h
 }
 
-/// Width-5 non-adjacent form of a 256-bit little-endian scalar: digits are
-/// zero or odd in `[-15, 15]`, `s = sum(naf[i] 2^i)`. Variable time.
-fn naf5(s: &[u8; 32]) -> [i8; 257] {
-    // Five limbs so subtracting a negative digit (adding) cannot overflow.
+/// Width-`W` non-adjacent form of a 256-bit little-endian scalar: digits are
+/// zero or odd in `(-2^(W-1), 2^(W-1))`, `s = sum(naf[i] 2^i)`, and of `W` digits
+/// in a row at most one is not zero. Variable time.
+fn naf<const W: usize>(s: &[u8; 32]) -> [i8; 257] {
+    const { assert!(W >= 2 && W <= 8) };
+    // One more word, so that a window may reach over the end.
     let mut k = [0u64; 5];
-    for (limb, chunk) in k.iter_mut().zip(s.as_chunks::<8>().0) {
-        *limb = u64::from_le_bytes(*chunk);
+    for (word, chunk) in k.iter_mut().zip(s.as_chunks::<8>().0) {
+        *word = u64::from_le_bytes(*chunk);
     }
     let mut naf = [0i8; 257];
+    let mut carry = 0;
     let mut i = 0;
-    while k.iter().any(|&limb| limb != 0) {
-        if k[0] & 1 == 1 {
-            let mut digit = (k[0] & 31) as i8;
-            if digit >= 16 {
-                digit -= 32;
-            }
-            naf[i] = digit;
-            // k -= digit
-            if digit > 0 {
-                let mut borrow = digit as u64;
-                for limb in k.iter_mut() {
-                    let (v, b) = limb.overflowing_sub(borrow);
-                    *limb = v;
-                    borrow = b as u64;
-                }
-            } else {
-                let mut carry = (-digit) as u64;
-                for limb in k.iter_mut() {
-                    let (v, c) = limb.overflowing_add(carry);
-                    *limb = v;
-                    carry = c as u64;
-                }
-            }
+    // The digits so far stand for `s mod 2^i - carry 2^i`.
+    while i < 257 {
+        let window =
+            (k[i / 64] >> (i % 64)) as u128 | ((k[(i / 64 + 1) % 5] as u128) << (64 - i % 64));
+        let value = (window as u64 & ((1 << W) - 1)) + carry;
+        if value & 1 == 0 {
+            // The bit and the carry are equal: the digit is 0 and the carry stays.
+            i += 1;
+            continue;
         }
-        // k >>= 1
-        let mut next = 0u64;
-        for limb in k.iter_mut().rev() {
-            let low = *limb & 1;
-            *limb = (*limb >> 1) | (next << 63);
-            next = low;
-        }
-        i += 1;
+        // An odd value below 2^W: it, or it minus 2^W with a carry behind the window.
+        carry = value >> (W - 1);
+        naf[i] = (value as i64 - ((carry as i64) << W)) as i8;
+        i += W;
     }
     naf
 }
@@ -385,26 +446,38 @@ fn odd_multiples(p: &Point) -> [ProjectiveNiels; 8] {
 
 /// Computes `a A + b B` (B the base point). **Variable time** in `a`, `b`
 /// and `A`: only for public inputs (Ed25519 verification).
-pub(crate) fn double_scalar_mul_vartime(a: &[u8; 32], point_a: &Point, b: &[u8; 32]) -> Point {
-    let naf_a = naf5(a);
-    let naf_b = naf5(b);
+///
+/// One chain of doublings for both scalars. The multiples of `B` are constants and affine, so
+/// their window is wider and their addition cheaper. Only an addition reads `T`, so the points
+/// between two doublings do without it.
+pub(crate) fn double_scalar_mul_vartime(a: &[u8; 32], point_a: &Point, b: &[u8; 32]) -> Projective {
+    let naf_a = naf::<5>(a);
+    let naf_b = naf::<8>(b);
     let table_a = odd_multiples(point_a);
-    let table_b = odd_multiples(&Point::BASE);
 
-    let mut top = 256;
-    while top > 0 && naf_a[top] == 0 && naf_b[top] == 0 {
-        top -= 1;
-    }
-    let mut r = Point::IDENTITY;
-    for i in (0..=top).rev() {
-        r = r.double().to_point();
-        for (digit, table) in [(naf_a[i], &table_a), (naf_b[i], &table_b)] {
-            if digit > 0 {
-                r = r.add_projective(&table[(digit / 2) as usize]).to_point();
-            } else if digit < 0 {
-                r = r.sub_projective(&table[(-digit / 2) as usize]).to_point();
-            }
+    let mut r = Projective::IDENTITY;
+    let digits = naf_a.iter().zip(&naf_b).rev();
+    for (&digit_a, &digit_b) in digits.skip_while(|&(&a, &b)| a == 0 && b == 0) {
+        let mut sum = r.double();
+        if digit_a != 0 {
+            let entry = &table_a[(digit_a.unsigned_abs() / 2) as usize];
+            let point = sum.to_point();
+            sum = if digit_a > 0 {
+                point.add_projective(entry)
+            } else {
+                point.sub_projective(entry)
+            };
         }
+        if digit_b != 0 {
+            let entry = &BASE_ODD_MULTIPLES[(digit_b.unsigned_abs() / 2) as usize];
+            let point = sum.to_point();
+            sum = if digit_b > 0 {
+                point.add_affine(entry)
+            } else {
+                point.sub_affine(entry)
+            };
+        }
+        r = sum.to_projective();
     }
     r
 }

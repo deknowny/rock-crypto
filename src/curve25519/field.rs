@@ -1,19 +1,20 @@
 //! Arithmetic in GF(2^255 - 19).
 //!
-//! Elements are five unsigned 51-bit limbs, `value = sum(limb[i] * 2^(51 i))`,
-//! multiplied with `u64 x u64 -> u128` products. Representations are not
-//! unique: a value may carry limbs slightly above 2^51 and the integer may be
-//! anywhere in `[0, 2^256)`; only [`Fe::to_bytes`] produces the canonical
-//! (fully reduced) encoding.
+//! There are two representations with the same functions: `limbs51`, five limbs in
+//! portable Rust, and `limbs64`, four words on assembly kernels, which AArch64 uses.
+//! AArch64 has no instruction for a whole 128-bit product, and four words take 16
+//! products instead of 25. Neither representation is unique; only
+//! [`Fe::to_bytes`] produces the canonical (fully reduced) encoding.
 //!
-//! # Limb bounds
+//! # Bounds
 //!
-//! Additions and subtractions return limbs `< 2^51 + 2^18`, products limbs
-//! `< 2^51 + 2^31` (all are "reduced": `< 2^52`). Inputs to
-//! [`Fe::mul`] and [`Fe::square`] may be as large as `2^59` per limb: the
-//! largest column sum is `5 * 19 * 2^59 * 2^59 < 2^125`, well inside `u128`.
-//! [`Fe::sub`] adds `16 p` before subtracting, so its subtrahend must have
-//! limbs of at most `16 (2^51 - 19) = 2^55 - 304`; every function output satisfies that.
+//! Sums and differences are only brought in range by the next multiplication. The callers
+//! distinguish *tight* values, which multiplications return, and *loose* ones, which every
+//! function accepts with these exceptions:
+//!
+//! - both representations: the second operand of [`Fe::sub`] is tight;
+//! - `limbs64`: so is the second one of [`Fe::add`];
+//! - `limbs51`: a value that is multiplied is a sum of few terms, see there.
 //!
 //! # Constant time
 //!
@@ -24,8 +25,31 @@
 
 use core::hint::black_box;
 
-/// Low 51 bits.
-const LOW_51: u64 = (1 << 51) - 1;
+// Miri does not run assembly.
+#[cfg(all(
+    feature = "asm",
+    not(any(feature = "portable", miri)),
+    target_arch = "aarch64"
+))]
+mod limbs64;
+#[cfg(all(
+    feature = "asm",
+    not(any(feature = "portable", miri)),
+    target_arch = "aarch64"
+))]
+pub(crate) use limbs64::Fe;
+#[cfg(not(all(
+    feature = "asm",
+    not(any(feature = "portable", miri)),
+    target_arch = "aarch64"
+)))]
+mod limbs51;
+#[cfg(not(all(
+    feature = "asm",
+    not(any(feature = "portable", miri)),
+    target_arch = "aarch64"
+)))]
+pub(crate) use limbs51::Fe;
 
 /// A selection mask: either `0` (false) or `u64::MAX` (true).
 ///
@@ -61,191 +85,7 @@ impl Mask {
     }
 }
 
-/// An element of GF(2^255 - 19) in 5x51-bit limbs (see module docs for the
-/// limb bounds each operation accepts).
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Fe(pub(crate) [u64; 5]);
-
 impl Fe {
-    /// The additive identity.
-    pub(crate) const ZERO: Self = Self([0; 5]);
-    /// The multiplicative identity.
-    pub(crate) const ONE: Self = Self([1, 0, 0, 0, 0]);
-
-    /// Decodes 32 little-endian bytes, ignoring the most significant bit
-    /// (RFC 7748 §5). Values in `[p, 2^255)` are accepted and represent
-    /// `value - p`; callers needing canonical input must check separately.
-    pub(crate) fn from_bytes(bytes: &[u8; 32]) -> Self {
-        let word = |i: usize| {
-            let mut chunk = [0u8; 8];
-            chunk.copy_from_slice(&bytes[i * 8..i * 8 + 8]);
-            u64::from_le_bytes(chunk)
-        };
-        let (w0, w1, w2, w3) = (word(0), word(1), word(2), word(3));
-        Self([
-            w0 & LOW_51,
-            ((w0 >> 51) | (w1 << 13)) & LOW_51,
-            ((w1 >> 38) | (w2 << 26)) & LOW_51,
-            ((w2 >> 25) | (w3 << 39)) & LOW_51,
-            (w3 >> 12) & LOW_51,
-        ])
-    }
-
-    /// Returns the canonical 32-byte little-endian encoding (value fully
-    /// reduced into `[0, p)`, top bit clear).
-    pub(crate) fn to_bytes(self) -> [u8; 32] {
-        // After `reduce`, limbs are < 2^51 + 2^18, so the integer h is below
-        // 2p. `q` is 1 iff h >= p, computed by propagating the carry of
-        // h + 19 through the limbs: h >= p  <=>  h + 19 >= 2^255.
-        let mut l = self.reduce().0;
-        let mut q = (l[0] + 19) >> 51;
-        q = (l[1] + q) >> 51;
-        q = (l[2] + q) >> 51;
-        q = (l[3] + q) >> 51;
-        q = (l[4] + q) >> 51;
-
-        // h - q p = h + 19 q - q 2^255: add 19 q, carry, drop bit 255.
-        l[0] += 19 * q;
-        l[1] += l[0] >> 51;
-        l[0] &= LOW_51;
-        l[2] += l[1] >> 51;
-        l[1] &= LOW_51;
-        l[3] += l[2] >> 51;
-        l[2] &= LOW_51;
-        l[4] += l[3] >> 51;
-        l[3] &= LOW_51;
-        l[4] &= LOW_51;
-
-        let words = [
-            l[0] | (l[1] << 51),
-            (l[1] >> 13) | (l[2] << 38),
-            (l[2] >> 26) | (l[3] << 25),
-            (l[3] >> 39) | (l[4] << 12),
-        ];
-        let mut out = [0u8; 32];
-        for (chunk, word) in out.as_chunks_mut::<8>().0.iter_mut().zip(words) {
-            *chunk = word.to_le_bytes();
-        }
-        out
-    }
-
-    /// Carries every limb into the next (top carry folded back times 19).
-    /// Accepts any limbs; returns limbs `< 2^51 + 2^18`.
-    #[inline(always)]
-    fn reduce(&self) -> Self {
-        let l = self.0;
-        // All carries are taken from the inputs in parallel, so each output
-        // limb is (input & LOW_51) + carry with carry < 2^13 (limb 0:
-        // 19 * 2^13 < 2^18). Two passes would be needed for exact 51 bits;
-        // the slack is covered by the documented bounds.
-        let c = [l[0] >> 51, l[1] >> 51, l[2] >> 51, l[3] >> 51, l[4] >> 51];
-        Self([
-            (l[0] & LOW_51) + c[4] * 19,
-            (l[1] & LOW_51) + c[0],
-            (l[2] & LOW_51) + c[1],
-            (l[3] & LOW_51) + c[2],
-            (l[4] & LOW_51) + c[3],
-        ])
-    }
-
-    /// `self + rhs`, reduced.
-    #[inline(always)]
-    pub(crate) fn add(&self, rhs: &Self) -> Self {
-        let (a, b) = (&self.0, &rhs.0);
-        Self([
-            a[0] + b[0],
-            a[1] + b[1],
-            a[2] + b[2],
-            a[3] + b[3],
-            a[4] + b[4],
-        ])
-        .reduce()
-    }
-
-    /// `self - rhs`, reduced. `rhs` limbs must be at most `2^55 - 304`.
-    #[inline(always)]
-    pub(crate) fn sub(&self, rhs: &Self) -> Self {
-        // 16 p in 51-bit limbs: limb 0 = 16 (2^51 - 19), others 16 (2^51 - 1).
-        const P16_0: u64 = 16 * ((1 << 51) - 19);
-        const P16_N: u64 = 16 * ((1 << 51) - 1);
-        let (a, b) = (&self.0, &rhs.0);
-        Self([
-            (a[0] + P16_0) - b[0],
-            (a[1] + P16_N) - b[1],
-            (a[2] + P16_N) - b[2],
-            (a[3] + P16_N) - b[3],
-            (a[4] + P16_N) - b[4],
-        ])
-        .reduce()
-    }
-
-    /// `-self`, reduced.
-    #[inline(always)]
-    pub(crate) fn neg(&self) -> Self {
-        Self::ZERO.sub(self)
-    }
-
-    /// Carries a 5-column `u128` product into reduced limbs.
-    #[inline(always)]
-    fn carry_wide(r: [u128; 5]) -> Self {
-        let low = LOW_51 as u128;
-        let mut r1 = r[1] + (r[0] >> 51);
-        let r0 = r[0] & low;
-        let mut r2 = r[2] + (r1 >> 51);
-        r1 &= low;
-        let mut r3 = r[3] + (r2 >> 51);
-        r2 &= low;
-        let mut r4 = r[4] + (r3 >> 51);
-        r3 &= low;
-        let top = r4 >> 51;
-        r4 &= low;
-        // top < 2^77, so r0 + 19 top < 2^82 fits u128, and its carry into
-        // limb 1 is < 2^31.
-        let wide0 = r0 + top * 19;
-        let l0 = (wide0 as u64) & LOW_51;
-        let l1 = (r1 as u64) + ((wide0 >> 51) as u64);
-        Self([l0, l1, r2 as u64, r3 as u64, r4 as u64])
-    }
-
-    /// `self * rhs`, reduced. Inputs may have limbs up to `2^59`.
-    #[inline(always)]
-    pub(crate) fn mul(&self, rhs: &Self) -> Self {
-        #[inline(always)]
-        fn m(a: u64, b: u64) -> u128 {
-            (a as u128) * (b as u128)
-        }
-        let a = &self.0;
-        let b = &rhs.0;
-        // 2^255 = 19 (mod p): columns >= 5 wrap around multiplied by 19.
-        let b19 = [b[1] * 19, b[2] * 19, b[3] * 19, b[4] * 19];
-        Self::carry_wide([
-            m(a[0], b[0]) + m(a[1], b19[3]) + m(a[2], b19[2]) + m(a[3], b19[1]) + m(a[4], b19[0]),
-            m(a[0], b[1]) + m(a[1], b[0]) + m(a[2], b19[3]) + m(a[3], b19[2]) + m(a[4], b19[1]),
-            m(a[0], b[2]) + m(a[1], b[1]) + m(a[2], b[0]) + m(a[3], b19[3]) + m(a[4], b19[2]),
-            m(a[0], b[3]) + m(a[1], b[2]) + m(a[2], b[1]) + m(a[3], b[0]) + m(a[4], b19[3]),
-            m(a[0], b[4]) + m(a[1], b[3]) + m(a[2], b[2]) + m(a[3], b[1]) + m(a[4], b[0]),
-        ])
-    }
-
-    /// `self^2`, reduced. Inputs may have limbs up to `2^59`.
-    #[inline(always)]
-    pub(crate) fn square(&self) -> Self {
-        #[inline(always)]
-        fn m(a: u64, b: u64) -> u128 {
-            (a as u128) * (b as u128)
-        }
-        let a = &self.0;
-        let (d0, d1, d2) = (a[0] * 2, a[1] * 2, a[2] * 2);
-        let (a3_19, a4_19) = (a[3] * 19, a[4] * 19);
-        Self::carry_wide([
-            m(a[0], a[0]) + m(d1, a4_19) + m(d2, a3_19),
-            m(d0, a[1]) + m(d2, a4_19) + m(a[3], a3_19),
-            m(d0, a[2]) + m(a[1], a[1]) + m(a[3] * 2, a4_19),
-            m(d0, a[3]) + m(d1, a[2]) + m(a[4], a4_19),
-            m(d0, a[4]) + m(d1, a[3]) + m(a[2], a[2]),
-        ])
-    }
-
     /// `self^(2^k)` for public `k >= 1`.
     #[inline(always)]
     pub(crate) fn square_n(&self, k: u32) -> Self {
@@ -254,20 +94,6 @@ impl Fe {
             out = out.square();
         }
         out
-    }
-
-    /// `self * c` for a small public constant `c < 2^20`, reduced.
-    #[inline(always)]
-    pub(crate) fn mul_small(&self, c: u32) -> Self {
-        let c = c as u128;
-        let a = &self.0;
-        Self::carry_wide([
-            a[0] as u128 * c,
-            a[1] as u128 * c,
-            a[2] as u128 * c,
-            a[3] as u128 * c,
-            a[4] as u128 * c,
-        ])
     }
 
     /// Returns `(self^(2^250 - 1), self^11)`, the shared prefix of the
@@ -313,24 +139,14 @@ impl Fe {
         Mask::eq_u64(acc, 0)
     }
 
-    /// Mask that is true iff `self == rhs` (mod p).
+    /// Mask that is true iff `self == rhs` (mod p), for loose values.
     pub(crate) fn ct_eq(&self, rhs: &Self) -> Mask {
-        self.sub(rhs).is_zero()
+        self.sub(&rhs.reduce()).is_zero()
     }
 
     /// The low bit of the canonical encoding ("negative" in RFC 8032 terms).
     pub(crate) fn is_negative(&self) -> u64 {
         (self.to_bytes()[0] & 1) as u64
-    }
-
-    /// Returns `rhs` if `choice` is true, else `self`, without branching.
-    #[inline(always)]
-    pub(crate) fn select(&self, rhs: &Self, choice: Mask) -> Self {
-        let mut out = self.0;
-        for (limb, &other) in out.iter_mut().zip(&rhs.0) {
-            *limb ^= (*limb ^ other) & choice.0;
-        }
-        Self(out)
     }
 
     /// Overwrites `self` with `rhs` if `choice` is true.
@@ -349,10 +165,10 @@ impl Fe {
         }
     }
 
-    /// Negates `self` if `choice` is true.
+    /// Negates a tight `self` if `choice` is true; the result is loose.
     #[inline(always)]
     pub(crate) fn neg_if(&self, choice: Mask) -> Self {
-        self.select(&self.neg(), choice)
+        self.select(&Self::ZERO.sub(self), choice)
     }
 
     /// Square root of `u / v` (RFC 8032 §5.1.3 decoding step).

@@ -81,42 +81,47 @@ fn clamp(bytes: &[u8; KEY_LEN]) -> [u8; KEY_LEN] {
 /// ladder over the u-coordinate, constant time in `k`.
 ///
 /// Returns the raw output, including the all-zero value for small-order `u`.
+///
+/// It differs from the pseudocode of the RFC in two ways that keep the result:
+///
+/// - The RFC swaps the points `(x2 : z2)` and `(x3 : z3)` before a step. Here only the two inputs
+///   of the doubling are selected. The differential addition takes both points and is symmetric:
+///   a swap turns `da + cb` into itself and `da - cb` into its negative, and both are squared.
+/// - The lowest three bits of a clamped scalar are 0. Their steps only double `(x2 : z2)`, and
+///   nothing reads the other point afterwards.
+///
+/// In terms of a tight limb `T` of the portable [`Fe`], sums are at most `2 T` and differences
+/// `3 T`: loose values, and only results of multiplications are added or subtracted.
 pub(crate) fn scalar_mult(k: &[u8; KEY_LEN], u: &[u8; KEY_LEN]) -> [u8; KEY_LEN] {
-    // (A - 2) / 4 for Curve25519, A = 486662.
-    const A24: u32 = 121_665;
-
+    debug_assert!(k[0] & 7 == 0 && k[31] >> 6 == 1);
     let x1 = Fe::from_bytes(u);
     let mut x2 = Fe::ONE;
     let mut z2 = Fe::ZERO;
     let mut x3 = x1;
     let mut z3 = Fe::ONE;
     let mut swap = 0u64;
-    // Bit 255 of a clamped scalar is zero, so the ladder covers bits 254..0.
-    for t in (0..255).rev() {
+    // Bit 255 of a clamped scalar is zero, so the ladder covers bits 254..3.
+    for t in (3..255).rev() {
         let bit = ((k[t >> 3] >> (t & 7)) & 1) as u64;
-        swap ^= bit;
-        let choice = Mask::from_bit(swap);
-        Fe::swap_if(&mut x2, &mut x3, choice);
-        Fe::swap_if(&mut z2, &mut z3, choice);
+        let choice = Mask::from_bit(swap ^ bit);
         swap = bit;
 
         let a = x2.add(&z2);
-        let aa = a.square();
         let b = x2.sub(&z2);
-        let bb = b.square();
-        let e = aa.sub(&bb);
         let c = x3.add(&z3);
         let d = x3.sub(&z3);
         let da = d.mul(&a);
         let cb = c.mul(&b);
+        (x2, z2) = double(&a.select(&c, choice), &b.select(&d, choice));
         x3 = da.add(&cb).square();
         z3 = x1.mul(&da.sub(&cb).square());
-        x2 = aa.mul(&bb);
-        z2 = e.mul(&aa.add(&e.mul_small(A24)));
     }
     let choice = Mask::from_bit(swap);
-    Fe::swap_if(&mut x2, &mut x3, choice);
-    Fe::swap_if(&mut z2, &mut z3, choice);
+    x2.assign_if(&x3, choice);
+    z2.assign_if(&z3, choice);
+    for _ in 0..3 {
+        (x2, z2) = double(&x2.add(&z2), &x2.sub(&z2));
+    }
 
     let mut z2_inv = z2.invert();
     let out = x2.mul(&z2_inv).to_bytes();
@@ -124,6 +129,17 @@ pub(crate) fn scalar_mult(k: &[u8; KEY_LEN], u: &[u8; KEY_LEN]) -> [u8; KEY_LEN]
         fe.zeroize();
     }
     out
+}
+
+/// The double of the point `(x : z)` from `x + z` and `x - z`.
+#[inline(always)]
+fn double(sum: &Fe, difference: &Fe) -> (Fe, Fe) {
+    // (A - 2) / 4 for Curve25519, A = 486662.
+    const A24: u32 = 121_665;
+    let aa = sum.square();
+    let bb = difference.square();
+    let e = aa.sub(&bb);
+    (aa.mul(&bb), e.mul(&aa.add(&e.mul_small(A24))))
 }
 
 impl PrivateKey {
