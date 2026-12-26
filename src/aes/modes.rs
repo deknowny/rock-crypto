@@ -10,7 +10,7 @@
 //! untouched; they never panic on caller-controlled lengths.
 
 use super::sealed::Schedule;
-use super::{BLOCK_LEN, BlockCipher, InvalidLength, WORK_STACK, whole_blocks};
+use super::{BLOCK_LEN, BlockCipher, HARDWARE_CTR_STACK, InvalidLength, WORK_STACK, whole_blocks};
 use crate::sha2::Sha256;
 use crate::zeroize;
 
@@ -220,8 +220,13 @@ impl<C: BlockCipher> Ctr<C> {
         self.used = BLOCK_LEN;
         let skip = (offset % BLOCK_LEN as u64) as usize;
         if skip != 0 {
-            let _clear = zeroize::ClearStack::<WORK_STACK>;
-            self.refill();
+            if self.cipher.schedule().is_hardware() {
+                let _clear = zeroize::ClearStack::<HARDWARE_CTR_STACK>;
+                self.refill();
+            } else {
+                let _clear = zeroize::ClearStack::<WORK_STACK>;
+                self.refill();
+            }
             self.used = skip;
         }
     }
@@ -245,8 +250,13 @@ impl<C: BlockCipher> Ctr<C> {
         if data.is_empty() {
             return;
         }
-        let _clear = zeroize::ClearStack::<WORK_STACK>;
-        self.xor_blocks(data);
+        if self.cipher.schedule().is_hardware() {
+            let _clear = zeroize::ClearStack::<HARDWARE_CTR_STACK>;
+            self.xor_blocks(data);
+        } else {
+            let _clear = zeroize::ClearStack::<WORK_STACK>;
+            self.xor_blocks(data);
+        }
     }
 
     /// The part of [`Self::apply_keystream`] after the buffered keystream.

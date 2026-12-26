@@ -89,6 +89,9 @@ pub(crate) use asm::x86_64::rounds;
 /// The `_core` functions leave the clearing to their caller.
 const WORK_STACK: usize = 2048;
 
+/// The same for CTR with the AES instructions, whose kernels keep everything in registers.
+const HARDWARE_CTR_STACK: usize = 512;
+
 /// Stack that the expansion of a key uses, overwritten afterwards. The frames add up to at most
 /// 3 KiB, with the portable backend; the rest is a margin, because their sizes differ between
 /// builds.

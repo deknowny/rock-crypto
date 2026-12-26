@@ -325,6 +325,16 @@ fn main() -> ExitCode {
         ];
         (data, results)
     });
+    check("aes256 ctr", 0, |s| {
+        let cipher = Aes256::new(s);
+        let mut data = [7u8; 700];
+        // Every kernel and every kind of rest, from the start and from the middle of a block.
+        for len in [1, 16, 40, 64, 100, 256, 600, 700] {
+            modes::Ctr::new(&cipher, &[1; 16]).apply_keystream(&mut data[..len]);
+            modes::Ctr::new_at(&cipher, &[0xff; 16], 5).apply_keystream(&mut data[..len]);
+        }
+        data
+    });
     check("aes256 ige with sha256", 0, |s| {
         let cipher = Aes256::new(s);
         let mut data = [7u8; 688];

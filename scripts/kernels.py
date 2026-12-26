@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Runs the unit tests once with every ChaCha20 kernel that this machine has as the best one, see
 src/cpu.rs, and asserts that these kernels and no others were tested. On x86_64 also those of AES-GCM
-with every width of registers, see `Key::empty` in src/aead/aes_gcm/ghash/x86_64.rs.
+and AES-CTR with every width of registers, see `Width::widest` in src/cpu.rs.
 
     python3 -I scripts/kernels.py [NAME...]
 """
@@ -51,7 +51,7 @@ for name in names:
         cfg, variable, tests = "rock_check_only_kernel", "ROCK_EXPECTED_KERNELS", []
         first, line = "kernels_under_test", f"kernels under test: {expected}"
     else:
-        cfg, variable, tests = "rock_gcm_width", "ROCK_EXPECTED_WIDTH", ["aes_gcm"]
+        cfg, variable, tests = "rock_gcm_width", "ROCK_EXPECTED_WIDTH", ["aes"]
         first, line = "gcm_width_under_test", f"AES-GCM width under test: {expected}"
     if not set(needed) <= set(FEATURES):
         summary.append(f"{name}: NOT TESTED, this CPU has only some of {' '.join(needed)}")

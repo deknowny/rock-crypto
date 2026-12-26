@@ -5,8 +5,8 @@
 //! `audit/aes.md`.
 
 use core::arch::aarch64::{
-    uint8x16_t, uint64x2_t, vaddq_u64, vaeseq_u8, vaesmcq_u8, vcombine_u64, vcreate_u64,
-    vdupq_n_u8, veorq_u8, vreinterpretq_u8_u64, vrev64q_u8,
+    uint64x2_t, vaddq_u64, vaeseq_u8, vaesmcq_u8, vcombine_u64, vcreate_u64, vdupq_n_u8, veorq_u8,
+    vreinterpretq_u8_u64, vrev64q_u8,
 };
 
 use super::{load, store};
@@ -15,7 +15,7 @@ use crate::aes::portable::RoundKeys;
 
 /// Blocks in flight. `AESE` with `AESMC` takes three cycles on Apple's cores, which start four per
 /// cycle.
-const LANES: usize = 16;
+const LANES: usize = 8;
 
 /// XORs the keystream from `counter` on into `blocks` and writes the block of keystream after that
 /// into `next`. The lower half of the counter must not pass 2^64 on the way.
@@ -62,29 +62,27 @@ fn advance(counter: uint64x2_t, blocks: u64) -> uint64x2_t {
     vaddq_u64(counter, vcombine_u64(vcreate_u64(0), vcreate_u64(blocks)))
 }
 
-/// Encrypts the `N` counter blocks from `counter` on into `x`.
-#[inline]
-#[target_feature(enable = "aes")]
-fn keystream<const R: usize, const N: usize>(
-    round_keys: &RoundKeys,
-    counter: uint64x2_t,
-    x: &mut [uint8x16_t; N],
-) {
-    let key = load(&round_keys[0]);
-    for (step, lane) in x.iter_mut().enumerate() {
-        let block = vrev64q_u8(vreinterpretq_u8_u64(advance(counter, step as u64)));
-        *lane = vaesmcq_u8(vaeseq_u8(block, key));
-    }
-    middle_rounds!(R, ROUND, {
-        let key = load(&round_keys[ROUND]);
-        for lane in x.iter_mut() {
-            *lane = if ROUND == R - 1 {
-                vaeseq_u8(*lane, key)
-            } else {
-                vaesmcq_u8(vaeseq_u8(*lane, key))
-            };
+/// Fills the array `$x` with the encrypted counter blocks from `$counter` on, without the last round
+/// key. A macro, because the compiler makes a function out of a function here, with the registers
+/// in memory, once it has two callers.
+macro_rules! keystream {
+    ($rounds:expr, $round_keys:expr, $counter:expr, $x:ident) => {
+        let key = load(&$round_keys[0]);
+        for (step, lane) in $x.iter_mut().enumerate() {
+            let block = vrev64q_u8(vreinterpretq_u8_u64(advance($counter, step as u64)));
+            *lane = vaesmcq_u8(vaeseq_u8(block, key));
         }
-    });
+        middle_rounds!($rounds, ROUND, {
+            let key = load(&$round_keys[ROUND]);
+            for lane in &mut $x {
+                *lane = if ROUND == $rounds - 1 {
+                    vaeseq_u8(*lane, key)
+                } else {
+                    vaesmcq_u8(vaeseq_u8(*lane, key))
+                };
+            }
+        });
+    };
 }
 
 /// The blocks that are left, fewer than eight, and the block of keystream after them: at most `N`
@@ -98,7 +96,7 @@ fn last<const R: usize, const N: usize>(
     next: Option<&mut [u8; 16]>,
 ) {
     let mut x = [vdupq_n_u8(0); N];
-    keystream::<R, N>(round_keys, counter, &mut x);
+    keystream!(R, round_keys, counter, x);
     let key = load(&round_keys[R]);
     let used = blocks.len();
     for (block, lane) in blocks.iter_mut().zip(&x) {
@@ -118,7 +116,7 @@ fn xor_groups<const R: usize, const N: usize>(
 ) -> uint64x2_t {
     for group in groups {
         let mut x = [vdupq_n_u8(0); N];
-        keystream::<R, N>(round_keys, counter, &mut x);
+        keystream!(R, round_keys, counter, x);
         counter = advance(counter, N as u64);
         let key = load(&round_keys[R]);
         for (block, lane) in group.iter_mut().zip(&x) {

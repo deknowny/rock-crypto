@@ -60,6 +60,14 @@ impl Keys {
         })
     }
 
+    /// Restricts CTR to registers that this CPU has and not wider than `width`.
+    #[cfg(test)]
+    pub(crate) fn limit(&mut self, width: Width) {
+        if width < self.width {
+            self.width = width;
+        }
+    }
+
     /// Expands `key` in place.
     #[inline(never)]
     pub(crate) fn fill(&mut self, key: &[u8]) {

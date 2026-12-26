@@ -2,7 +2,7 @@ use std::{format, string::ToString, vec, vec::Vec};
 
 use super::modes::{Ctr, cbc_decrypt, cbc_encrypt, ige_decrypt, ige_decrypt_sha256, ige_encrypt};
 use super::portable::{self, testing};
-use super::{Aes128, Aes256, InvalidKeyLength, InvalidLength};
+use super::{Aes128, Aes256, InvalidKeyLength, InvalidLength, Schedule};
 
 fn hex(text: &str) -> Vec<u8> {
     let text = text.replace(' ', "");
@@ -46,13 +46,48 @@ impl Rng {
 
 /// Every backend this build can run: the default selection plus the forced
 /// portable one. On AArch64 asm builds this is hardware + bitsliced, so each
-/// vector test checks both and they are differentially compared.
-fn aes128_all(key: &[u8; 16]) -> [Aes128; 2] {
-    [Aes128::new(key), Aes128::new_portable(key)]
+/// vector test checks both and they are differentially compared. On x86_64 the hardware one comes
+/// with every width of registers that this CPU has, for CTR.
+fn aes128_all(key: &[u8; 16]) -> Vec<Aes128> {
+    let mut all = vec![Aes128::new(key), Aes128::new_portable(key)];
+    for limit in narrower() {
+        all.push(Aes128::new(key));
+        limit(&mut all.last_mut().unwrap().0);
+    }
+    all
 }
 
-fn aes256_all(key: &[u8; 32]) -> [Aes256; 2] {
-    [Aes256::new(key), Aes256::new_portable(key)]
+fn aes256_all(key: &[u8; 32]) -> Vec<Aes256> {
+    let mut all = vec![Aes256::new(key), Aes256::new_portable(key)];
+    for limit in narrower() {
+        all.push(Aes256::new(key));
+        limit(&mut all.last_mut().unwrap().0);
+    }
+    all
+}
+
+/// What restricts a schedule to narrower registers than the CPU has.
+fn narrower() -> Vec<fn(&mut Schedule)> {
+    #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+    {
+        use crate::cpu::Width;
+        fn limit(schedule: &mut Schedule, width: Width) {
+            if let super::Backend::X86(keys) = &mut schedule.backend {
+                keys.limit(width);
+            }
+        }
+        let all: [(Width, fn(&mut Schedule)); 2] = [
+            (Width::Xmm, |schedule| limit(schedule, Width::Xmm)),
+            (Width::Ymm, |schedule| limit(schedule, Width::Ymm)),
+        ];
+        let widest = Width::widest();
+        all.into_iter()
+            .filter(|(width, _)| *width < widest)
+            .map(|(_, limit)| limit)
+            .collect()
+    }
+    #[cfg(not(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64")))]
+    Vec::new()
 }
 
 // ---------------------------------------------------------------------------
@@ -580,6 +615,67 @@ fn ctr_counter_wraps_at_2_pow_128() {
         let mut piece = [0u8; 32];
         Ctr::new_at(&aes, &iv, 3 * 16 + 5).apply_keystream(&mut piece);
         assert_eq!(piece.as_slice(), &expected[53..85]);
+    }
+}
+
+#[test]
+fn ctr_carries_at_every_place_of_every_group() {
+    // The kernels add to the lower 64 bits of the counter, and a call that passes 2^64 is cut there.
+    // The carry must be right at every block of a wide group, of the narrower ones after it and of
+    // the last blocks, with and without a partial block at the end. The expected keystream is the
+    // definition, one block at a time.
+    let key = [0x42u8; 16];
+    let reference = Aes128::new_portable(&key);
+    let ciphers = aes128_all(&key);
+    for (low, high) in [
+        (1u128 << 32, 0x0123_4567u128 << 96),
+        (1 << 64, 0x0123_4567 << 96),
+        (1 << 64, u128::MAX << 64),
+    ] {
+        for before in 0..70u128 {
+            let iv = high.wrapping_add(low).wrapping_sub(before);
+            let mut expected: Vec<_> = (0..75)
+                .map(|block| iv.wrapping_add(block).to_be_bytes())
+                .collect();
+            reference.encrypt_blocks(&mut expected);
+            let expected = expected.as_flattened();
+            for aes in &ciphers {
+                for len in [1200, 1100 + before as usize, before as usize * 16 + 1] {
+                    let mut stream = vec![0u8; len];
+                    Ctr::new(aes, &iv.to_be_bytes()).apply_keystream(&mut stream);
+                    assert_eq!(stream, expected[..len], "{iv:x}, {len}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn ctr_every_length_and_nothing_outside() {
+    // Every length up to beyond the first groups of every kernel, at every distance from the
+    // alignment of a register in turn, from the start and from the middle of a block. The bytes
+    // around the message must stay.
+    let mut rng = Rng(0x1e57_0f0e_7e57_1234);
+    let key: [u8; 32] = rng.array();
+    let iv: [u8; 16] = rng.array();
+    let plain = rng.bytes(1300);
+    let expected = openssl_ctr(&key, &iv, &plain);
+    let ciphers = aes256_all(&key);
+    for len in 0..=1200 {
+        let start = len % 67;
+        let skip = len % 19;
+        for aes in &ciphers {
+            let mut buffer = vec![0xee; start + len + 70];
+            buffer[start..start + len].copy_from_slice(&plain[skip..skip + len]);
+            Ctr::new_at(aes, &iv, skip as u64).apply_keystream(&mut buffer[start..start + len]);
+            assert_eq!(
+                buffer[start..start + len],
+                expected[skip..skip + len],
+                "{len}"
+            );
+            assert!(buffer[..start].iter().all(|&byte| byte == 0xee));
+            assert!(buffer[start + len..].iter().all(|&byte| byte == 0xee));
+        }
     }
 }
 

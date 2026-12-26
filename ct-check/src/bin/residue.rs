@@ -834,6 +834,37 @@ fn main() {
     // operations. Nothing runs after the clearing here.
     static GCM: OnceLock<aes_gcm::Aes256Gcm> = OnceLock::new();
     GCM.get_or_init(|| aes_gcm::Aes256Gcm::from_slice(&key).unwrap());
+    static CTR: OnceLock<aes::Aes256> = OnceLock::new();
+    CTR.get_or_init(|| aes::Aes256::from_slice(&key).unwrap());
+    // One more than the key: the first block of the stream may be left where the key was.
+    for len in LENGTHS.into_iter().filter(|&len| len > 0) {
+        LEN.store(len, Ordering::Relaxed);
+        // The state is not dropped, because that would write to the cleared stack again.
+        let from_start: fn(&[u8], &mut Vec<u8>) = |_, out| {
+            let mut ctr = ManuallyDrop::new(modes::Ctr::new(CTR.get().unwrap(), &[1; 16]));
+            ctr.apply_keystream(out);
+        };
+        let from_middle: fn(&[u8], &mut Vec<u8>) = |_, out| {
+            let start = modes::Ctr::new_at(CTR.get().unwrap(), &[1; 16], 5);
+            ManuallyDrop::new(start).apply_keystream(out);
+        };
+        for (name, operation) in [("", from_start), (" at 5", from_middle)] {
+            check_depth(
+                &format!("aes256ctr{name} {len}"),
+                &[7; 4096][..len],
+                256,
+                operation,
+            );
+        }
+        let mut stream = vec![0; len];
+        modes::Ctr::new(CTR.get().unwrap(), &[1; 16]).apply_keystream(&mut stream);
+        let both = [&key[..], &stream].concat();
+        check_part(&format!("aes256ctr {len}"), &key, &both, |_, out| {
+            out.resize(LEN.load(Ordering::Relaxed), 7);
+            modes::Ctr::new(CTR.get().unwrap(), &[1; 16]).apply_keystream(out);
+            out.clear();
+        });
+    }
     for len in LENGTHS {
         LEN.store(len, Ordering::Relaxed);
         let seal: fn(&[u8], &mut Vec<u8>) = |_, out| {
