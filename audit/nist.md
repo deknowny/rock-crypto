@@ -182,6 +182,26 @@ data operand independent timing.
 
 ## Benchmarks
 
+P-256, 2026-12-26: division steps, the larger table and fewer field operations for each point, against main at
+`0303784`. Both versions and ring 0.17.14 in turn on one machine, fastest of 12 passes, in µs. The EPYC 7763 is
+from `bench.yml` with `compare`, median of its passes (run 51926943803).
+
+| operation | Xeon 6975P-C | Xeon 8370C | EPYC 9V74 | EPYC 7763 | Neoverse N2 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| public key | 13.7 → 10.5, ring 11.1 | 19.7 → 14.7 | 16.3 → 12.5, ring 11.2 | 19.1 → 14.4, ring 12.8 | 15.1 → 11.6, ring 12.2 |
+| agree | 47.7 → 44.2, ring 45.6 | 64.5 → 59.6 | 59.1 → 54.8, ring 45.4 | 68.2 → 64.5, ring 51.4 | 50.4 → 47.9, ring 48.1 |
+| sign | 21.2 → 14.4, ring 16.5 | 29.6 → 19.8, ring 19.0 | 24.3 → 16.4, ring 17.0 | 28.5 → 18.9, ring 19.4 | 21.7 → 15.2, ring 17.6 |
+| verify | 51.1 → 45.0, ring 52.2 | 67.2 → 59.2, ring 58.3 | 63.2 → 55.8, ring 52.1 | 70.7 → 62.3, ring 59.7 | 52.0 → 47.5, ring 55.2 |
+
+P-384 stayed within 1% on all of them. An agreement is 252 doublings and 64 additions, over 90% of its
+time, so it gains least. Measured and not taken:
+
+- reduction with `MULX` by `2^32` instead of two shifts, on x86_64: agreement 2% slower on a Xeon 8370C;
+- halving without a mask in the doubling: 2% of the agreement on a Neoverse N2, nothing on x86_64;
+- division steps that stop when `g` is 0, for the public `s` of a verification: 1% of the verification faster
+  on x86_64, 1% slower on AArch64;
+- 6-bit digits for the generator, see the table there.
+
 P-256, 2026-12-24, `examples/hot_paths_bench.rs` in the `bench.yml` workflow, in µs: the version
 before (complete formulas, no generator table, generic field code), this one, and ring 0.17.14 on
 the same machine. ring's keys are single-use, so its public key and agreement include making a key.
