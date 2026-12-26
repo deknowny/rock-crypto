@@ -44,7 +44,7 @@ primitive are in `audit/*.md`.
 | `sha1` | SHA-1, HMAC-SHA1 | portable, AArch64 SHA1 instructions, x86_64 SHA extensions | legacy (MTProto, TURN) |
 | `md5` | MD5 (RFC 1321) | portable | broken, only where an old protocol fixes it |
 | `blake3` | BLAKE3: hash, keyed hash, key derivation | portable | for short inputs; the designers' vectors |
-| `sha2` | SHA-224, SHA-256, SHA-384, SHA-512 | portable, AArch64 SHA2/SHA512 instructions, x86_64 SHA extensions (SHA-224/256) | |
+| `sha2` | SHA-224, SHA-256, SHA-384, SHA-512 | portable, AArch64 SHA2/SHA512 instructions, x86_64 SHA extensions (SHA-224/256), x86_64 AVX2 with BMI1 and BMI2 (SHA-384/512) | |
 | `hmac`, `hkdf` | HMAC, HKDF (RFC 2104, RFC 5869) | generic over `hash::Hash` | constant-time tag check |
 | `chacha20` | ChaCha20 (RFC 8439) | portable, AArch64 NEON and SVE2, x86_64 AVX2 and AVX-512VL | |
 | `poly1305` | Poly1305 (RFC 8439) | portable | |
@@ -117,46 +117,46 @@ is the `aes` crate 0.9.3, with CTR from the `ctr` crate 0.10.1 and IGE written o
 it is SHA-256 of the message and of up to three blocks more.
 
 <!-- benchmarks: written by scripts/bench-table.py -->
-Measured on 2026-12-26: the library as of commit `2c6319e`, Rust 1.100.1, median of 3 passes,
-runs [51871870005](https://github.com/deknowny/rock-crypto/actions/runs/51871870005), [51872394398](https://github.com/deknowny/rock-crypto/actions/runs/51872394398).
+Measured on 2026-12-26: the library as of commit `aada7d0`, Rust 1.100.1, median of 3 passes,
+run [51924896871](https://github.com/deknowny/rock-crypto/actions/runs/51924896871).
 
 | Primitive | vs | x86_64 Linux, AVX-512 (INTEL(R) XEON(R) PLATINUM 8573C) | x86_64 Linux, AVX2 (AMD EPYC 7763 64-Core Processor) | AArch64 Linux (Neoverse-N2) | Apple Silicon (Apple M1 (Virtual)) |
 | --- | --- | ---: | ---: | ---: | ---: |
-| AES-128-GCM seal, 16 KiB | ring | 0.79× | 0.93× | 0.87× | 0.94× |
-| AES-256-GCM seal, 16 KiB | ring | 0.75× | 0.95× | 0.91× | 1.13× |
-| AES-256-CTR, 16 KiB | `aes`, `ctr` | 0.84× | 0.63× | 0.62× | 0.68× |
-| AES-256-IGE decrypt, 16 KiB | `aes` | 0.30× | 0.76× | 0.58× | 0.45× |
-| AES-256-IGE encrypt, 16 KiB | `aes` | 0.30× | 0.76× | 0.58× | 0.58× |
-| SHA-256, 16 KiB | ring | 1.00× | 1.00× | 1.02× | 0.98× |
-| SHA-512, 16 KiB | ring | 1.58× | 1.51× | 1.02× | 1.00× |
-| ChaCha20-Poly1305 seal, 64 B | ring | 0.77× | 0.94× | 0.92× | 0.99× |
-| ChaCha20-Poly1305 seal, 16 KiB | ring | 0.87× | 0.96× | 0.75× | 0.80× |
-| AES-256-CTR, 16 KiB | OpenSSL | 1.21× | 1.45× | 0.96× | 1.31× |
+| AES-128-GCM seal, 16 KiB | ring | 0.78× | 0.93× | 0.87× | 0.94× |
+| AES-256-GCM seal, 16 KiB | ring | 0.74× | 0.95× | 0.90× | 0.87× |
+| AES-256-CTR, 16 KiB | `aes`, `ctr` | 0.84× | 0.64× | 0.62× | 0.67× |
+| AES-256-IGE decrypt, 16 KiB | `aes` | 0.30× | 0.76× | 0.58× | 0.55× |
+| AES-256-IGE encrypt, 16 KiB | `aes` | 0.30× | 0.76× | 0.58× | 0.61× |
+| SHA-256, 16 KiB | ring | 1.00× | 1.00× | 1.02× | 1.06× |
+| SHA-512, 16 KiB | ring | 0.97× | 0.75× | 1.02× | 0.97× |
+| ChaCha20-Poly1305 seal, 64 B | ring | 0.77× | 0.94× | 0.91× | 0.91× |
+| ChaCha20-Poly1305 seal, 16 KiB | ring | 0.87× | 0.96× | 0.75× | 0.83× |
+| AES-256-CTR, 16 KiB | OpenSSL | 1.21× | 1.45× | 0.96× | 1.06× |
 | AES-256-IGE decrypt, 16 KiB | OpenSSL | 0.06× | 0.09× | 0.14× | 0.20× |
-| AES-256-IGE encrypt, 16 KiB | OpenSSL | 0.10× | 0.13× | 0.13× | 0.21× |
-| X25519 agree | ring | 0.92× | 0.96× | 0.88× | 0.83× |
-| Ed25519 sign | ring | 0.90× | 0.84× | 0.69× | 0.71× |
-| Ed25519 verify | ring | 0.89× | 0.92× | 0.76× | 0.69× |
-| P-256 ECDH agree | ring | 1.04× | 1.31× | 1.05× | 1.13× |
-| P-256 public key | ring | 1.23× | 1.51× | 1.24× | 1.16× |
-| ECDSA P-256 sign | ring | 1.29× | 1.48× | 1.23× | 1.05× |
-| ECDSA P-256 verify | ring | 0.98× | 1.20× | 0.94× | 0.92× |
-| P-384 ECDH agree | ring | 1.38× | 1.12× | 1.20× | 1.15× |
-| ECDSA P-384 verify | ring | 0.58× | 0.47× | 0.51× | 0.45× |
-| modexp 2048, secret exponent (DH/SRP) | OpenSSL | 1.17× | 1.35× | 1.12× | 1.38× |
-| modexp 2048, e=65537 (RSA public) | OpenSSL | 0.94× | 1.11× | 0.99× | 1.16× |
+| AES-256-IGE encrypt, 16 KiB | OpenSSL | 0.10× | 0.13× | 0.13× | 0.22× |
+| X25519 agree | ring | 0.92× | 0.96× | 0.88× | 0.82× |
+| Ed25519 sign | ring | 0.85× | 0.82× | 0.68× | 0.78× |
+| Ed25519 verify | ring | 0.88× | 0.91× | 0.76× | 0.70× |
+| P-256 ECDH agree | ring | 1.04× | 1.33× | 1.05× | 1.09× |
+| P-256 public key | ring | 1.23× | 1.52× | 1.24× | 1.11× |
+| ECDSA P-256 sign | ring | 1.29× | 1.49× | 1.24× | 1.14× |
+| ECDSA P-256 verify | ring | 0.97× | 1.21× | 0.94× | 0.97× |
+| P-384 ECDH agree | ring | 1.38× | 1.07× | 1.20× | 1.16× |
+| ECDSA P-384 verify | ring | 0.59× | 0.45× | 0.51× | 0.51× |
+| modexp 2048, secret exponent (DH/SRP) | OpenSSL | 1.17× | 1.34× | 1.12× | 1.10× |
+| modexp 2048, e=65537 (RSA public) | OpenSSL | 0.93× | 1.10× | 0.99× | 0.78× |
 
 The highest of the passes was above the lowest by this much, in the order of the columns:
-typically 1%, 0%, 0%, 27%; at most 15%, 7%, 3%, 55%.
+typically 0%, 0%, 0%, 10%; at most 3%, 2%, 2%, 56%.
 
 The same in absolute numbers, 16 KiB:
 
 | Operation | x86_64 Linux, AVX-512 | x86_64 Linux, AVX2 | AArch64 Linux | Apple Silicon |
 | --- | ---: | ---: | ---: | ---: |
-| AES-128-GCM seal | 12.2 GB/s | 8.5 GB/s | 4.0 GB/s | 4.5 GB/s |
-| AES-256-GCM seal | 10.7 GB/s | 7.4 GB/s | 3.4 GB/s | 3.4 GB/s |
-| AES-256-IGE decrypt, then SHA-256 | 27.0 µs | 29.2 µs | 17.2 µs | 37.1 µs |
-| the same in one pass (`ige_decrypt_sha256`) | 16.8 µs | 22.5 µs | 11.7 µs | 21.3 µs |
+| AES-128-GCM seal | 12.0 GB/s | 8.5 GB/s | 4.0 GB/s | 6.1 GB/s |
+| AES-256-GCM seal | 10.5 GB/s | 7.4 GB/s | 3.4 GB/s | 5.0 GB/s |
+| AES-256-IGE decrypt, then SHA-256 | 27.6 µs | 29.2 µs | 17.2 µs | 25.3 µs |
+| the same in one pass (`ige_decrypt_sha256`) | 17.1 µs | 22.5 µs | 11.7 µs | 18.6 µs |
 <!-- end of benchmarks -->
 
 How to read it:
@@ -194,6 +194,10 @@ Two checks, both in `ct-check/`:
   workflow: few bits set against random, one fixed value against random, two fixed values against
   each other; for tags, a wrong first byte against a wrong last one. Next to each runs a control with
   two equal classes. |t| above 4.5 is a signal to investigate, unless the control shows it too.
+
+These are tests, not a proof: they do not exclude small differences. Arm, and Intel since Ice Lake
+and Gracemont, promise data-independent timing only for a list of instructions and only in a mode of the processor
+(`PSTATE.DIT`, `DOITM`). This crate sets neither, so constant time also rests on how the processor behaves.
 
 The largest |t| over these tests, and that of the control in brackets, 2026-12-23, for P-256
 2026-12-24, for ChaCha20-Poly1305 2026-12-25:
@@ -256,8 +260,9 @@ x86_64 without AVX2 the portable code runs. See `audit/chacha20-rfc.md`.
 
 ### SHA-2, HMAC, HKDF, ChaCha20-Poly1305
 
-`sha2` provides SHA-256/384/512 with a portable backend and, on AArch64 with
-default `asm`, kernels using the ARMv8 SHA-256 and SHA-512 instructions.
+`sha2` provides SHA-256/384/512 with a portable backend and, with default `asm`, kernels using the ARMv8
+SHA-256 and SHA-512 instructions on AArch64, and the SHA extensions (SHA-256) and AVX2 (SHA-384 and SHA-512)
+on x86_64.
 Dispatch uses runtime detection with `std` and target features without it.
 `hmac` and `hkdf` are generic over the
 sealed `hash::Hash` trait. `aead::chacha20poly1305` (RFC 8439)

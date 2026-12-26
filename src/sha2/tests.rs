@@ -255,7 +255,7 @@ fn aarch64_backends_match_portable_compression() {
 }
 
 #[test]
-fn portable_compression_matches_ring_via_padding() {
+fn portable_sha256_matches_ring_via_padding() {
     // Run the portable backend through full padding manually so it is checked
     // against ring even on targets where dispatch would pick asm.
     let mut rng = TestRng::new(0x706f_7274_6162_6c65);
@@ -272,18 +272,145 @@ fn portable_compression_matches_ring_via_padding() {
             out,
             ring::digest::digest(&ring::digest::SHA256, &data).as_ref()
         );
+    }
+}
 
-        let mut state = SHA512_IV;
-        let mut buffer = BlockBuffer::<SHA512_BLOCK_LEN>::new();
-        buffer.absorb(&data, |blocks| portable::compress512(&mut state, blocks));
-        buffer.pad(&((len as u128) * 8).to_be_bytes(), |blocks| {
-            portable::compress512(&mut state, blocks)
-        });
-        let out: Vec<u8> = state.iter().flat_map(|word| word.to_be_bytes()).collect();
-        assert_eq!(
-            out,
-            ring::digest::digest(&ring::digest::SHA512, &data).as_ref()
-        );
+type Kernel512 = fn(&mut [u64; 8], &[[u8; SHA512_BLOCK_LEN]]);
+
+/// Every SHA-512 kernel that this machine can run and that no check hides (`src/cpu.rs`).
+fn kernels512() -> Vec<(&'static str, Kernel512)> {
+    #[allow(unused_mut)]
+    let mut kernels: Vec<(&'static str, Kernel512)> = vec![("portable", portable::compress512)];
+    #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
+    if asm::sha512_available() {
+        kernels.push(("aarch64", asm::compress512_for_tests));
+    }
+    #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+    if avx2::available() {
+        kernels.push(("avx2", avx2::compress512));
+    }
+    kernels
+}
+
+/// SHA-384 or SHA-512 with the given kernel: `chunks` are absorbed one after the other.
+fn hash512_with(kernel: Kernel512, iv: [u64; 8], len: usize, chunks: &[&[u8]]) -> Vec<u8> {
+    let mut state = iv;
+    let mut buffer = BlockBuffer::<SHA512_BLOCK_LEN>::new();
+    for chunk in chunks {
+        buffer.absorb(chunk, |blocks| kernel(&mut state, blocks));
+    }
+    buffer.pad(&((len as u128) * 8).to_be_bytes(), |blocks| {
+        kernel(&mut state, blocks)
+    });
+    state.iter().flat_map(|word| word.to_be_bytes()).collect()
+}
+
+#[test]
+fn every_sha512_kernel_matches_ring_at_every_length() {
+    // All lengths up to 1024, at changing alignments, whole and in random pieces, straight to each
+    // kernel so that dispatch does not decide what is tested.
+    let mut rng = TestRng::new(0x3531_325f_616c_6c21);
+    let data = rng.bytes(1024 + 16);
+    for (name, kernel) in kernels512() {
+        std::println!("SHA-512 kernel under test: {name}");
+        for len in 0..=1024 {
+            let message = &data[len % 16..][..len];
+            let mut pieces = Vec::new();
+            let mut rest = message;
+            for part in rng.partition(len, 300) {
+                let (piece, after) = rest.split_at(part);
+                pieces.push(piece);
+                rest = after;
+            }
+            for (algorithm, iv, output_len) in [
+                (&ring::digest::SHA384, SHA384_IV, SHA384_OUTPUT_LEN),
+                (&ring::digest::SHA512, SHA512_IV, SHA512_OUTPUT_LEN),
+            ] {
+                let expected = ring::digest::digest(algorithm, message);
+                let whole = hash512_with(kernel, iv, len, &[message]);
+                assert_eq!(&whole[..output_len], expected.as_ref(), "{name} {len}");
+                let in_pieces = hash512_with(kernel, iv, len, &pieces);
+                assert_eq!(in_pieces, whole, "{name} {len}");
+            }
+        }
+    }
+}
+
+#[test]
+fn every_sha512_kernel_matches_portable_compression() {
+    // Random chaining values, which no message reaches, and words of only zeros and ones, for which
+    // every carry is different.
+    let mut rng = TestRng::new(0x3531_325f_7374_6174);
+    for (name, kernel) in kernels512() {
+        for blocks in [0usize, 1, 2, 3, 7, 16] {
+            for round in 0..64 {
+                let mut data = vec![[0u8; SHA512_BLOCK_LEN]; blocks];
+                for block in &mut data {
+                    match round {
+                        0 => block.fill(0),
+                        1 => block.fill(0xff),
+                        _ => rng.fill(block),
+                    }
+                }
+                let mut state: [u64; 8] = match round {
+                    0 => [0; 8],
+                    1 => [u64::MAX; 8],
+                    _ => core::array::from_fn(|_| rng.next_u64()),
+                };
+                let mut expected = state;
+                portable::compress512(&mut expected, &data);
+                kernel(&mut state, &data);
+                assert_eq!(state, expected, "{name} blocks={blocks} round={round}");
+            }
+        }
+    }
+}
+
+#[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+#[test]
+fn sha512_kernel_follows_the_forced_choice() {
+    // `scripts/kernels.py` runs all tests with each of these values. Without this check it would
+    // still pass if the choice did not reach SHA-512.
+    if cfg!(rock_check_only_kernel = "scalar") {
+        assert!(!avx2::available());
+    }
+    if cfg!(any(
+        rock_check_only_kernel = "avx2",
+        rock_check_only_kernel = "avx512vl"
+    )) {
+        assert!(avx2::available());
+    }
+}
+
+#[test]
+fn nist_shavs_monte_carlo() {
+    // SHAVS section 6.4: each digest is the hash of the three before it. A thousand of them give
+    // one checkpoint, which is the seed of the next thousand.
+    for (file, algorithm) in [
+        ("SHA256Monte.rsp", Algorithm::Sha256),
+        ("SHA384Monte.rsp", Algorithm::Sha384),
+        ("SHA512Monte.rsp", Algorithm::Sha512),
+    ] {
+        let vectors = records(&read_data(file));
+        let (seed, checkpoints) = vectors.split_first().expect("a seed");
+        let mut seed = seed.bytes("Seed");
+        assert_eq!(checkpoints.len(), 100, "{file}");
+        for checkpoint in checkpoints {
+            let len = seed.len();
+            let mut last_three = seed.repeat(3);
+            for _ in 0..1000 {
+                let digest = hash_to_vec(algorithm, &last_three);
+                last_three.copy_within(len.., 0);
+                last_three[2 * len..].copy_from_slice(&digest);
+            }
+            seed = last_three[2 * len..].to_vec();
+            assert_eq!(
+                seed,
+                checkpoint.bytes("MD"),
+                "{file} COUNT={}",
+                checkpoint.get("COUNT").expect("COUNT")
+            );
+        }
     }
 }
 
