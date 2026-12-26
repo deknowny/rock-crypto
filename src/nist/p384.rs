@@ -8,6 +8,7 @@ use super::field::{Elem, FieldParams, Modulus};
 use super::jacobian;
 use super::point::{Curve, Point};
 
+mod arith;
 mod table;
 use table::{BASE_TABLE, GROUPS, ODD_TABLE, WIDTH};
 
@@ -32,6 +33,16 @@ impl FieldParams<6> for Base {
         0xffffffffffffffff,
         0xffffffffffffffff,
     ]);
+
+    #[inline(always)]
+    fn mont_mul(a: &[u64; 6], b: &[u64; 6]) -> [u64; 6] {
+        arith::mul(a, b)
+    }
+
+    #[inline(always)]
+    fn mont_square(a: &[u64; 6]) -> [u64; 6] {
+        arith::square(a)
+    }
 
     fn invert(x: &Elem<Self, 6>) -> Elem<Self, 6> {
         divsteps::invert::<Self, 6, 7>(x)
