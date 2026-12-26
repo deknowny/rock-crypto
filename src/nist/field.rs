@@ -18,7 +18,7 @@
 //! pass through [`black_box`], and conditional operations take a [`Mask`].
 //! Inversion is Fermat's little theorem with the public exponent `m - 2`
 //! (fixed 4-bit window: the window values come from the public exponent,
-//! never from the element). Decoding reports whether the input was
+//! never from the element), or division steps (`divsteps`) where a field says so. Decoding reports whether the input was
 //! canonical; that bit is the only output that
 //! depends on the value, and callers treat it as public (it is the
 //! accept/reject result). See `audit/nist.md`.
@@ -181,7 +181,7 @@ pub(crate) struct Modulus<const N: usize> {
     /// `R mod m`: the Montgomery form of 1.
     r: [u64; N],
     /// `R^2 mod m`: converts canonical values into Montgomery form.
-    r2: [u64; N],
+    pub(super) r2: [u64; N],
 }
 
 impl<const N: usize> Modulus<N> {
@@ -260,6 +260,12 @@ pub(crate) trait FieldParams<const N: usize>: Copy + 'static {
     fn invert(x: &Elem<Self, N>) -> Elem<Self, N> {
         x.invert_by_windows()
     }
+
+    /// The same for a public `x`, in any time.
+    #[inline(always)]
+    fn invert_vartime(x: &Elem<Self, N>) -> Elem<Self, N> {
+        Self::invert(x)
+    }
 }
 
 /// An element of the field described by `F`, in Montgomery form, fully
@@ -285,6 +291,11 @@ impl<F: FieldParams<N>, const N: usize> Elem<F, N> {
             limbs,
             field: PhantomData,
         }
+    }
+
+    /// The limbs in Montgomery form.
+    pub(super) const fn mont_limbs(&self) -> [u64; N] {
+        self.limbs
     }
 
     /// Converts canonical little-endian limbs (`< m`, caller-checked) into
@@ -441,6 +452,11 @@ impl<F: FieldParams<N>, const N: usize> Elem<F, N> {
     /// and zero for zero.
     pub(crate) fn invert(&self) -> Self {
         F::invert(self)
+    }
+
+    /// [`Elem::invert`] for a public value, in any time.
+    pub(crate) fn invert_vartime(&self) -> Self {
+        F::invert_vartime(self)
     }
 
     /// [`Elem::invert`] for every modulus.

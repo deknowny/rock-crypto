@@ -3,6 +3,7 @@
 //! Limbs are little-endian `u64`; `scripts/gen_nist_vectors.py --constants`
 //! prints them and checks that `G` is on the curve and `n G = O`.
 
+use super::divsteps;
 use super::field::{Elem, FieldParams, Modulus};
 use super::point::{Curve, Point};
 
@@ -74,7 +75,11 @@ impl FieldParams<4> for Scalar {
     }
 
     fn invert(x: &Elem<Self, 4>) -> Elem<Self, 4> {
-        arith::invert_scalar(x)
+        divsteps::invert::<Self, false>(x)
+    }
+
+    fn invert_vartime(x: &Elem<Self, 4>) -> Elem<Self, 4> {
+        divsteps::invert::<Self, true>(x)
     }
 }
 

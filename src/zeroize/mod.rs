@@ -79,6 +79,12 @@ pub(crate) fn i16s(values: &mut [i16]) {
     imp::i16s(values);
 }
 
+/// Clears an `i64` slice with one wipe boundary (signed limbs of the NIST inversion).
+#[inline(never)]
+pub(crate) fn i64s(values: &mut [i64]) {
+    imp::i64s(values);
+}
+
 /// Clears a single `usize` scalar.
 ///
 /// This is used for public-length state such as buffer cursors. It is not
@@ -172,6 +178,18 @@ mod imp {
         fence();
     }
 
+    pub(super) fn i64s(values: &mut [i64]) {
+        fence();
+        for value in values {
+            // SAFETY: `value` is a valid, uniquely borrowed `i64` location from
+            // the caller-provided mutable slice. Writing zero preserves validity.
+            unsafe {
+                ptr::write_volatile(value, 0);
+            }
+        }
+        fence();
+    }
+
     pub(super) fn usize(value: &mut usize) {
         fence();
         // SAFETY: `value` is a valid, uniquely borrowed `usize` location.
@@ -224,6 +242,11 @@ mod imp {
     }
 
     pub(super) fn i16s(values: &mut [i16]) {
+        values.fill(0);
+        keep(values);
+    }
+
+    pub(super) fn i64s(values: &mut [i64]) {
         values.fill(0);
         keep(values);
     }

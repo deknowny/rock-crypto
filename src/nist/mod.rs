@@ -11,6 +11,7 @@
 //! multiplications with its own, with assembly on AArch64 and x86_64. See
 //! `audit/nist.md`.
 
+mod divsteps;
 pub(crate) mod field;
 pub(crate) mod p256;
 pub(crate) mod p384;
