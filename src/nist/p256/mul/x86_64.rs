@@ -119,10 +119,12 @@ fn words(point: Jacobian) -> Words {
     let Addend { point, zz, zzz } = Addend::new(point);
     let mut words = [0; 20];
     for (out, value) in words
-        .chunks_exact_mut(4)
+        .as_chunks_mut()
+        .0
+        .iter_mut()
         .zip([&point.x, &point.y, &point.z, &zz, &zzz])
     {
-        out.copy_from_slice(&value.mont_limbs());
+        *out = value.mont_limbs();
     }
     words
 }
