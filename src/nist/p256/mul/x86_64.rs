@@ -1,16 +1,21 @@
-//! The three multiplications of [`super`] with the kernels for points, for processors with BMI2.
+//! The three multiplications of [`jacobian`] with the kernels for points, for processors with BMI2.
 //!
-//! The digits, the tables and the order of the additions are those of [`super`], and with them the
+//! The digits, the tables and the order of the additions are those of [`jacobian`], and with them the
 //! proof there. What differs is that the sum stays in one place, where the kernels change it.
 
-use super::{
-    Addend, Affine, BASE_TABLE, DIGITS, Fe, GROUPS, Jacobian, ODD_TABLE, P256, WIDTH,
-    magnitude_and_sign, signed_digits, wipe_digits, wnaf_vartime,
-};
+use super::{BASE_TABLE, DIGITS, GROUPS, ODD_TABLE, P256, WIDTH};
 use crate::curve25519::field::Mask;
+use crate::nist::field::Elem;
+use crate::nist::jacobian::{self, magnitude_and_sign, signed_digits, wipe_digits, wnaf_vartime};
+use crate::nist::p256::Base;
 use crate::nist::p256::arith::x86_64::{ADDEND, Bmi2, R, SKIP, SUM, State};
 use crate::nist::point::Point;
 use crate::zeroize;
+
+type Fe = Elem<Base, 4>;
+type Affine = jacobian::Affine<P256, 4>;
+type Addend = jacobian::Addend<P256, 4>;
+type Jacobian = jacobian::Jacobian<P256, 4>;
 
 /// The words of an [`Addend`]: `X Y Z Z^2 Z^3`.
 type Words = [u64; 20];
@@ -129,11 +134,11 @@ fn words(point: Jacobian) -> Words {
     words
 }
 
-/// [`super::base`].
+/// [`jacobian::base`].
 #[inline(never)]
 pub(super) fn base(kernels: Bmi2, scalar: &[u64; 4]) -> Point<P256, 4> {
     let mut digits = [0i8; DIGITS];
-    let negated = signed_digits::<WIDTH, DIGITS>(scalar, &mut digits);
+    let negated = signed_digits::<P256, 4, WIDTH, DIGITS>(scalar, &mut digits);
     let mut sum = Accumulator::new(kernels);
     sum.set_slot(ADDEND + 2, &Fe::ONE);
     for group in (0..GROUPS).rev() {
@@ -166,11 +171,11 @@ pub(super) fn base(kernels: Bmi2, scalar: &[u64; 4]) -> Point<P256, 4> {
     result
 }
 
-/// [`super::point`].
+/// [`jacobian::point`].
 #[inline(never)]
 pub(super) fn point(kernels: Bmi2, point: &Point<P256, 4>, scalar: &[u64; 4]) -> Point<P256, 4> {
     let mut digits = [0i8; 64];
-    let negated = signed_digits::<4, 64>(scalar, &mut digits);
+    let negated = signed_digits::<P256, 4, 4, 64>(scalar, &mut digits);
     let mut sum = Accumulator::new(kernels);
     // table[i] = (i + 1) P.
     let mut table = [words(Jacobian::from_point(point)); 8];
@@ -215,7 +220,7 @@ pub(super) fn point(kernels: Bmi2, point: &Point<P256, 4>, scalar: &[u64; 4]) ->
     result
 }
 
-/// [`super::double_vartime`], for `q` other than the identity. Variable time.
+/// [`jacobian::double_vartime`], for `q` other than the identity. Variable time.
 #[inline(never)]
 pub(super) fn double_vartime(
     kernels: Bmi2,
@@ -223,8 +228,8 @@ pub(super) fn double_vartime(
     u2: &[u64; 4],
     q: &Point<P256, 4>,
 ) -> Point<P256, 4> {
-    let digits1 = wnaf_vartime::<7>(u1);
-    let digits2 = wnaf_vartime::<5>(u2);
+    let digits1 = wnaf_vartime::<4, 257, 7>(u1);
+    let digits2 = wnaf_vartime::<4, 257, 5>(u2);
     let mut sum = Accumulator::new(kernels);
     // q, 3 q, ..., 15 q. No addition here is of equal or opposite points: the order is large.
     let q = Jacobian::from_point(q);
@@ -273,7 +278,7 @@ pub(super) fn double_vartime(
 mod tests {
     use super::*;
     use crate::nist::field::reduce_once;
-    use crate::nist::p256::{Base, FieldParams};
+    use crate::nist::p256::FieldParams;
     use crate::test_util::TestRng;
 
     /// The kernels are polynomials in the coordinates, so they equal the Rust code for all values

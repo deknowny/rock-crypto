@@ -88,12 +88,14 @@ impl Curve<4> for P256 {
         0xb3ebbd55769886bc,
         0x5ac635d8aa3a93e7,
     ]);
+    #[cfg(test)]
     const GX: Elem<Base, 4> = Elem::from_canonical_limbs([
         0xf4a13945d898c296,
         0x77037d812deb33a0,
         0xf8bce6e563a440f2,
         0x6b17d1f2e12c4247,
     ]);
+    #[cfg(test)]
     const GY: Elem<Base, 4> = Elem::from_canonical_limbs([
         0xcbb6406837bf51f5,
         0x2bce33576b315ece,
