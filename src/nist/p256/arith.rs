@@ -229,6 +229,19 @@ pub(super) fn sub_base(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
     with_kernel!(sub(a, b), true, sub_mod(a, b, &Base::MODULUS.m))
 }
 
+/// `a / 2 mod p` for `a < p`: half of `a`, rounded down, and `(p + 1) / 2` more if `a` is odd, in
+/// all below `p`. `(p + 1) / 2 = 2^255 - 2^223 + 2^191 + 2^95`, so its words come from the lowest
+/// bit of `a` by shifts and one subtraction, without a mask.
+#[inline(always)]
+pub(super) fn half_base(a: &[u64; 4]) -> [u64; 4] {
+    let high = a[0] << 63;
+    let low = high >> 32;
+    let (w1, carry) = adc((a[1] >> 1) | (a[2] << 63), low, 0);
+    let (w2, carry) = adc((a[2] >> 1) | (a[3] << 63), high, carry);
+    let (w3, _) = adc(a[3] >> 1, high - low, carry);
+    [(a[0] >> 1) | (a[1] << 63), w1, w2, w3]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
