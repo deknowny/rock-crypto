@@ -46,12 +46,12 @@ impl Rng {
 
 /// Every backend this build can run: the default selection plus the forced
 /// portable one. On AArch64 asm builds this is hardware + bitsliced, so each
-/// vector test checks both and they are differentially compared. On x86_64 a CPU with `VAES` adds
+/// vector test checks both and they are differentially compared. A CPU with `VAES` or `EOR3` adds
 /// the kernel of CTR for one without.
 fn aes128_all(key: &[u8; 16]) -> Vec<Aes128> {
     let mut all = vec![Aes128::new(key), Aes128::new_portable(key)];
     let mut narrow = Aes128::new(key);
-    if without_vaes(&mut narrow.0) {
+    if plain_ctr(&mut narrow.0) {
         all.push(narrow);
     }
     all
@@ -60,24 +60,21 @@ fn aes128_all(key: &[u8; 16]) -> Vec<Aes128> {
 fn aes256_all(key: &[u8; 32]) -> Vec<Aes256> {
     let mut all = vec![Aes256::new(key), Aes256::new_portable(key)];
     let mut narrow = Aes256::new(key);
-    if without_vaes(&mut narrow.0) {
+    if plain_ctr(&mut narrow.0) {
         all.push(narrow);
     }
     all
 }
 
-/// Whether the schedule used wider registers for CTR until this call.
-#[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
-fn without_vaes(schedule: &mut Schedule) -> bool {
+/// Takes the kernel of CTR for the AES instructions alone. Whether there was a better one.
+fn plain_ctr(schedule: &mut Schedule) -> bool {
     match &mut schedule.backend {
-        super::Backend::X86(keys) => keys.without_vaes(),
         super::Backend::Portable(_) => false,
+        #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "aarch64"))]
+        super::Backend::Aarch64(keys) => keys.plain_ctr(),
+        #[cfg(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64"))]
+        super::Backend::X86(keys) => keys.plain_ctr(),
     }
-}
-
-#[cfg(not(all(feature = "asm", not(feature = "portable"), target_arch = "x86_64")))]
-fn without_vaes(_: &mut Schedule) -> bool {
-    false
 }
 
 // ---------------------------------------------------------------------------

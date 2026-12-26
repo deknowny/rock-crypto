@@ -61,9 +61,9 @@ impl Keys {
         })
     }
 
-    /// Turns the kernel with `VAES` off and says whether it was on.
+    /// Turns the kernel of CTR with `VAES` off and says whether it was on.
     #[cfg(test)]
-    pub(crate) fn without_vaes(&mut self) -> bool {
+    pub(crate) fn plain_ctr(&mut self) -> bool {
         core::mem::take(&mut self.vaes)
     }
 

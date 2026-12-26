@@ -85,8 +85,9 @@ Kernels:
 - key expansion with `AESE(dup(w3), 0)` as `SubWord` (four equal columns make
   `ShiftRows` the identity), cross-checked against the portable expansion;
 - equivalent-inverse-cipher keys via `AESIMC` for `AESD`;
-- ECB, CTR and CBC decryption: 8 blocks interleaved round-major
+- ECB and CBC decryption: 8 blocks interleaved round-major
   (`LANES = 8`), single-block tail;
+- CTR: see "CTR kernels" below;
 - IGE (both directions) and CBC encryption: sequential and latency bound. The
   chaining XORs are folded into the first round key (`k0 ^ input ^ pending`),
   so the dependency chain per block is only the `R` AES instructions and
@@ -137,6 +138,8 @@ hardware-vs-bitsliced differential test as well.
 - FIPS-197 Appendix B and C.1/C.3 block vectors (both directions).
 - SP 800-38A F.1.1/F.1.5 (ECB), F.2.1/F.2.5 (CBC, incl. IV hand-off),
   F.5.1/F.5.5 (CTR, carry into byte 14).
+- ACVP `ACVP-AES-CTR-1.0` (AES-128 and AES-256, 100 cases of up to 240 bytes), whole, in two pieces
+  and from an offset: `conformance/src/bin/acvp.rs`, not in the unit tests.
 - RustCrypto `aes` oracle: random keys, 0..=19 blocks (all lane/tail shapes),
   single-block decryption.
 - OpenSSL `igetest.c` vector 1 (as carried in the `openssl` crate) and
@@ -145,13 +148,16 @@ hardware-vs-bitsliced differential test as well.
 - OpenSSL CTR oracle with random lengths and random chunking; `seek` and
   `new_at` against slices of a 4 KiB keystream; 128-bit counter wrap
   (vs OpenSSL); offsets near `u64::MAX`.
+- CTR where the counter passes 2^32, 2^64 and 2^128, with the carry at each of 70 consecutive blocks,
+  and every length up to 1200 bytes at changing alignments, with guard bytes around the message.
+  On x86_64 with `VAES` all tests of CTR also run on the kernel without it.
 - OpenSSL CBC (no padding) oracle with a random split into two calls.
 - Negative: partial-block lengths return `InvalidLength { len }` and leave data
   and IV untouched in every block mode; wrong key-slice lengths return
   `InvalidKeyLength`; empty inputs are accepted; `Debug` is redacted.
 
 AESAVS KAT/MCT files are not in this repository, so the
-NIST coverage is FIPS-197 plus SP 800-38A; the oracles cover the rest.
+NIST coverage is FIPS-197, SP 800-38A and ACVP for CTR; the oracles cover the rest.
 
 ## Benchmarks (2026-12-13, Apple Silicon Mac under heavy shared load)
 
@@ -226,8 +232,8 @@ SHA-256 for every kind of buffer fill.
 ## x86_64 backend (AES-NI, 2026-12-16)
 
 `src/aes/asm/x86_64.rs` mirrors the AArch64 backend with
-`AESENC`/`AESDEC`/`AESIMC` intrinsics: eight-block interleaving for ECB,
-CTR and CBC decryption, sequential IGE and CBC encryption. Selected when
+`AESENC`/`AESDEC`/`AESIMC` intrinsics: eight-block interleaving for ECB
+and CBC decryption, sequential IGE and CBC encryption. Selected when
 `aes`, `pclmulqdq` and `ssse3` are all present (one capability, since
 AES-GCM needs all three; `backend::AES_CLMUL` without std). The encryption
 schedule comes from the portable constant-time expansion, so no
@@ -235,3 +241,33 @@ schedule comes from the portable constant-time expansion, so no
 inner keys. Every existing AES test runs on both backends
 (`aes128_all`/`aes256_all`), and `x86_64_selects_aes_ni_when_present`
 checks the selection against std detection.
+
+## CTR kernels (2026-12-26)
+
+`src/aes/asm/x86_64/ctr.rs` and `src/aes/asm/aarch64/ctr.rs`. Sources: SP 800-38A, FIPS 197, the
+descriptions of the instructions by Intel, AMD and Arm, and for the number of blocks in flight the
+latencies in <https://dougallj.github.io/applecpu/firestorm-simd.html>. The rounds for x86_64 are
+those of the AES-GCM kernels (`src/aes/asm/x86_64/rounds.rs`).
+
+What took time before, found by reading the compiled loops and by adding one change after the other:
+
+- x86_64 used XMM registers alone, also where `VAES` does two blocks per instruction.
+- From intrinsics the compiler carried one register after the other through all rounds and moved
+  round keys and blocks to the stack and back: 51 accesses in one pass of the AES-256 loop. The rounds are
+  one `asm!` block each now. Miri does not run assembly, and with 32-bit pointers the operands do not
+  fit, so both use the same rounds from intrinsics.
+- Blocks after the last whole group were encrypted one at a time, and then one more for a partial
+  block. Now they are one batch of one, four or eight blocks.
+- Every call overwrote 2 KiB of stack. The kernels need little of it, so it is 512 bytes for CTR with
+  the AES instructions. `residue` checks for many lengths and compiler settings that nothing below
+  was used.
+- Counter blocks were made in general registers. They are made in vector registers now, with
+  additions to the lower 64 bits only. A call in which these 64 bits overflow is split there, so the
+  kernels never see the carry. That is a branch on the counter, which is public.
+
+Not used: ZMM registers. On two Intel processors with AVX-512 they gained at most 3 % at 16 KiB over
+YMM registers and lost up to 21 % for messages of about 1000 bytes that do not start or end with a block.
+More than eight blocks in flight on AArch64 was not faster on Neoverse N2 or Apple M1.
+
+`vaes` in `Keys` is set from `cpu::Width`, that is with the CPU features and the registers that the
+operating system saves, as for AES-GCM. `--cfg rock_gcm_width="xmm"` turns it off for checks.

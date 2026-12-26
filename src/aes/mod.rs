@@ -15,7 +15,8 @@
 //!   interleave eight blocks.
 //! - x86_64 with default `asm`: AES-NI via `core::arch` intrinsics, used when
 //!   the CPU reports `aes`, `pclmulqdq` and `ssse3` (AES-GCM needs all three).
-//!   Parallel modes interleave eight blocks.
+//!   Parallel modes interleave eight blocks, CTR 16 where the CPU also reports
+//!   `vaes`, `vpclmulqdq` and `avx2`.
 //!
 //! The backend is chosen once per key, when the cipher is constructed, from
 //! public CPU features; both produce identical outputs.
@@ -89,8 +90,9 @@ pub(crate) use asm::x86_64::rounds;
 /// The `_core` functions leave the clearing to their caller.
 const WORK_STACK: usize = 2048;
 
-/// The same for CTR with the AES instructions, whose kernels keep everything in registers.
-const HARDWARE_CTR_STACK: usize = 512;
+/// The same for CTR with the AES instructions, whose kernels need little: `ct-check` (`residue`)
+/// finds nothing below it with any optimization level.
+const HARDWARE_CTR_STACK: usize = 1024;
 
 /// Stack that the expansion of a key uses, overwritten afterwards. The frames add up to at most
 /// 3 KiB, with the portable backend; the rest is a margin, because their sizes differ between

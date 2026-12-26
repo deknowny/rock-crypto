@@ -43,6 +43,8 @@ pub(crate) struct Keys {
     enc: RoundKeys,
     dec: RoundKeys,
     rounds: usize,
+    /// Proves the SHA-3 extension, of which CTR uses `EOR3`.
+    eor3: bool,
 }
 
 impl Keys {
@@ -56,7 +58,14 @@ impl Keys {
             enc: [[0u8; 16]; MAX_ROUNDS + 1],
             dec: [[0u8; 16]; MAX_ROUNDS + 1],
             rounds: crate::aes::rounds(key_len),
+            eor3: crate::cpu::sha3(),
         })
+    }
+
+    /// Turns the kernel of CTR with `EOR3` off and says whether it was on.
+    #[cfg(test)]
+    pub(crate) fn plain_ctr(&mut self) -> bool {
+        core::mem::take(&mut self.eor3)
     }
 
     /// Expands `key` in place with the hardware path.
@@ -208,11 +217,11 @@ impl Keys {
         blocks: &mut [[u8; 16]],
         next: Option<&mut [u8; 16]>,
     ) {
-        // SAFETY: a `Keys` value proves the AES instructions (see module docs).
+        // SAFETY: a `Keys` value proves the AES instructions (see module docs), `self.eor3` the rest.
         unsafe {
             match self.rounds {
-                10 => ctr::xor::<10>(&self.enc, counter, blocks, next),
-                _ => ctr::xor::<14>(&self.enc, counter, blocks, next),
+                10 => ctr::xor::<10>(&self.enc, self.eor3, counter, blocks, next),
+                _ => ctr::xor::<14>(&self.enc, self.eor3, counter, blocks, next),
             }
         }
     }
