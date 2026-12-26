@@ -5,7 +5,11 @@
 
 use super::divsteps;
 use super::field::{Elem, FieldParams, Modulus};
-use super::point::Curve;
+use super::jacobian;
+use super::point::{Curve, Point};
+
+mod table;
+use table::{BASE_TABLE, GROUPS, ODD_TABLE, WIDTH};
 
 /// The P-384 curve marker.
 #[derive(Clone, Copy)]
@@ -60,6 +64,7 @@ impl Curve<6> for P384 {
         0x988e056be3f82d19,
         0xb3312fa7e23ee7e4,
     ]);
+    #[cfg(test)]
     const GX: Elem<Base, 6> = Elem::from_canonical_limbs([
         0x3a545e3872760ab7,
         0x5502f25dbf55296c,
@@ -68,6 +73,7 @@ impl Curve<6> for P384 {
         0x8eb1c71ef320ad74,
         0xaa87ca22be8b0537,
     ]);
+    #[cfg(test)]
     const GY: Elem<Base, 6> = Elem::from_canonical_limbs([
         0x7a431d7c90ea0e5f,
         0x0a60b1ce1d7e819d,
@@ -76,4 +82,30 @@ impl Curve<6> for P384 {
         0x5d9e98bf9292dc29,
         0x3617de4a96262c6f,
     ]);
+
+    fn mul_ct(point: &Point<Self, 6>, scalar: &[u64; 6]) -> Point<Self, 6> {
+        jacobian::point::<_, 6, 4, 96, 8>(point, scalar)
+    }
+
+    fn mul_base_ct(scalar: &[u64; 6]) -> Point<Self, 6> {
+        jacobian::base::<_, 6, 12, WIDTH, { jacobian::digit_count(WIDTH, 6) }, 16>(
+            &BASE_TABLE,
+            GROUPS,
+            scalar,
+        )
+    }
+
+    fn double_mul_vartime(u1: &[u64; 6], u2: &[u64; 6], q: &Point<Self, 6>) -> Point<Self, 6> {
+        jacobian::double_vartime::<_, 6, 12, 385>(&ODD_TABLE, u1, u2, q)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tables_hold_the_documented_multiples() {
+        jacobian::tests::check_tables::<P384, 6, 12, 16>(&BASE_TABLE, WIDTH, GROUPS, &ODD_TABLE);
+    }
 }
