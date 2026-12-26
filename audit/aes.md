@@ -284,6 +284,8 @@ What took time before, found by reading the compiled loops and by adding one cha
 Nanoseconds before / after / OpenSSL, by message length in bytes, on virtual machines of GitHub Actions; the
 minimum of five alternating runs of each program. OpenSSL is 3.5.5 on x86_64, 3.0.13 on Neoverse
 N2 and 4.1.1 on the Mac. The Xeon changed its clock during the run, so its numbers are less certain.
+These are from before the CPU was asked in the call (see below). After that the times for 16 bytes changed by less than
+3 ns and those for 16 KiB by less than 4 %.
 
 | Processor | Key | 16 | 64 | 256 | 1024 | 4096 | 16384 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -309,7 +311,19 @@ Whether the CPU has `VAES` or `EOR3` is asked in the call (`cpu::vaes_ctr`, `cpu
 there is a whole group for them, with the CPU features and the registers that the operating system
 saves. A field in `Keys` was tried first. With it the compiler no longer inlined `Keys::empty`, and
 `expand` copied the 496 bytes of the empty key once more, for the other modes too. Now the instructions that
-`expand` runs are those from before this change.
+`expand` runs are those from before this change. Creating a key in ns, before, with the field, now (2026-12-26, minimum of
+five alternating runs; AES-128, then AES-256):
+
+| CPU | before | field | now | before | field | now |
+|---|---|---|---|---|---|---|
+| Xeon 8573C | 821 | 871 | 797 | 998 | 1090 | 1004 |
+| Xeon 6975P-C | 672 | 716 | 671 | 864 | 895 | 851 |
+| EPYC 9V74 | 729 | 761 | 740 | 890 | 913 | 881 |
+
+In a second program, with other cases, the version with the field was at most 1.5 % slower. There the present one took, for
+AES and AES-GCM keys, from 0.9 % less to 2.3 % more than before in seven runs on EPYC processors, up to
+4.2 % more in an eighth, and up to 4.7 % more on the Xeon 8573C. With all functions aligned to 64 bytes the same versions became up to 6 % slower or faster,
+so differences of this size also come from the place of the code.
 
 For checks `--cfg rock_gcm_width="xmm"` turns `VAES` off and `--cfg rock_check_only_kernel="neon5"` or
 `"neon8"` turns `EOR3` off; the unit tests also turn both off in a key. Valgrind knows neither, so
@@ -319,9 +333,9 @@ The other modes were measured in the same runs. The loops of IGE, CBC and AES-GC
 before and after, but the times differ, and the cause is not known:
 
 - Xeon 8573C: up to 11.7 % more for AES-128-GCM open of 16 KiB and 9.4 % more for CBC. Its clock may have changed
-  during the run.
+  during the run: in a later one on this model the differences were from -2.5 to 0.8 %.
 - Neoverse N2: 9 to 11 % more for IGE decryption of 16 bytes with AES-256, up to 6 % for other short messages.
-- EPYC 7763, 9V74 and 9V45: up to 5.7 % more in single runs, for AES-256-GCM seal of 1 KiB, not in others.
+- EPYC 7763, 9V74 and 9V45: up to 5.7 % more in single runs, for AES-256-GCM, not in others.
 - Apple M1: from 11 % less to 7.5 % more. CBC encryption of 256 bytes with AES-256 took 7 % more in
   every run of that program. In another program, which encrypts 256 bytes with the key at twelve places in memory,
   CBC took the same time before and after.
