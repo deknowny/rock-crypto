@@ -332,9 +332,9 @@ pub(super) unsafe fn sub(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
 pub(in crate::nist::p256) struct Bmi2(());
 
 /// What the kernels for points work on, slots of 4 words: the sum `X Y Z`, the point to add
-/// `X Y Z Z^2 Z^3`, 13 for intermediate values, and one more word. Everything is in one place because
+/// `X Y Z Z^2 Z^3`, 11 for intermediate values, and one more word. Everything is in one place because
 /// the kernels have only one register for an address.
-pub(in crate::nist::p256) type State = [u64; 85];
+pub(in crate::nist::p256) type State = [u64; 77];
 
 /// Slots of [`State`]: the sum.
 pub(in crate::nist::p256) const SUM: usize = 0;
@@ -343,7 +343,7 @@ pub(in crate::nist::p256) const ADDEND: usize = 3;
 /// `R = Y2 Z1^3 - Y1 Z2^3` of the last addition: with `Z = 0` it tells equal from opposite points.
 pub(in crate::nist::p256) const R: usize = 8;
 /// The word that, if it is not 0, makes an addition leave the sum as it is.
-pub(in crate::nist::p256) const SKIP: usize = 84;
+pub(in crate::nist::p256) const SKIP: usize = 76;
 
 macro_rules! store {
     ($slot:literal, $r0:literal, $r1:literal, $r2:literal, $r3:literal) => {

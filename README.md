@@ -200,7 +200,7 @@ and Gracemont, promise data-independent timing only for a list of instructions a
 (`PSTATE.DIT`, `DOITM`). This crate sets neither, so constant time also rests on how the processor behaves.
 
 The largest |t| over these tests, and that of the control in brackets, 2026-12-23, for P-256
-2026-12-24, for ChaCha20-Poly1305 2026-12-25:
+2026-12-24, before the changes of 2026-12-26, for ChaCha20-Poly1305 2026-12-25:
 
 | operation | x86_64 Linux | AArch64 Linux | Apple Silicon |
 | --- | ---: | ---: | ---: |
