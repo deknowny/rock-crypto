@@ -327,6 +327,7 @@ impl<const N: usize> Digits<N> {
 }
 
 /// A factor moved up by 0 to 4 digits, without the lowest four digits after that.
+#[repr(C, align(64))]
 struct Shifted<const N: usize>([[[u64; 8]; N]; 5]);
 
 impl<const N: usize> Shifted<N> {

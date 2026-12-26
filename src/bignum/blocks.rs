@@ -9,6 +9,9 @@
 //! time: the separated operand scanning of Koc, Acar and Kaliski, "Analyzing and Comparing
 //! Montgomery Multiplication Algorithms", IEEE Micro 16(3), 1996, with digits of 256 bits.
 //!
+//! For a multiple of eight words, and on x86_64 with ADX, the blocks have eight words and not four: the same method with other
+//! kernels.
+//!
 //! The scratch space is not wiped, see "Zeroization" in the module above. The Rust code there is
 //! the fallback, and the reference in the tests.
 

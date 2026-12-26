@@ -54,7 +54,7 @@ primitive are in `audit/*.md`.
 | `ed25519` | Ed25519 sign/verify (RFC 8032) | as `x25519` | verification accepts exactly what ring 0.17 accepts |
 | `ecdh` | ECDH P-256, P-384 | portable; P-256 field also on AArch64 and x86_64 (BMI2) | constant-time scalar mult |
 | `ecdsa` | ECDSA P-256/P-384 verify (fixed and DER), RFC 6979 signing | as `ecdh` | |
-| `bignum` | fixed-width integers (2048/4096), constant-time Montgomery modexp | portable; Montgomery multiplication and squaring also on AArch64 and x86_64 (BMI2) | |
+| `bignum` | fixed-width integers (2048/4096), constant-time Montgomery modexp | portable; Montgomery multiplication and squaring also on AArch64 and x86_64 (BMI2, ADX), powers with a secret exponent also with AVX2 and AVX-512 IFMA | |
 | `sha3` | SHA3-256, SHA3-512, SHAKE128, SHAKE256 (FIPS 202) | portable | incremental absorb/squeeze |
 | `mlkem` | ML-KEM-768 (FIPS 203): key generation, encapsulation, decapsulation with implicit rejection, key checks | portable, on `sha3` | no division on secrets (KyberSlash); NIST ACVP vectors |
 | `mldsa` | ML-DSA-65 signature verification (FIPS 204), pure variant with a context | portable, on `sha3` | public inputs only, no signing; Wycheproof vectors |
@@ -318,8 +318,8 @@ named variable-time path exists only for public exponents. On top of it:
 (MTProto DH-2048 with the documented parameter and range checks) and `srp`
 (MTProto 2FA proof; hashes come from a pluggable `SrpHash` backend that the
 caller supplies). For 2048, 3072 and 4096 bits Montgomery multiplication and squaring run on small
-assembly kernels on AArch64 and on x86_64 with BMI2; everything else, and all of it in `portable`
-builds, is safe Rust.
+assembly kernels on AArch64 and on x86_64 with BMI2, and powers with a secret exponent on vector kernels for AVX2 and
+AVX-512 IFMA; everything else, and all of it in `portable` builds, is safe Rust.
 
 See `audit/bignum.md`.
 
