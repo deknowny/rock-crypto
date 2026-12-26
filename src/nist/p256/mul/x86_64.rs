@@ -27,7 +27,7 @@ impl Accumulator {
     fn new(kernels: Bmi2) -> Self {
         let mut this = Self {
             kernels,
-            state: [0; 85],
+            state: [0; 77],
         };
         this.set_sum(&Jacobian::IDENTITY);
         this
@@ -280,8 +280,14 @@ mod tests {
     /// below `p`, not only for points of the curve.
     #[test]
     fn kernels_match_rust_code() {
-        // Without the instructions there is nothing to test.
-        let Some(kernels) = Bmi2::get() else { return };
+        let Some(kernels) = Bmi2::get() else {
+            // Not `println`, which a test that passes does not show.
+            let _ = std::io::Write::write_all(
+                &mut std::io::stderr(),
+                b"NOT TESTED: the P-256 kernels for points, this processor has no BMI2\n",
+            );
+            return;
+        };
         let mut rng = TestRng::new(0x9e0);
         let mut value = || {
             let limbs = core::array::from_fn(|_| match rng.below(4) {
