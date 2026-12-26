@@ -40,6 +40,8 @@ jobs:
           EXAMPLE: nist_bench
       - if: inputs.what == 'same'
         run: python3 -I lab/same.py
+      - if: contains(inputs.what, 'symbols')
+        run: python3 -I lab/symbols.py
       - if: contains(inputs.what, 'profile')
         run: python3 -I lab/profile.py
       - if: contains(inputs.what, 'memcheck')
