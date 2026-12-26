@@ -245,6 +245,8 @@ fn compress512_avx2(state: &mut [u64; 8], blocks: &[[u8; SHA512_BLOCK_LEN]]) {
             sixteen_rounds!(schedule);
         }
         sixteen_rounds!(nothing);
+        // The last round makes it for a next one that does not come.
+        let _ = b_xor_c;
 
         let state = core::hint::black_box(&mut *state);
         for (word, value) in state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
