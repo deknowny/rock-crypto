@@ -28,7 +28,7 @@ mod aarch64;
     target_pointer_width = "64"
 ))]
 #[rustfmt::skip]
-mod x86_64;
+pub(super) mod x86_64;
 
 /// The product, by rows. No intermediate value overflows, see [`mac`].
 #[inline(always)]

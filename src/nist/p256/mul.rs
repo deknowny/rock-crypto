@@ -29,6 +29,15 @@ use crate::nist::field::{Elem, FieldParams, reduce_once, sub_mod};
 use crate::nist::point::Point;
 use crate::zeroize;
 
+// Miri does not run assembly.
+#[cfg(all(
+    feature = "asm",
+    not(any(feature = "portable", miri)),
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+mod x86_64;
+
 type Fe = Elem<Base, 4>;
 
 /// A point other than the identity.
@@ -339,6 +348,15 @@ fn add_from_row<const H: usize>(
 /// added first for the highest `g`, then the sum is multiplied by `2^WIDTH`, and so on.
 pub(super) fn base(scalar: &[u64; 4]) -> Point<P256, 4> {
     let _clear = zeroize::ClearStack::<4096>;
+    #[cfg(all(
+        feature = "asm",
+        not(any(feature = "portable", miri)),
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    if let Some(kernels) = super::arith::x86_64::Bmi2::get() {
+        return x86_64::base(kernels, scalar);
+    }
     base_core(scalar)
 }
 
@@ -369,6 +387,15 @@ fn base_core(scalar: &[u64; 4]) -> Point<P256, 4> {
 /// `k P` for a secret scalar and a point other than the identity, in constant time: 252 doublings
 /// and 64 additions of a multiple up to `8 P`, which a masked scan takes from a table on the stack.
 pub(super) fn point(point: &Point<P256, 4>, scalar: &[u64; 4]) -> Point<P256, 4> {
+    #[cfg(all(
+        feature = "asm",
+        not(any(feature = "portable", miri)),
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    if let Some(kernels) = super::arith::x86_64::Bmi2::get() {
+        return x86_64::point(kernels, point, scalar);
+    }
     let mut digits = [0i8; 64];
     let negated = signed_digits::<4, 64>(scalar, &mut digits);
     // table[i] = (i + 1) P. No addition here is of equal or opposite points: the order is large.
@@ -411,6 +438,17 @@ pub(super) fn point(point: &Point<P256, 4>, scalar: &[u64; 4]) -> Point<P256, 4>
 /// `u1 G + u2 q` for all public scalars and points: 256 doublings with about 32 additions from the
 /// 2 KiB table of the generator and 43 of multiples of `q`. Variable time.
 pub(super) fn double_vartime(u1: &[u64; 4], u2: &[u64; 4], q: &Point<P256, 4>) -> Point<P256, 4> {
+    #[cfg(all(
+        feature = "asm",
+        not(any(feature = "portable", miri)),
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    if let Some(kernels) = super::arith::x86_64::Bmi2::get()
+        && q.is_identity().bit() == 0
+    {
+        return x86_64::double_vartime(kernels, u1, u2, q);
+    }
     let digits1 = wnaf_vartime::<7>(u1);
     let digits2 = wnaf_vartime::<5>(u2);
     // q, 3 q, ..., 15 q.
