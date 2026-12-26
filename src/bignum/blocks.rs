@@ -19,9 +19,9 @@ use super::{Choice, Modulus, Uint, adc, mac};
 mod aarch64;
 #[cfg(target_arch = "aarch64")]
 #[rustfmt::skip]
-mod karatsuba;
+mod aarch64_wide;
 #[cfg(target_arch = "aarch64")]
-use {aarch64 as kernels, karatsuba as wide_kernels};
+use {aarch64 as kernels, aarch64_wide as wide_kernels};
 #[cfg(target_arch = "x86_64")]
 #[rustfmt::skip]
 mod x86_64;
