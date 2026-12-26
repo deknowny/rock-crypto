@@ -277,6 +277,23 @@ What took time before, found by reading the compiled loops and by adding one cha
   equal on M1 and 4 % faster on Neoverse N2, so it stays. Miri and targets with 32-bit pointers use
   the intrinsics for both.
 
+Nanoseconds before / after / OpenSSL, by message length in bytes, on virtual machines of GitHub Actions; the
+minimum of five alternating runs of each program. OpenSSL is 3.5.5 on x86_64, 3.0.13 on Neoverse
+N2 and 4.1.1 on the Mac. The Xeon changed its clock during the run, so its numbers are less certain.
+
+| Processor | Key | 16 | 64 | 256 | 1024 | 4096 | 16384 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| EPYC 7763 | 128 | 44 / 28 / 27 | 47 / 31 / 32 | 69 / 35 / 53 | 175 / 75 / 142 | 588 / 242 / 498 | 2234 / 912 / 1931 |
+| EPYC 7763 | 256 | 48 / 33 / 30 | 52 / 36 / 36 | 90 / 40 / 60 | 245 / 96 / 166 | 858 / 319 / 588 | 3313 / 1223 / 2286 |
+| Xeon 8573C | 128 | 24 / 19 / 23 | 29 / 20 / 27 | 50 / 24 / 49 | 160 / 75 / 134 | 578 / 207 / 476 | 2253 / 833 / 1850 |
+| Xeon 8573C | 256 | 26 / 19 / 24 | 28 / 22 / 26 | 68 / 32 / 56 | 204 / 89 / 169 | 755 / 300 / 570 | 2707 / 1146 / 2444 |
+| EPYC 9V74 | 128 | 39 / 27 / 22 | 43 / 31 / 27 | 62 / 32 / 46 | 155 / 68 / 125 | 518 / 215 / 443 | 1968 / 798 / 1716 |
+| EPYC 9V74 | 256 | 43 / 32 / 24 | 45 / 33 / 28 | 79 / 36 / 51 | 212 / 85 / 142 | 744 / 282 / 506 | 2859 / 1074 / 1962 |
+| Neoverse N2 | 128 | 29 / 24 / 28 | 34 / 27 / 36 | 59 / 52 / 63 | 169 / 147 / 176 | 607 / 529 / 630 | 2359 / 2054 / 2438 |
+| Neoverse N2 | 256 | 33 / 26 / 29 | 40 / 30 / 38 | 68 / 62 / 75 | 206 / 189 / 216 | 754 / 697 / 788 | 2952 / 2729 / 3075 |
+| Apple M1 | 128 | 35 / 26 / 37 | 38 / 25 / 23 | 56 / 41 / 39 | 125 / 102 / 102 | 402 / 345 / 356 | 1505 / 1320 / 1360 |
+| Apple M1 | 256 | 40 / 30 / 19 | 44 / 28 / 25 | 70 / 49 / 53 | 176 / 130 / 131 | 597 / 456 / 478 | 2281 / 1764 / 1845 |
+
 Tried and not used:
 
 - ZMM registers, on a Xeon 8370C and a Xeon 6975P-C. At 16 KiB they gained at most 3 % over YMM registers. On the

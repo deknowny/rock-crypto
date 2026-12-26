@@ -6,7 +6,8 @@ before 1.0 a new minor version may change the interface.
 
 ## Unreleased
 
-- AES-128 and AES-256 in CTR mode take less time at all measured sizes, on x86_64 with `VAES` less than half from 256 bytes on.
+- AES-128 and AES-256 in CTR mode take less time at all measured sizes,
+  on x86_64 with `VAES` about half or less from 1 KiB on.
 - ChaCha20-Poly1305 takes less time on x86_64, most of all for short messages, and with NEON for messages of up to 64 bytes.
   On a virtual Apple M1 messages of 65 to 256 bytes take 24 to 30 % less time.
   Opening is faster for some longer sizes too, because it makes the keystream for the end of a message first.
