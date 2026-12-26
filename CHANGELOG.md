@@ -9,7 +9,8 @@ before 1.0 a new minor version may change the interface.
 - ChaCha20-Poly1305 takes less time on x86_64, most of all for short messages, and with NEON for messages of up to 64 bytes.
   On a virtual Apple M1 messages of 65 to 256 bytes take 24 to 30 % less time.
   Opening is faster for some longer sizes too, because it makes the keystream for the end of a message first.
-- X25519 and Ed25519 are faster everywhere, verification of signatures most of all. AArch64 has assembly kernels for their field.
+- X25519 and Ed25519 are faster on all measured processors (x86_64 and AArch64), verification of signatures most of all. 32-bit targets,
+  WebAssembly and s390x were not measured. AArch64 has assembly kernels for their field.
 
 ## 0.1.0 (2026-12-25)
 

@@ -219,6 +219,12 @@ not repeat. In those rounds the comparison of two fixed values leaned to one sid
 gone (1 or less). An earlier signal in X25519 and Ed25519 on AArch64 came from the harness, which
 prepared the two classes with different memory operations.
 
+The rows for X25519 and Ed25519 are of the code before the faster field and ladder. The present code, 2026-12-26 (run 51863821780),
+in the order of the columns: X25519 agree 3.2 (3.6), 0.8 (1.3) and 2.5 (6.4), X25519 public key 2.5 (1.0), 1.2 (0.6) and 4.5 (2.2),
+Ed25519 sign 3.6 (0.9), 2.6 (0.8) and 4.8 (1.1). The 4.8 is a signal by the rule above. Ten repeats compared with each other showed no
+dependence on the secret for any of the three on any of the machines (runs 51864784358, 51864781522 and 51864778341, see
+`audit/curve25519.md`).
+
 The row for ChaCha20-Poly1305 compares wrong tags, on the code before the changes for short messages of that day. The present code was tested with
 classes of keys and messages, sealing and opening 64 to 4096 bytes: 3.8 (4.2) on x86_64, 2.4 (2.1) on AArch64 Linux and 4.2 (2.3) on Apple Silicon
 (runs 51794340116, 51794343109 and 51843943457). Repeats on Apple Silicon with more samples reached 7.6 for sealing 320 bytes and,
