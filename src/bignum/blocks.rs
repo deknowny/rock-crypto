@@ -92,7 +92,7 @@ fn block(words: &[u64], at: usize) -> [u64; 4] {
 /// together add less than `R m`, so the sum stays below `2 R m`: above the `2 L` words there is
 /// never more than one bit, `high`, and the words `L..2 L` with that bit are below `2 m`.
 #[inline(always)]
-fn reduce<const L: usize>(mut t: [[u64; L]; 2], modulus: &Modulus<L>) -> Uint<L> {
+pub(super) fn reduce<const L: usize>(mut t: [[u64; L]; 2], modulus: &Modulus<L>) -> Uint<L> {
     let m = &modulus.m.limbs;
     let words = t.as_flattened_mut();
     let mut high = 0;

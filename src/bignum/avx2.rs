@@ -3,8 +3,8 @@
 //! A digit has `W` bits and a word of 64, so the products of digits are added up without carries.
 //! Gueron and Krasnov, "Software Implementation of Modular Exponentiation, Using Advanced Vector
 //! Instructions Architectures", WAIFI 2012, describe such digits, and that a Montgomery multiplication needs
-//! no final subtraction if `4 m < R`: for factors below `2 m` the result is below
-//! `(4 m^2 + R m) / R < 2 m`. Here `R = 2^(4 B W)`.
+//! no final subtraction if `4 M < R`: for factors below `2 M` the result is below
+//! `(4 M^2 + R M) / R < 2 M`. Here `R = 2^(4 N W)`.
 //!
 //! The multiplication takes the second factor by `B` blocks of four digits, and so does the reduction. For
 //! each block the four lowest columns are summed in general registers, which gives the four digits of the
@@ -81,19 +81,17 @@ impl<const N: usize> Digits<N> {
     }
 
     /// The number has to fit.
-    fn to_uint<const L: usize>(self, bits: usize) -> Uint<L> {
-        let mut out = Uint::ZERO;
+    fn to_words<const L: usize>(self, bits: usize) -> [[u64; L]; 2] {
+        let mut out = [[0; L]; 2];
+        let words = out.as_flattened_mut();
         let mut carry = 0;
         for (i, &digit) in self.0.iter().flat_map(|lanes| &lanes.0).enumerate() {
             let sum = digit + carry;
             carry = sum >> bits;
             let (word, shift) = (i * bits / 64, i * bits % 64);
             let digit = u128::from(sum & ((1 << bits) - 1)) << shift;
-            for (word, part) in [(word, digit as u64), (word + 1, (digit >> 64) as u64)] {
-                if let Some(word) = out.limbs.get_mut(word) {
-                    *word |= part;
-                }
-            }
+            words[word] |= digit as u64;
+            words[word + 1] |= (digit >> 64) as u64;
         }
         out
     }
@@ -139,14 +137,42 @@ impl<const N: usize> Shifted<N> {
     }
 }
 
-/// The modulus, and `-1 / m mod 2^W`.
+/// The columns of a multiplication from the lowest one that is not zero yet, and zeros above them.
+#[repr(C)]
+struct Columns<const N: usize>(Digits<N>, Lanes);
+
+/// The multiple `M = k m` of the modulus with `k < 2^W` that is `-1 mod 2^W`. Everything here is computed modulo
+/// `M`.
+///
+/// So the lowest digit `t` of a column is the digit of the multiple of `M` that makes the column zero, and the
+/// carry after that is `(t + t (2^W - 1)) / 2^W = t`, without a multiplication.
 struct Constants<const N: usize> {
     m: Digits<N>,
     shifted: Shifted<N>,
-    inverse: u64,
 }
 
-/// The four lowest columns with the products of `a` and `b`. Returns the digits of the multiple of `m` that
+impl<const N: usize> Constants<N> {
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    fn new<const L: usize>(modulus: &Modulus<L>, bits: usize) -> Self {
+        let mask = (1 << bits) - 1;
+        let mut m = Digits::<N>::from_uint(&modulus.m, bits);
+        let mut carry = 0;
+        for digit in m.0.iter_mut().flat_map(|lanes| &mut lanes.0) {
+            let product = *digit * (modulus.m_inv[0] & mask) + carry;
+            *digit = product & mask;
+            carry = product >> bits;
+        }
+        debug_assert_eq!(carry, 0);
+        debug_assert_eq!(m.0[0].0[0], mask);
+        Self {
+            shifted: Shifted::new(&m),
+            m,
+        }
+    }
+}
+
+/// The four lowest columns with the products of `a` and `b`. Returns the digits of the multiple of `M` that
 /// makes them zero, and the carry.
 #[inline(always)]
 fn lowest_columns<const N: usize, const W: usize>(
@@ -166,142 +192,183 @@ fn lowest_columns<const N: usize, const W: usize>(
         for j in 0..i {
             column += u[j] * m[i - j];
         }
-        u[i] = column.wrapping_mul(constants.inverse) & ((1 << W) - 1);
-        carry = (column + u[i] * m[0]) >> W;
+        u[i] = column & ((1 << W) - 1);
+        carry = (column >> W) + u[i];
     }
     (u, carry)
+}
+
+/// One block of a multiplication: adds the products of the digits `b` and `u` with the factors `a` and `m`
+/// to the columns, and moves these down by four. The first `skipped` registers get no products of `a`.
+#[inline]
+#[target_feature(enable = "avx2")]
+fn add_block<const N: usize>(
+    columns: &mut Columns<N>,
+    a: &Shifted<N>,
+    b: &[u64; 4],
+    m: &Shifted<N>,
+    u: &[u64; 4],
+    skipped: usize,
+) {
+    assert!(skipped < N);
+    let (b, u) = (splat(b), splat(u));
+    // SAFETY: reads `4 N` registers of `a` and of `m` and `N + 1` of `columns`, and writes the first `N` of
+    // these. The first loop ends at `skipped`, which is below `N`, the second one at `N`. The
+    // registers and flags that change are declared; the function has the feature.
+    unsafe {
+        core::arch::asm!(
+            "xor {at:e}, {at:e}",
+            "test {skipped}, {skipped}",
+            "jz 3f",
+            "2:",
+            "vpmuludq {p}, {u0}, [{m} + 4 * {at}]",
+            "vpmuludq {q}, {u1}, [{m} + 4 * {at} + 32]",
+            "vpaddq {sum}, {p}, [{columns} + {at} + 32]",
+            "vpmuludq {p}, {u2}, [{m} + 4 * {at} + 64]",
+            "vpaddq {sum}, {sum}, {q}",
+            "vpmuludq {q}, {u3}, [{m} + 4 * {at} + 96]",
+            "vpaddq {sum}, {sum}, {p}",
+            "vpaddq {sum}, {sum}, {q}",
+            "vmovdqa [{columns} + {at}], {sum}",
+            "add {at}, 32",
+            "cmp {at}, {skipped}",
+            "jne 2b",
+            "3:",
+            "vpmuludq {p}, {b0}, [{a} + 4 * {at}]",
+            "vpmuludq {q}, {u0}, [{m} + 4 * {at}]",
+            "vpaddq {sum}, {p}, [{columns} + {at} + 32]",
+            "vpmuludq {p}, {b1}, [{a} + 4 * {at} + 32]",
+            "vpaddq {sum}, {sum}, {q}",
+            "vpmuludq {q}, {u1}, [{m} + 4 * {at} + 32]",
+            "vpaddq {sum}, {sum}, {p}",
+            "vpmuludq {p}, {b2}, [{a} + 4 * {at} + 64]",
+            "vpaddq {sum}, {sum}, {q}",
+            "vpmuludq {q}, {u2}, [{m} + 4 * {at} + 64]",
+            "vpaddq {sum}, {sum}, {p}",
+            "vpmuludq {p}, {b3}, [{a} + 4 * {at} + 96]",
+            "vpaddq {sum}, {sum}, {q}",
+            "vpmuludq {q}, {u3}, [{m} + 4 * {at} + 96]",
+            "vpaddq {sum}, {sum}, {p}",
+            "vpaddq {sum}, {sum}, {q}",
+            "vmovdqa [{columns} + {at}], {sum}",
+            "add {at}, 32",
+            "cmp {at}, {end}",
+            "jne 3b",
+            at = out(reg) _,
+            skipped = in(reg) 32 * skipped,
+            end = in(reg) 32 * N,
+            columns = in(reg) &raw mut *columns,
+            a = in(reg) &raw const *a,
+            m = in(reg) &raw const *m,
+            b0 = in(ymm_reg) b[0], b1 = in(ymm_reg) b[1], b2 = in(ymm_reg) b[2], b3 = in(ymm_reg) b[3],
+            u0 = in(ymm_reg) u[0], u1 = in(ymm_reg) u[1], u2 = in(ymm_reg) u[2], u3 = in(ymm_reg) u[3],
+            sum = out(ymm_reg) _, p = out(ymm_reg) _, q = out(ymm_reg) _,
+            options(nostack),
+        );
+    }
 }
 
 #[inline]
 #[target_feature(enable = "avx2")]
 fn splat(digits: &[u64; 4]) -> [__m256i; 4] {
     [
-        opaque(_mm256_set1_epi64x(digits[0].cast_signed())),
-        opaque(_mm256_set1_epi64x(digits[1].cast_signed())),
-        opaque(_mm256_set1_epi64x(digits[2].cast_signed())),
-        opaque(_mm256_set1_epi64x(digits[3].cast_signed())),
+        _mm256_set1_epi64x(digits[0].cast_signed()),
+        _mm256_set1_epi64x(digits[1].cast_signed()),
+        _mm256_set1_epi64x(digits[2].cast_signed()),
+        _mm256_set1_epi64x(digits[3].cast_signed()),
     ]
 }
 
-/// The same value, of which the compiler knows nothing. It would take a multiplication by a digit apart.
-#[inline]
-#[target_feature(enable = "avx2")]
-fn opaque(mut x: __m256i) -> __m256i {
-    // SAFETY: no instructions.
-    unsafe {
-        core::arch::asm!("/* {0} */", inout(ymm_reg) x, options(pure, nomem, nostack, preserves_flags));
-    }
-    x
-}
-
-/// `sum + x[0] y[0] + ... + x[3] y[3]`
-#[inline]
-#[target_feature(enable = "avx2")]
-fn add_products(mut sum: __m256i, x: &[__m256i; 4], y: &[Lanes; 4]) -> __m256i {
-    for i in 0..4 {
-        sum = _mm256_add_epi64(sum, _mm256_mul_epu32(x[i], y[i].load()));
-    }
-    sum
-}
-
-/// `a b / R mod m`, below `2 m`, for `a` and `b` below that.
+/// `a b / R mod M`, below `2 M`, for `a` and `b` below that.
 #[inline(never)]
 #[target_feature(enable = "avx2")]
-fn mul<const N: usize, const B: usize, const W: usize>(
+fn mul<const N: usize, const W: usize>(
     a: &Digits<N>,
     b: &Digits<N>,
     constants: &Constants<N>,
 ) -> Digits<N> {
     let shifted = Shifted::new(a);
-    let mut sum = Digits::<N>::ZERO;
+    let mut columns = Columns(Digits::ZERO, Lanes::ZERO);
     let mut carry = 0;
-    for b in &b.0[..B] {
+    for b in &b.0 {
+        let lowest = &columns.0.0[0].0;
         let u;
-        (u, carry) = lowest_columns::<N, W>(&sum.0[0].0, carry, &a.0[0].0, &b.0, constants);
-        let (b, u) = (splat(&b.0), splat(&u));
-        for i in 0..N {
-            let column = add_products(sum.above(i), &b, &shifted.0[i]);
-            sum.0[i].store(add_products(column, &u, &constants.shifted.0[i]));
-        }
+        (u, carry) = lowest_columns::<N, W>(lowest, carry, &a.0[0].0, &b.0, constants);
+        add_block(&mut columns, &shifted, &b.0, &constants.shifted, &u, 0);
     }
-    sum.0[0].0[0] += carry;
-    normalize::<N, W>(&mut sum);
-    sum
+    normalize::<N, W>(&columns.0, carry)
 }
 
 /// [`mul`] for two equal factors: products of different digits only once, but with twice the digit.
 #[inline(never)]
 #[target_feature(enable = "avx2")]
-fn square<const N: usize, const B: usize, const W: usize>(
-    a: &Digits<N>,
-    constants: &Constants<N>,
-) -> Digits<N> {
+fn square<const N: usize, const W: usize>(a: &Digits<N>, constants: &Constants<N>) -> Digits<N> {
     let mut double = *a;
     for lanes in &mut double.0 {
         lanes.store(_mm256_add_epi64(lanes.load(), lanes.load()));
     }
-    let shifted = Shifted::new(&double);
-    let mut sum = Digits::<N>::ZERO;
+    let mut shifted = Shifted::new(&double);
+    let mut columns = Columns(Digits::ZERO, Lanes::ZERO);
     let mut carry = 0;
-    for (at, b) in a.0[..B].iter().enumerate() {
-        // The products of this block of digits with the lower ones are there already.
-        let factor = if at == 0 { &b.0 } else { &[0; 4] };
-        let u;
-        (u, carry) = lowest_columns::<N, W>(&sum.0[0].0, carry, factor, &b.0, constants);
-        let digits = b.load();
-        let (b, u) = (splat(&b.0), splat(&u));
-        // The digits of the block itself are not doubled. Below them are zeros, above them doubled ones.
-        let above = double.above(at);
-        let mut edges = [[Lanes::ZERO; 4]; 2];
-        for (edge, digits) in edges[0]
+    for (at, b) in a.0.iter().enumerate() {
+        // The products of this block of digits with the lower ones are there already, and those with itself
+        // are not doubled. So the other factor has zeros, then these digits, then the doubled ones above.
+        for (out, digits) in shifted.0[at]
             .iter_mut()
-            .zip(shifts(_mm256_setzero_si256(), digits))
+            .zip(shifts(b.load(), double.above(at)))
         {
-            edge.store(digits);
+            out.store(digits);
         }
-        for (edge, digits) in edges[1].iter_mut().zip(shifts(digits, above)) {
-            edge.store(digits);
-        }
-        // First the columns that have multiples of `m` only.
-        let zeros = at.saturating_sub(1);
-        for i in 0..zeros {
-            let column = sum.0[i + 1].load();
-            sum.0[i].store(add_products(column, &u, &constants.shifted.0[i]));
-        }
-        if at > 0 {
-            let column = add_products(sum.0[at].load(), &b, &edges[0]);
-            sum.0[at - 1].store(add_products(column, &u, &constants.shifted.0[at - 1]));
-        }
-        let column = add_products(sum.above(at), &b, &edges[1]);
-        sum.0[at].store(add_products(column, &u, &constants.shifted.0[at]));
-        for i in at + 1..N {
-            let column = add_products(sum.above(i), &b, &shifted.0[i]);
-            sum.0[i].store(add_products(column, &u, &constants.shifted.0[i]));
-        }
+        let factor = if at == 0 {
+            &b.0
+        } else {
+            for (out, digits) in shifted.0[at - 1]
+                .iter_mut()
+                .zip(shifts(_mm256_setzero_si256(), b.load()))
+            {
+                out.store(digits);
+            }
+            &[0; 4]
+        };
+        let lowest = &columns.0.0[0].0;
+        let u;
+        (u, carry) = lowest_columns::<N, W>(lowest, carry, factor, &b.0, constants);
+        add_block(
+            &mut columns,
+            &shifted,
+            &b.0,
+            &constants.shifted,
+            &u,
+            at.saturating_sub(1),
+        );
     }
-    sum.0[0].0[0] += carry;
-    normalize::<N, W>(&mut sum);
-    sum
+    normalize::<N, W>(&columns.0, carry)
 }
 
 /// Passes carries up twice. A word is below `2^64`, so its first carry is below `2^(64 - W)`, the word below
 /// `2^W + 2^(64 - W)` after that, and the second carry below `2^(64 - 2 W) + 1`, at most `2^10`.
 #[inline]
 #[target_feature(enable = "avx2")]
-fn normalize<const N: usize, const W: usize>(sum: &mut Digits<N>) {
+fn normalize<const N: usize, const W: usize>(columns: &Digits<N>, carry: u64) -> Digits<N> {
     let mask = _mm256_set1_epi64x((1 << W) - 1);
     let bits = _mm_cvtsi64_si128(W as i64);
-    for _ in 0..2 {
-        let mut below = _mm256_setzero_si256();
-        for lanes in &mut sum.0 {
-            let word = lanes.load();
+    let mut out = Digits::ZERO;
+    // The words 3 of a register and 0 to 2 of the next one, for the carries of both passes.
+    let mut first =
+        _mm256_permute4x64_epi64::<0b00_00_00_00>(_mm256_set1_epi64x(carry.cast_signed()));
+    let mut second = _mm256_setzero_si256();
+    for (out, columns) in out.0.iter_mut().zip(&columns.0) {
+        let mut word = columns.load();
+        for below in [&mut first, &mut second] {
             // The words 3, 0, 1 and 2.
             let carries = _mm256_permute4x64_epi64::<0b10_01_00_11>(_mm256_srl_epi64(word, bits));
-            let carried = _mm256_blend_epi32::<0b11>(carries, below);
-            below = carries;
-            lanes.store(_mm256_add_epi64(_mm256_and_si256(word, mask), carried));
+            let carried = _mm256_blend_epi32::<0b11>(carries, *below);
+            *below = carries;
+            word = _mm256_add_epi64(_mm256_and_si256(word, mask), carried);
         }
+        out.store(word);
     }
+    out
 }
 
 /// The entries of the table, two digits in a word.
@@ -335,15 +402,15 @@ pub(super) fn power<const L: usize>(
     windows: usize,
     window: impl Fn(usize) -> u64,
 ) -> Option<Uint<L>> {
-    if !crate::cpu::avx2() {
+    if !(crate::cpu::avx2() && crate::cpu::bmi2()) {
         return None;
     }
     // SAFETY: the processor has AVX2.
     unsafe {
         match L {
-            32 => Some(pow::<19, 19, 28, L>(modulus, base, windows, window)),
-            48 => Some(pow::<28, 28, 28, L>(modulus, base, windows, window)),
-            64 => Some(pow::<38, 38, 27, L>(modulus, base, windows, window)),
+            32 => Some(pow::<19, 28, L>(modulus, base, windows, window)),
+            48 => Some(pow::<28, 28, L>(modulus, base, windows, window)),
+            64 => Some(pow::<39, 27, L>(modulus, base, windows, window)),
             _ => None,
         }
     }
@@ -351,61 +418,56 @@ pub(super) fn power<const L: usize>(
 
 #[inline(never)]
 #[target_feature(enable = "avx2")]
-fn pow<const N: usize, const B: usize, const W: usize, const L: usize>(
+fn pow<const N: usize, const W: usize, const L: usize>(
     modulus: &Modulus<L>,
     base: &Uint<L>,
     windows: usize,
     window: impl Fn(usize) -> u64,
 ) -> Uint<L> {
-    // Digits that are not zero, for values below 2 m, which is 2^(64 L + 1) at most.
-    let digits = (64 * L + 1).div_ceil(W) as u128;
-    assert!(4 * B * W >= 64 * L + 2 && B <= N);
+    // Digits that are not zero, for values below 2 M, which is 2^(64 L + W + 1) at most.
+    let digits = (64 * L + W + 1).div_ceil(W) as u128;
+    assert!(4 * N * W >= 64 * L + W + 2 && digits < 4 * N as u128 + 2);
     assert!(2 * digits * ((1 << W) + (1 << 10)) * ((1 << W) + (1 << 10)) + (1 << 40) < 1 << 64);
-    let m = Digits::<N>::from_uint(&modulus.m, W);
-    let constants = Constants {
-        shifted: Shifted::new(&m),
-        m,
-        inverse: modulus.m_inv[0] & ((1 << W) - 1),
-    };
-    // R^2 mod m, with R = 2^(4 B W). The modulus has 2^(128 L); the square of that by this multiplication is
+    let constants = Constants::<N>::new(modulus, W);
+    // R^2 mod m, with R = 2^(4 N W). The modulus has 2^(128 L); the square of that by this multiplication is
     // 2^(256 L) / R, and the product with R^4 / 2^(256 L) is it. That factor is not below 2 m for a
     // short modulus, but far below R, which is enough: the result is still below 2 m.
     let r2 = Digits::from_uint(&modulus.r2, W);
     let mut shift = Digits::ZERO;
-    let bit = 4 * (4 * B * W - 64 * L);
+    let bit = 4 * (4 * N * W - 64 * L);
     shift.0[bit / W / 4].0[bit / W % 4] = 1 << (bit % W);
-    let r2 = mul::<N, B, W>(&square::<N, B, W>(&r2, &constants), &shift, &constants);
+    let r2 = mul::<N, W>(&square::<N, W>(&r2, &constants), &shift, &constants);
     let mut one = Digits::ZERO;
     one.0[0].0[0] = 1;
 
-    let first = mul::<N, B, W>(&r2, &Digits::from_uint(base, W), &constants);
+    let first = mul::<N, W>(&r2, &Digits::from_uint(base, W), &constants);
     let mut table = Table([[Lanes::ZERO; N]; TABLE_LEN / 2]);
-    let mut power = mul::<N, B, W>(&r2, &one, &constants);
+    let mut power = mul::<N, W>(&r2, &one, &constants);
     for index in 0..TABLE_LEN {
         for (lanes, digits) in table.0[index % (TABLE_LEN / 2)].iter_mut().zip(&power.0) {
             for (word, digit) in lanes.0.iter_mut().zip(&digits.0) {
                 *word |= digit << (32 * (index / (TABLE_LEN / 2)));
             }
         }
-        power = mul::<N, B, W>(&power, &first, &constants);
+        power = mul::<N, W>(&power, &first, &constants);
     }
 
     let mut entry = lookup(&table, window(windows - 1));
     power = entry;
     for at in (0..windows - 1).rev() {
         for _ in 0..WINDOW_BITS {
-            power = square::<N, B, W>(&power, &constants);
+            power = square::<N, W>(&power, &constants);
         }
         entry = lookup(&table, window(at));
-        power = mul::<N, B, W>(&power, &entry, &constants);
+        power = mul::<N, W>(&power, &entry, &constants);
     }
-    // Out of Montgomery form: below (2 m + R m) / R, so at most m.
-    power = mul::<N, B, W>(&power, &one, &constants);
-    let result = power.to_uint(W);
+    // From Montgomery form with R to that with 2^(64 L), below 2 M, and out of that modulo m.
+    power = mul::<N, W>(&power, &Digits::from_uint(&modulus.one, W), &constants);
+    let result = super::blocks::reduce(power.to_words(W), modulus);
     for lanes in table.0.as_flattened_mut() {
         zeroize::u64s(&mut lanes.0);
     }
     power.zeroize();
     entry.zeroize();
-    modulus.final_subtract(result, 0)
+    result
 }
