@@ -15,7 +15,7 @@ before 1.0 a new minor version may change the interface.
 - P-256 is faster on all measured processors (x86_64 and AArch64). On x86_64 with BMI2 an agreement takes 25 to 31 % and a
   verification 31 to 34 % less time. The table of the generator grows from 16 to 52 KiB. 32-bit targets, WebAssembly and s390x were not measured.
 - P-384 is faster on all measured processors under Linux (x86_64 and AArch64): an agreement takes 43 to 48 % and a verification
-  30 to 35 % less time, a public key about an eighth of the time. It has a table of the generator now, 62 KiB. 32-bit
+  30 to 35 % less time, a public key about an eighth of the time. On a virtual Apple M1, whose measurements are noisy, about 40 and 25 % less. It has a table of the generator now, 62 KiB. 32-bit
   targets, WebAssembly and s390x were not measured.
 
 ## 0.1.0 (2026-12-25)

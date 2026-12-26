@@ -223,7 +223,9 @@ with the field code for `p`, which is this version. ring 0.17.14, whose keys are
 | sign: before, this version, ring | 462.8, 63.5, 335.1 | 323.1, 41.6, 248.9 | 444.1, 59.8, 400.6 | 467.4, 62.9, 389.3 |
 | verify: before, this version, ring | 353.0, 239.0, 600.5 | 247.2, 162.0, 446.5 | 348.2, 237.7, 722.0 | 360.4, 251.4, 700.0 |
 
-Runs 51949708962, 51949705894, 51949712138 and 51949721464, in the order of the columns. P-256 stayed within 1% in all four. Measured and
+Runs 51949708962, 51949705894, 51949712138 and 51949721464, in the order of the columns. P-256 stayed within 1% in all four. On a virtual Apple M1
+(run 51953687837, fastest of 24 passes, since the medians there differ by up to 7% between two copies of the same version) the agreement went
+from 396 to 241 µs, ring 343, and the verification from 328 to 248 µs, ring 661; P-256 stayed within 1%. Measured and
 not taken, each of them under 5% of the agreement or not on two kinds of processor:
 
 - 5-bit digits for points other than the generator, with a table of 16: 0 to 2% faster (Xeon 8573C, run 51946815712;
