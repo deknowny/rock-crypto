@@ -51,11 +51,6 @@ impl FieldParams<4> for Base {
         arith::sub_base(a, b)
     }
 
-    #[inline(always)]
-    fn half(a: &[u64; 4]) -> [u64; 4] {
-        arith::half_base(a)
-    }
-
     fn invert(x: &Elem<Self, 4>) -> Elem<Self, 4> {
         divsteps::invert(x)
     }
