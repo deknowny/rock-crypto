@@ -136,12 +136,14 @@ fn run(operation: fn(&[u8], &mut Vec<u8>), input: &[u8], result: &mut Vec<u8>) {
     black_box(&mut gap);
 }
 
-/// With the argument `chacha` only ChaCha20, Poly1305 and AES-CTR are checked, which have kernels that
-/// `rock_check_only_kernel` chooses.
+/// With the argument `kernels` only the operations are checked that have kernels which
+/// `rock_check_only_kernel` chooses: ChaCha20, Poly1305, AES-CTR and modular powers.
 fn skipped(name: &str) -> bool {
-    let only_chacha = std::env::args().nth(1).is_some_and(|only| only == "chacha");
-    only_chacha
-        && !["chacha", "poly1305", "ctr"]
+    let only_kernels = std::env::args()
+        .nth(1)
+        .is_some_and(|only| only == "kernels");
+    only_kernels
+        && !["chacha", "poly1305", "ctr", "dh ", "srp "]
             .iter()
             .any(|part| name.contains(part))
 }
@@ -643,13 +645,15 @@ fn main() {
         let value = GROUP.get().unwrap().public_value(EXPONENT.get().unwrap());
         assert!(black_box(&value).is_ok());
     });
-    check("dh agree", exponent, |_, out| {
-        let shared = GROUP
-            .get()
-            .unwrap()
-            .agree(EXPONENT.get().unwrap(), &[0x11; 256]);
+    fn agree(_: &[u8], out: &mut Vec<u8>) {
+        let group = GROUP.get().unwrap();
+        let shared = group.agree(EXPONENT.get().unwrap(), &[0x11; 256]);
         out.extend_from_slice(shared.as_ref().unwrap().as_bytes());
-    });
+    }
+    check("dh agree", exponent, agree);
+    // The cleared area has 56 or 24 KiB.
+    let cleared = if X86_64 { 55 * 1024 } else { 23 * 1024 };
+    check_depth("dh agree", exponent, cleared, agree);
     static SRP_GROUP: OnceLock<srp::Group> = OnceLock::new();
     SRP_GROUP.get_or_init(|| srp::Group::from_dh_group(GROUP.get().unwrap()));
     check("srp verifier", password_hash, |_, _| {

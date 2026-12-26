@@ -68,7 +68,7 @@ CIOS above runs. Everything rests on three loops in assembly per architecture:
 - `sub`: `out <- a − b` with the borrow, for the final subtraction; the selection is the masked
   `ct_select` with `Choice::from_bit`, whose `black_box` stays.
 
-Multiplication makes the whole product `a·b` (`L/4` rows), squaring the products `a_j a_k`
+Multiplication makes the whole product `a·b` (`L/4` rows, or `L/8` of eight words), squaring the products `a_j a_k`
 (after the block at `i` the sum is below `2^(64(i+4+L))`, so the words above are still zero and the
 row of each block starts at its own diagonal), and then `double_and_add_squares`. Reduction is the
 separated operand scanning of Koç, Acar and Kaliski ("Analyzing and Comparing Montgomery
@@ -85,12 +85,11 @@ table of `pow_ct`, even entries are squares of the entry at half the index.
 
 Constant time: the only jumps close the loops over the public length, all addresses depend on it
 alone, and there is no `CMOV`/`CSEL` on secrets: the one selection is the masked one in Rust.
-`ADCX`/`ADOX` are not used on purpose: Valgrind does not report them, and `ct-check` must run these
-kernels. All instructions used are in Intel's list of data operand independent timing
-instructions (`MOV`, `MULX`, `ADD`, `ADC`, `SUB`, `SBB`, `XOR`, `LEA`, `DEC`) and in Arm's list for
+All instructions used are in Intel's list of data operand independent timing
+instructions (`MOV`, `MULX`, `IMUL`, `ADD`, `ADC`, `ADCX`, `ADOX`, `SUB`, `SBB`, `XOR`, `LEA`, `DEC`) and in Arm's list for
 `PSTATE.DIT` (`LDP`/`STP`, `MUL`/`MADD`, `UMULH`, `ADDS`, `ADCS`, `ADC`, `SBCS`, `SUB`, `EXTR`,
 `CSET` (an alias of `CSINC`), `CMN`, `CMP`); `DEC` leaves the carry flag alone, and so do `MULX`,
-`MOV` and `LEA` (Intel SDM). Before the Rust code was written, the kernels' instruction text was
+`MOV` and `LEA` (Intel SDM). Before the Rust code for four words was written, its instruction text was
 run on a Python model of registers, flags and memory against plain integers (all-ones words,
 moduli just below `2^(64L)`, on both sides of `2^(64L−1)`, at `L` = 4, 8, 32, 48, 64).
 
@@ -98,7 +97,75 @@ Zeroization: the scratch `t` (`2L` words) lives on the stack and is not wiped pe
 before; DH and SRP clear their stack afterwards with `ClearStack`, and `residue` searches
 there for the exponent, the password hash and the shared secret, but not for intermediate powers.
 
-Outside `blocks` there is no assembly and no `unsafe` in these modules; with `portable` they
+## Blocks of eight words (`blocks/adx.rs`, `blocks/aarch64_wide.rs`)
+
+For widths that are a multiple of eight words, on AArch64 and on x86_64 with ADX, the same three
+operations take eight words at a time. The reasons differ from the four-word kernels only in the bounds with `2^512`
+in place of `2^256`: `row` adds at most `2^576 − 1` per step.
+
+- x86_64: `ADCX` adds the low halves of the products and `ADOX` the high ones, in one pass. The steps need 15
+  registers; `rbx` and `rbp`, which inline assembly may not name, are kept in vector registers meanwhile.
+- AArch64: a step has two chains one after the other, 18 additions for eight products; two steps of four words have 38. Measured on
+  Neoverse N2 (run 51965740572), it starts two `MUL` or `UMULH` per cycle but fewer than three `ADDS`/`ADCS`, so the additions were
+  the limit.
+- The first eight words of a reduction round are cleared word by word (`reduce_block`), which needs only one word of
+  `−m^−1`. On AArch64 the low half of `u·m_0` is not computed: it is minus the lowest word, so the carry is 1 unless that is 0.
+- `square_block` makes the 28 products inside a block.
+
+## Powers with small digits (`src/bignum/avx2.rs`, `src/bignum/ifma.rs`)
+
+`pow_ct` and `pow_ct_uint` for 2048, 3072 and 4096 bits, on x86_64. The window, the schedule and the table with
+32 entries are those of the code for words; only the numbers inside are different. Everything else, and the public exponent, uses the blocks.
+
+Common to both: a number has digits of fewer bits than its lanes, so products are added up without carries. `R` is more than
+four times the modulus. For factors below `2m` the result of a Montgomery multiplication is below
+`(4m² + Rm)/R < 2m`, so there is no subtraction until the end of the power. Source of the
+digits and of that bound: Gueron and Krasnov, "Software Implementation of Modular Exponentiation, Using
+Advanced Vector Instructions Architectures", WAIFI 2012, by the description of the method. The arrangement by blocks below was
+worked out here; no other library's source was read.
+
+Both take the second factor by blocks of four digits. The four lowest columns are summed in general registers, which gives
+the four digits of the multiple of the modulus one after another. All other columns get the products of the four digits of both in one
+pass over the vector registers. The operands are stored beforehand moved by 0 to 4 digits, so that all loads are aligned
+and nothing is shuffled in the loop. The sum moves down by four digits per block.
+
+| | AVX2, `VPMULUDQ` | AVX-512 IFMA, `VPMADD52LUQ`/`VPMADD52HUQ` |
+| --- | --- | --- |
+| bits of a digit | 28, for 4096 bits 27 | 52 |
+| registers for 2048, 3072, 4096 bits | 19, 28, 39 | 5, 8, 10 |
+| `R` | 2^2128, 2^3136, 2^4212 | 2^2080, 2^3120, 2^4160 |
+| modulus | `M = k m`, `k < 2^W`, with `M = −1 mod 2^W` | `m` |
+| largest sum in a lane | `2 D (2^W + 2^10)² + 2^40 < 2^64`, asserted | `16 B 2^52 + 2^12 < 2^61` |
+| digits of a result | below `2^W + 2^10`, two passes of carries | below `2^52`, exact |
+| squaring | its own function | the multiplication |
+
+`D` is the number of digits that are not zero in values below `2M`, `B` the number of blocks. With `M = −1 mod 2^W` (Orup, "Simplifying
+Quotient Determination in High-Radix Modular Multiplication", ARITH 1995, describes such multiples) the lowest digit `t` of a
+column is itself the digit of the multiple, and the carry after it is `(t + t(2^W − 1))/2^W = t`: no multiplications. `k` is
+`−1/m mod 2^W`. A result modulo `M` goes back to the form with `2^(64L)` by one multiplication, and `blocks::reduce` makes it a
+residue modulo `m`: its input is below `2M`, less than `m 2^(64L)`.
+
+The exact digits of IFMA: after one pass of carries a digit is below `2^52 + 2^12`, so what is left is one bit per digit.
+A comparison gives a bit for each digit above `2^52 − 1` and one for each equal to it; the addition `(above·2 + equal) ⊕ equal` of these two numbers
+passes the bits on. There is no loop until nothing changes.
+
+`R² mod m` is made from the `2^(128L) mod m` of the modulus with a square and a product with a power of two.
+
+Constant time: no jump and no address depends on more than the lengths. The table is read whole for each window. In a build at level
+3 all conditional jumps of these functions were read for 2048 bits (run 51968672487, x86_64 and AArch64): they compare loop counters with
+constants or with the length of the exponent, or ask for the features of the processor. The vector instructions are in Intel's list too:
+`VPMADD52LUQ`, `VPMADD52HUQ`, `VPMULUDQ`, `VPADDQ`, `VPSUBQ`, `VPSRLQ`, `VALIGNQ`, `VPTERNLOGQ`, `VPCMPUQ`, `KMOVB`, `VPERMQ`, `VPERM2I128`, `VPALIGNR`,
+`VPBLENDD`, `VPBROADCASTQ`. AMD publishes no such list that was found.
+
+Valgrind knows AVX2, runs `ADCX` and `ADOX` but does not report them, and has no AVX-512. So `deep.yml` runs DH, SRP and `rsa_raw` at four levels
+each with `--cfg rock_check_only_kernel="scalar"` (words, no ADX), `"avx2"` with `--cfg rock_check_only_assume_adx`, and
+`--cfg rock_check_only_portable_ifma`, where the code for IFMA runs with portable Rust for its instructions. That last one checks the
+Rust code, not the machine code with IFMA; for this there is the reading above. Miri runs none of these kernels.
+
+Stack: the code for AVX2 uses the most, up to 47 KiB at level `z` with fat LTO, 37 KiB at level 3. DH and SRP clear 56 KiB on x86_64 and
+24 KiB elsewhere, and `residue` fails if an operation goes deeper. The table and the powers are wiped by the power itself.
+
+Outside `blocks`, `avx2` and `ifma` there is no assembly and no `unsafe` in these modules; with `portable` they
 compile under `forbid(unsafe_code)`. s2n-bignum/graviola were read as
 a design reference only; no code was copied or ported (rock
 does not use graviola).
@@ -165,6 +232,61 @@ does not use graviola).
   with Python, random cases vs an independent `num-bigint` reference written
   from the documentation formulas, rejection of every bad `B`, `u = 0`
   (stub hash), `a = 0`, `t = 0`, bad groups.
+
+- Powers with every kernel of the processor, the code for words, and the code for IFMA with portable Rust: against `num-bigint`
+  at the same moduli, bases 0, 1, `m − 1` and random, exponents 0, 1, 2, all ones and random, at 2048, 3072 and 4096 bits.
+  The AVX2 multiplication and squaring with the largest digits that can occur in every place. The last carries of IFMA over runs of
+  digits `2^52 − 1`.
+
+## Measurements (2026-12-26, eight words and small digits)
+
+GitHub runners, main (6892aa6), this version and OpenSSL 3.5.5 in turn (3.0.13 on Neoverse N2, 4.1.1 on the M1), the fastest of five rounds, microseconds.
+Run 51968672487, and 51969127722 for EPYC 9V45. In the second one, and on Neoverse N2 there, all other rows of `hot_paths_bench` stay within 3 %; their code is the same.
+
+| 2048 bits | secret: before | after | OpenSSL | 65537: before | after | OpenSSL |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| EPYC 7763 (no IFMA) | 2967 | 1737 | 2208 | 20.3 | 14.9 | 18.5 |
+| EPYC 9V74, IFMA | 2570 | 755 | 1930 | 17.7 | 13.0 | 16.0 |
+| EPYC 9V74, AVX2 | 2570 | 1476 | 1930 | 17.7 | 13.0 | 16.0 |
+| EPYC 9V45, IFMA | 1451 | 473 | 1390 | 10.2 | 8.6 | 11.7 |
+| Xeon 8573C, IFMA | 2475 | 682 | 2128 | 17.1 | 14.6 | 18.4 |
+| Xeon 8573C, AVX2 | 2475 | 1977 | 2128 | 17.1 | 14.6 | 18.4 |
+| Neoverse N2 | 2709 | 2244 | 2452 | 18.8 | 15.5 | 19.0 |
+| Apple M1 (virtual) | 1954 | 1676 | 1809 | 13.6 | 11.7 | 14.8 |
+
+| secret exponent | 3072: before | after | OpenSSL | 4096: before | after | OpenSSL |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| EPYC 7763 | 9492 | 5049 | 7123 | 21960 | 12320 | 16520 |
+| EPYC 9V74, IFMA | 8311 | 2591 | 6246 | 19209 | 5675 | 14516 |
+| EPYC 9V45, IFMA | 4576 | 1406 | 4523 | 10522 | 3078 | 10498 |
+| Xeon 8573C, IFMA | 7927 | 2144 | 7033 | 18423 | 4419 | 16538 |
+| Neoverse N2 | 8716 | 7273 | 7753 | 20189 | 16874 | 17764 |
+| Apple M1 (virtual) | 6440 | 5442 | 5727 | 14975 | 12886 | 13644 |
+
+Of the runners seen, EPYC 9V74 (most machines) and 9V45, Xeon 8370C, 8573C, 6973P-C and 6975P-C have IFMA; EPYC 7763 and some 9V74 machines do not
+report it.
+
+On EPYC 7763 before the change (run 51959805795) a square took 1088 ns and a product 1389 ns, of which the reduction about 770 ns; a table lookup
+about 290 ns, and everything except squares and products about 4 % of the power.
+
+Steps on the way, 2048 bits and a secret exponent:
+
+- `ADCX`/`ADOX` alone: 2200 µs on EPYC 7763 and 1900 on 9V74, the time of OpenSSL (run 51960928169). It stays for the public exponent, for `Modulus::new`
+  and for processors without AVX2.
+- AVX2 with one inverse per digit instead of the multiple `M`, loops by the compiler: 1970 µs on 7763 without a function for squares and 3030 with it,
+  because the compiler put jumps and stores into the loop (run 51962701840). With `M` and the loop in assembly 1740 (run 51964067416). The
+  function for squares takes 9 % off there.
+- IFMA digit by digit: 1090 µs on 9V74 and 836 on 9V45; its loop waits for the latency of `VPMADD52`, 4 cycles. By blocks of four digits: 750 on 9V74.
+
+Tried or computed, and not taken:
+
+- AArch64: products of eight words from three of four (Karatsuba). 4.5 % less time on Neoverse N2 (2586 µs, run 51964940196), because it saves multiplications, not
+  additions; rows of eight words give 17 %.
+- A window of six bits for IFMA: at most 1.4 % by counting operations, for a table twice as large. Not measured.
+- A squaring of its own for IFMA: not written.
+
+Not measured: processors with AVX2 where `VPMULUDQ` starts once per cycle and not twice (AMD Zen 2 by uops.info), and Intel processors without AVX-512.
+On such the gain over OpenSSL can be smaller or none. For an exponent of one or two bytes the AVX2 code is slower than the code for words: it has more to prepare.
 
 ## Measurements (2026-12-24, with the kernels)
 

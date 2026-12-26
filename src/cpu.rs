@@ -8,7 +8,7 @@
 //! only who builds the whole program can set it. A name of AArch64 does not compile for x86_64 and the other way
 //! round, but a misspelt one hides nothing and gives no warning: `scripts/kernels.py` and `scripts/residue.py` know the names.
 //!
-//! - `scalar`: no AVX2 and nothing that builds on it, the code for a baseline x86_64 CPU;
+//! - `scalar`: no AVX2 and nothing that builds on it, the code for a baseline x86_64 CPU; no ADX either;
 //! - `avx2`: no AVX-512;
 //! - `neon5`, `neon8`: no SVE2, no `XAR`, and that number of ChaCha20 blocks at a time; AES-CTR
 //!   without `EOR3`;
@@ -17,6 +17,10 @@
 //!
 //! `--cfg rock_check_only_no_xar` replaces `XAR` of the SHA-3 extension in ChaCha20 by an XOR and two shifts, and builds
 //! that kernel without the extension, so that the compiler cannot put the instruction back. Valgrind does not know it.
+//!
+//! For powers modulo an odd number, `--cfg rock_check_only_assume_adx` uses `ADCX` and `ADOX` without asking the
+//! CPU: Valgrind runs them but does not report them. `--cfg rock_check_only_portable_ifma` takes the code for
+//! AVX-512 IFMA on every x86_64 CPU, with portable Rust for the instructions, which Valgrind does not know.
 //!
 //! `--cfg rock_check_only_stack_use` makes ChaCha20 and Poly1305 clear almost no stack, so that a check can
 //! see how much it uses.
@@ -282,6 +286,45 @@ pub(crate) fn bmi2() -> bool {
     #[cfg(not(feature = "std"))]
     {
         crate::backend::has(crate::backend::BMI2)
+    }
+}
+
+/// `ADCX` and `ADOX`, on general registers, with [`bmi2`].
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64", not(miri)))]
+#[inline]
+pub(crate) fn adx() -> bool {
+    if HIDE_AVX2 {
+        return false;
+    }
+    if cfg!(rock_check_only_assume_adx) {
+        return bmi2();
+    }
+    #[cfg(feature = "std")]
+    {
+        std::arch::is_x86_feature_detected!("adx") && bmi2()
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        crate::backend::has(crate::backend::ADX)
+    }
+}
+
+/// AVX-512 F and IFMA, on ZMM registers. The policy of [`crate::backend`] asks for DQ and VL too.
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64", not(miri)))]
+#[cfg_attr(rock_check_only_portable_ifma, allow(dead_code))]
+#[inline]
+pub(crate) fn ifma() -> bool {
+    if HIDE_AVX512 {
+        return false;
+    }
+    #[cfg(feature = "std")]
+    {
+        std::arch::is_x86_feature_detected!("avx512f")
+            && std::arch::is_x86_feature_detected!("avx512ifma")
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        crate::backend::has(crate::backend::IFMA)
     }
 }
 

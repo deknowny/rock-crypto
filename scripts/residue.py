@@ -11,7 +11,7 @@ that a small machine has enough memory. The programs then run one after the othe
 reported, also when one fails.
 
 The kernels of ChaCha20 have settings of their own: a machine would only run the best that it has.
-They check ChaCha20, Poly1305 and AES-CTR alone; `neon5` and `neon8` also turn off `EOR3` in CTR.
+They check ChaCha20, Poly1305, AES-CTR and modular powers alone; `neon5` and `neon8` also turn off `EOR3` in CTR.
 """
 import concurrent.futures, os, pathlib, platform, subprocess, sys
 
@@ -127,7 +127,7 @@ def main():
             print(built.stderr)
             failed.append(name)
             continue
-        only = ["chacha"] if options[:1] == ["--cfg"] else []
+        only = ["kernels"] if options[:1] == ["--cfg"] else []
         # The program fails if it was built for another width.
         env = os.environ | ({"ROCK_EXPECTED_WIDTH": options[1]} if options[:1] == ["--width"] else {})
         program = [target(name) / "release" / "residue", *only]

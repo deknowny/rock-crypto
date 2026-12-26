@@ -13,6 +13,8 @@ before 1.0 a new minor version may change the interface.
   Opening is faster for some longer sizes too, because it makes the keystream for the end of a message first.
 - X25519 and Ed25519 are faster on all measured processors (x86_64 and AArch64), verification of signatures most of all. 32-bit targets,
   WebAssembly and s390x were not measured. AArch64 has assembly kernels for their field.
+- Modular exponentiation with a secret exponent (DH, SRP) with 2048 bits takes 41 % less time on an EPYC 7763, about 70 % less on x86_64 processors with
+  AVX-512 IFMA, and 14 to 17 % less on AArch64. RSA verification and other public exponents take 14 to 27 % less.
 - SHA-384 and SHA-512 take 32 to 50 % less time on x86_64 processors with AVX2, BMI1 and BMI2, and with them HMAC and HKDF.
 
 ## 0.1.0 (2026-12-25)

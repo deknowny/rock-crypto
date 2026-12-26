@@ -72,16 +72,23 @@ jobs:
           else
             kernels="neon5 neon8 xar"
           fi
-          # Valgrind has neither AVX-512 nor SVE2, so these are the ChaCha20 kernels that it can run. It has no
-          # `XAR` either: that kernel is built with other instructions in its place.
-          only=chacha
+          # Valgrind has neither AVX-512 nor SVE2, so these are the kernels of ChaCha20 and of modular powers that it
+          # can run. It has no `XAR` either: that kernel is built with other instructions in its place. It does not
+          # report ADX, which it has: the settings above run modular powers without it.
+          only=kernels
           for kernel in $kernels; do
             for level in 1 3 s z; do
               flags="--cfg rock_check_only_kernel=\"$kernel\""
               if [ $kernel = xar ]; then flags="$flags --cfg rock_check_only_no_xar"; fi
+              if [ $kernel = avx2 ]; then flags="$flags --cfg rock_check_only_assume_adx"; fi
               check "$kernel-level-$level" $level 16 false "$flags"
             done
           done
+          if [ "$(uname -m)" = x86_64 ]; then
+            for level in 1 3 s z; do
+              check "portable-ifma-level-$level" $level 16 false "--cfg rock_check_only_portable_ifma"
+            done
+          fi
           echo "failed:${failed:- none}"
           test -z "$failed"
 
