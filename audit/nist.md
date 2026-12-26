@@ -1,25 +1,25 @@
 # NIST P-256 / P-384 audit notes
 
 Covers `src/nist/` (field, point, curve constants), `src/ecdh/` and
-`src/ecdsa/`. P-384 is portable Rust only. P-256 has its own arithmetic and
-multiplications (next section), with assembly for its fields on AArch64 and
-x86_64. Zeroization goes through `crate::zeroize`.
+`src/ecdsa/`. Both curves share the code of the multiplications and of the inversion. P-384 is portable
+Rust only. P-256 has assembly for its fields on AArch64 and x86_64 and for its points on x86_64. Zeroization goes through `crate::zeroize`.
 
-Provenance: the arithmetic is textbook (word-serial Montgomery CIOS, inversion by
-Fermat's theorem for P-384 and by division steps for P-256), the group law is Renes-Costello-Batina 2016 Algorithms 4 and 6
-(`a = -3`) transcribed from the paper and first checked in Python against
-affine arithmetic, ECDSA follows SEC 1 §4.1 / FIPS 186-5 and nonce
+Provenance: the arithmetic is textbook (word-serial Montgomery CIOS), the inversion is by the division steps of
+Bernstein and Yang (2019), the multiplications use the usual Jacobian formulas (Cohen, Miyaji and Ono, 1998), and the
+complete formulas that the tests compare them with are Renes-Costello-Batina 2016 Algorithms 4 and 6
+(`a = -3`), transcribed from the paper and first checked in Python against
+affine arithmetic. ECDSA follows SEC 1 §4.1 / FIPS 186-5 and nonce
 generation RFC 6979 §3.2. No code was taken from ring, BoringSSL, graviola,
 s2n-bignum or RustCrypto; ring and BoringSSL were read only for the
 accepted-input rules (SEC 1 point decoding, DER strictness, private key
 range). Curve constants are the FIPS 186-5 values; `scripts/gen_nist_vectors.py`
 checks `G` on the curve, `n G = O` and the modulus shapes and prints the limbs.
 
-## P-256 (`src/nist/p256/`)
+## Multiplications and P-256 (`jacobian.rs`, `divsteps.rs`, `p256/`)
 
-`FieldParams` and `Curve` have default methods, the generic code described
-below, which P-384 uses. P-256 replaces them. The tests compare each replacement
-with the generic code, which shares neither formulas nor tables with it.
+This section has the numbers of P-256; the next one says what is different for P-384. The tests compare the
+multiplications with the complete formulas and the arithmetic of the special moduli with the generic
+Montgomery code, which share neither formulas nor tables with them.
 
 **Generator table.** `BASE_TABLE[i][j] = (j + 1) 32^i G`, 52 rows of 16 affine
 points, 53,248 bytes. The scalar becomes 52 signed digits in `[-16, 16]`, one for each row:
@@ -40,7 +40,7 @@ integers, and a test computes every entry again with the complete formulas.
 
 **Exceptional cases.** Secret scalars use Jacobian coordinates and the textbook
 additions, which fail for equal and for opposite operands and for the identity.
-`src/nist/p256/mul.rs` has the proof that the first two never occur: such a case
+`src/nist/jacobian.rs` has the proof, for both curves, that the first two never occur: such a case
 needs the order `n` to divide a number `sum c[i] 2^(w i)` with `|c[i]| <= 2^(w - 1)` and
 not all `c[i] = 0`; this number is not 0, by its lowest non-zero digit, and is
 below `0.77 * 2^256 < n`. It holds for every order of the
@@ -54,13 +54,15 @@ divides `X3` by 4 and `Y3` by 8: the same point with fewer additions, but one ha
 multiples of a point keeps `Z^2` and `Z^3` with each, so an addition from it takes 11M + 3S.
 
 **Verification** handles public data: width-7 digits for the generator, width 5
-for the key, and branches for the exceptional cases.
+for the key, and branches for the exceptional cases, which is acceptable because every input is
+public. The final check compares `X == x Z` for `x = r` and, when `r + n < p`, `x = r + n`, so it needs no inversion.
 
 **Field.** The reduction works on the finished 8-word product, a word at a
 time. Since `-p^-1 mod 2^64 = 1`, the multiple of `p` to add is the lowest word
 itself, and adding it takes shifts, one subtraction and one carry chain. For `n`,
 only its two lower words need multiplications. The bounds are in
-`src/nist/p256/arith.rs`. 
+`src/nist/p256/arith.rs`.
+
 **Inversion** (`src/nist/divsteps.rs`), modulo `p` and modulo `n`, for secret values: the division
 steps of Bernstein and Yang, "Fast constant-time gcd computation and modular inversion" (2019).
 Theorem 11.2 there bounds the number of steps for 256-bit inputs by
@@ -100,6 +102,24 @@ points after the addition: `Z3 = 0` and `R = 0`. The tests compare each kernel w
 values at the edges and random ones, with the identity and with skipped additions. Other processors run the code they
 ran before; on AArch64 Linux the machine code is as before these kernels, byte for byte.
 
+## P-384 (`src/nist/p384/`)
+
+The multiplications and the inversion are the code of P-256 with `N = 6`:
+
+- **Generator table**: digits of 5 bits and two digits for each row, `BASE_TABLE[i][j] = (j + 1) 2^(10 i) G`, 39 rows of 16 points,
+  59,904 bytes: 77 mixed additions and 5 doublings. One row for each digit would take 116 KiB. With the 3 KiB of
+  `ODD_TABLE` the tables take 61.5 KiB.
+- **Other points**: 96 signed digits of 4 bits, 380 doublings and 96 additions. The proof is that of P-256: it needs
+  digits of at least 4 bits and an order above `0.77 * 2^(64 N)`, and `n` of P-384 is above `2^384 - 2^190`.
+- **Inversion**: the theorem gives `floor((49 * 384 + 57) / 17) = 1110` steps; the code always runs 1116, as 18
+  batches of 62, on 7 limbs.
+- **Field** (`arith.rs`): for `p = 2^384 - 2^128 - 2^96 + 2^32 - 1` the multiple of `p` to add is
+  `u = r0 + 2^32 r0 mod 2^64`, and adding it takes shifts, additions and subtractions, no multiplication. A multiplication
+  does so after every row of products, a squaring (21 products in place of 36) at the end. The bounds are in the module. The scalar field
+  has the generic code: few multiplications are modulo `n`.
+
+`ct-check` runs an agreement, a public key and a signature of P-384 under Valgrind like those of P-256.
+
 ## Field and scalar arithmetic (`field.rs`)
 
 - One implementation for four moduli (P-256 `p`, `n`; P-384 `p`, `n`):
@@ -115,35 +135,27 @@ ran before; on AArch64 Linux the machine code is as before these kernels, byte f
   `borrow & !carry` mask). `add`/`sub` correct with one masked
   subtraction/addition. All selects are bitwise; no data-dependent
   branches or indices.
-- Inversion (P-384): `x^(m-2)`, fixed 4-bit window over the public exponent (16-entry
-  table indexed by exponent nibbles only, 64N squarings + 16N
-  multiplications). Inverse of zero is zero.
+- Inversion is by division steps, see above. The tests compare it with `x^(m-2)`. The inverse of zero is zero.
 - Decoding: `from_be_bytes_ct` returns the element and a canonical mask
   (borrow of `value - m`), zeroing the element when non-canonical;
   `from_be_bytes` branches only on that public accept/reject bit;
   `from_be_bytes_reduced` does one masked subtraction (valid because
   `2^(64N) < 2m` for all four moduli, used for digests and `x(R) mod n`).
-- Generic CIOS with `N`-limb loops, no special-form reduction for the P-384
-  prime and no dedicated squaring.
+- The generic multiplication serves the scalar field of P-384 and the tests of the others.
 
 ## Group law (`point.rs`)
 
 - Homogeneous projective `(X : Y : Z)`, identity `(0 : 1 : 0)`. Complete
   formulas: addition 12M + 2 mul-by-b, doubling 8M + 3S + 2 mul-by-b. No
   input is exceptional (identity, `P = Q`, `P = -Q`), which the tests check
-  directly along with `n G = O` and Shamir intermediates that cancel.
+  directly along with `n G = O` and Shamir intermediates that cancel. Only the tests use these formulas.
 - SEC 1 decoding: exact length `1 + 2L`, tag `0x04`, both coordinates
   canonical, `y^2 = x^3 - 3x + b`. The identity (`00`), compressed points
   (`02`/`03`, also in Wycheproof marked "acceptable") and hybrid tags are
   rejected, as in ring. Cofactor 1 means every accepted point has order `n`.
-- `mul_ct_complete` (secret scalars, P-384): table `[0..15] P` by complete additions, then
+- `mul_ct_complete` (tests): table `[0..15] P` by complete additions, then
   for each of the `16N` nibbles from the top: 4 doublings, a masked scan of
-  all 16 entries (`Mask::eq_u64(i, nibble)`), one complete addition (the
-  identity entry for a zero nibble goes through the same formula). Nibble
-  extraction uses shifts by public amounts. Table, selected entry and the
-  accumulator copies are wiped. `Mask` is shared with `curve25519::field`
-  (`black_box` barrier on mask creation).
-- `double_mul_vartime_generic` (verification only): see the last section.
+  all 16 entries and one complete addition.
 
 ## ECDH (`src/ecdh/`)
 
@@ -196,6 +208,26 @@ ran before; on AArch64 Linux the machine code is as before these kernels, byte f
 
 ## Benchmarks
 
+P-384, 2026-12-26: four versions in turn on one machine, `examples/nist_bench.rs`, median of 12 passes, in µs: the
+version before; with the inversion by division steps; with the multiplications of P-256 and the generator table too; and
+with the field code for `p`, which is this version. ring 0.17.14, whose keys are single-use, includes making a key.
+
+| operation | Xeon 8573C | EPYC 9V45 | EPYC 9V74 | Neoverse N2 |
+| --- | ---: | ---: | ---: | ---: |
+| agree, before | 430.8 | 302.7 | 415.1 | 435.8 |
+| agree, inversion | 410.2 | 292.3 | 394.7 | 413.1 |
+| agree, points | 259.0 | 175.1 | 256.3 | 262.0 |
+| agree, field | 233.8 | 159.8 | 233.5 | 246.6 |
+| agree, ring | 310.0 | 231.4 | 372.2 | 361.6 |
+| public key: before, this version, ring | 430.1, 53.0, 309.7 | 303.0, 35.0, 230.9 | 414.9, 51.3, 371.8 | 435.5, 55.7, 361.1 |
+| verify: before, this version, ring | 353.0, 239.0, 600.5 | 247.2, 162.0, 446.5 | 348.2, 237.7, 722.0 | 360.4, 251.4, 700.0 |
+
+Runs 51949708962, 51949705894, 51949712138 and 51949721464, in the order of the columns. P-256 stayed within 1% in all four. Measured and
+not taken, each of them under 5% of the agreement or not on two kinds of processor:
+
+- 5-bit digits for points other than the generator, with a table of 16: 0 to 2% faster;
+- `Z3` before the rest in the doubling: 1 to 2% faster;
+- multiplication and squaring inlined into the formulas: 5% faster on a Neoverse V3, 3% slower on a Xeon 8573C.
 P-256 on x86_64, 2026-12-26: one kernel for each operation on points. Four versions in turn on one machine,
 `examples/hot_paths_bench.rs`, fastest of 12 passes, in µs: the version of the next table; "order", the Rust code with one
 check of the processor for each scalar multiplication and the new order of the steps, but without new kernels;
@@ -252,10 +284,10 @@ AArch64 part the public key took 24.5 µs with the generic field code and 23.4 �
 different runs. The assembly made the difference. Kernels with `ADCX` and `ADOX` were 3 to 6%
 faster on an EPYC 9V74 than those here, which `ct-check` can run.
 
-P-384, and P-256 as it was then: `ROCK_BENCH_MIN_MS=200 cargo run --release --example nist_bench`, Apple
-Silicon, 2026-12-13, machine heavily loaded by other jobs (treat
+Both curves as they were on 2026-12-13: `ROCK_BENCH_MIN_MS=200 cargo run --release --example nist_bench`, Apple
+Silicon, machine heavily loaded by other jobs (treat
 as rough). ring 0.17.14 uses its nistz256 assembly with a precomputed
-generator table for P-256 and generic C/Rust for P-384. ring keys are
+generator table for P-256 and generic C/Rust for P-384; this crate had no table then. ring keys are
 single-use, so ring's ECDH rows include `EphemeralPrivateKey::generate`
 (random scalar only, no point multiplication).
 
@@ -270,9 +302,6 @@ single-use, so ring's ECDH rows include `EphemeralPrivateKey::generate`
 | ECDSA P-384/SHA-384 verify | 340 651 | 429 139 | 1.26x faster |
 | ECDSA P-384/SHA-384 sign | 293 796 | 241 369 | 1.2x slower |
 
-The fixed-base paths of P-384 (public key, signing) have no precomputed table,
-so they cost the same as a variable-base multiplication.
-
 ## Constant time
 
 `reduce_once` and `sub_mod` select with a mask, but LLVM sees that the mask has only two values and
@@ -282,24 +311,9 @@ guarantee, so `ct-check` looks at the result: no jump or address depends on a se
 the checked builds, except for the public outcomes of the range checks. README.md lists the builds
 and the timing results.
 
-The barrier has a cost for P-384 (README.md). The assembly kernels of P-256 do without it.
+The barrier has a cost for P-384, whose additions and subtractions modulo `p` go through memory for it. The assembly kernels of P-256 do without it.
 
 ## Open items
 
-- Speed of P-384: special-form reduction, dedicated squaring, a generator table, and an inversion by
-  division steps, which needs 7 limbs and `floor((49 * 384 + 57) / 17) = 1110` steps, so 18 batches of 62.
 - Timing results on an idle machine, and on Apple Silicon.
 - Compressed point decoding is intentionally absent (ring rejects it too).
-
-## Variable-time verification path (2026-12-16)
-
-`Point::double_mul_vartime_generic` (ECDSA verify only, public inputs) now runs on
-Jacobian coordinates with dbl-2001-b and add-2007-bl (EFD, `a = -3`) and an
-interleaved width-5 wNAF of both scalars. Exceptional cases (identity, equal
-operands, opposite operands) are handled by branches, which is acceptable
-because every input is public; the constant-time `mul_ct` path keeps the
-complete formulas. The final check compares `X == x Z` for `x = r` and, when
-`r + n < p`, `x = r + n`, so no field inversion is needed. Tests:
-`double_mul_matches_constant_time_path` (random scalars and points, `q = G`
-with equal scalars, `q = -G`), the existing point vectors and group-law
-edges, and the Wycheproof/RFC 6979 ECDSA suites. P-256 verify: 92.9 -> 61.7 us.

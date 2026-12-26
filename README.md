@@ -287,12 +287,12 @@ See `audit/curve25519.md`.
 
 `ecdh::{p256, p384}` (SP 800-56A ECC CDH, shared secret = affine `x`) and
 `ecdsa` (verification for P-256/P-384 with SHA-256/SHA-384 in fixed `r || s`
-and strict DER form; RFC 6979 deterministic signing) are in `src/nist/`. The
-const-generic implementation, which P-384 uses, has Montgomery field and scalar
-arithmetic over `N` 64-bit limbs and the complete Renes-Costello-Batina
-group law. P-256 has its own field arithmetic, with assembly kernels, Jacobian
-formulas with a proof that no exceptional case occurs, and a 54 KiB table of
-multiples of the generator (`scripts/gen_nist_tables.py`). Secret-scalar paths
+and strict DER form; RFC 6979 deterministic signing) are in `src/nist/`. One
+const-generic implementation serves both curves: Montgomery arithmetic over `N` 64-bit limbs, inversion by
+division steps, Jacobian formulas with a proof that no exceptional case occurs, and a table of
+multiples of the generator for each curve, 54 KiB for P-256 and 62 KiB for P-384
+(`scripts/gen_nist_tables.py`). Multiplication and squaring use the form of the moduli of P-256 and of the
+prime of P-384; P-256 also has assembly kernels. Secret-scalar paths
 (ECDH, public-key derivation, signing) use fixed windows with masked scans of
 all entries that a digit can select; verification is variable time. Accepted
 inputs match ring 0.17 on ring's, NIST CAVP's and Wycheproof's vectors. Constants are checked by `scripts/gen_nist_vectors.py`.

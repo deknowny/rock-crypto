@@ -14,6 +14,9 @@ before 1.0 a new minor version may change the interface.
 - SHA-384 and SHA-512 take 32 to 50 % less time on x86_64 processors with AVX2, BMI1 and BMI2, and with them HMAC and HKDF.
 - P-256 is faster on all measured processors (x86_64 and AArch64). On x86_64 with BMI2 an agreement takes 25 to 31 % and a
   verification 31 to 34 % less time. The table of the generator grows from 16 to 52 KiB. 32-bit targets, WebAssembly and s390x were not measured.
+- P-384 is faster on all measured processors (x86_64 and AArch64): an agreement takes 43 to 48 % and a verification
+  30 to 35 % less time, a public key about an eighth of the time. It has a table of the generator now, 62 KiB. 32-bit targets, WebAssembly and
+  s390x were not measured.
 
 ## 0.1.0 (2026-12-25)
 
