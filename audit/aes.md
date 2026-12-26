@@ -259,22 +259,26 @@ What took time before, found by reading the compiled loops and by adding one cha
 - Blocks after the last whole group were encrypted one at a time, and then one more for a partial
   block. Now they are one batch of one, four or eight blocks.
 - Every call overwrote 2 KiB of stack. The kernels need little of it, so it is 1024 bytes for CTR with
-  the AES instructions. `residue` checks for many lengths and compiler settings that nothing below
-  was used; with 512 it found two pieces of the key at optimization level z.
+  the AES instructions. `residue` checks for 19 lengths, with both key sizes, and at the
+  optimization levels 1, 2, 3, s and z that nothing below was used.
+  With 512 bytes the deepest use was 182 bytes below them on x86_64 (level z) and 48 on AArch64
+  (level z with fat LTO), and two pieces of the key were found on x86_64 (level z with fat LTO). So the
+  kernels need up to about 700 bytes with this compiler, and the rest, about 320, is the margin
+  for others. That was measured with AES-256, on AArch64 with `EOR3`.
 - Counter blocks were made in general registers. They are made in vector registers now, with
   additions to the lower 64 bits only. A call in which these 64 bits overflow is split there, so the
   kernels never see the carry. That is a branch on the counter, which is public.
 - On AArch64 `EOR3` of the SHA-3 extension XORs the last round key, the block and the keystream at
   once: 5 to 7 % at 16 KiB on Neoverse N2, nothing on Apple M1, measured with the compiler's order of
-  the rounds. The loop is compiled twice, with
-  and without it.
+  the rounds. The loop is compiled twice, with and without it.
 - The compiler made a function for the rounds, with the blocks passed in memory, when the loop and
   the code for the end both used it. They are a macro on AArch64.
 - On AArch64 the rounds of AES-256 for eight blocks are `asm!` blocks, one per round, that load the
   round key and then take the registers in turn, each `AESE` with its `AESMC`. With the compiler's
   order 16 KiB took 2150 ns on Apple M1, with this one 1764. Why is not explained: both loops have
   the same AES instructions and keep the blocks in registers. For AES-128 the compiler's order was
-  equal on M1 and 4 % faster on Neoverse N2, so it stays. Miri and targets with 32-bit pointers use
+  equal on M1 and 4 % faster on Neoverse N2, so it stays. The order for AES-256 costs 2 % on
+  Neoverse N2 at 16 KiB, 2671 to 2729 ns. Miri and targets with 32-bit pointers use
   the intrinsics for both.
 
 Nanoseconds before / after / OpenSSL, by message length in bytes, on virtual machines of GitHub Actions; the
@@ -301,7 +305,23 @@ Tried and not used:
   about 1000 bytes with a partial block at an end took 20 % more; on the first 1024 bytes took 7 % more.
 - Twelve and 16 blocks in flight on AArch64: not faster on Neoverse N2 or Apple M1.
 
-`vaes` in `Keys` is set from `cpu::Width`, that is with the CPU features and the registers that the
-operating system saves, as for AES-GCM. `--cfg rock_gcm_width="xmm"` turns it off for checks, and the
-unit tests turn `vaes` and `eor3` off in the key. Valgrind knows neither `VAES` nor `EOR3`, so `ct-check`
-proves the constant time of the kernels without them; the others have the same structure.
+Whether the CPU has `VAES` or `EOR3` is asked in the call (`cpu::vaes_ctr`, `cpu::eor3`), and only when
+there is a whole group for them, with the CPU features and the registers that the operating system
+saves. A field in `Keys` was tried first. With it the compiler no longer inlined `Keys::empty`, and
+`expand` copied the 496 bytes of the empty key once more, for the other modes too. Now the instructions that
+`expand` runs are those from before this change.
+
+For checks `--cfg rock_gcm_width="xmm"` turns `VAES` off and `--cfg rock_check_only_kernel="neon5"` or
+`"neon8"` turns `EOR3` off; the unit tests also turn both off in a key. Valgrind knows neither, so
+`ct-check` proves the constant time of the kernels without them; the others have the same structure.
+
+The other modes were measured in the same runs. The loops of IGE, CBC and AES-GCM have the same machine code
+before and after, but the times differ, and the cause is not known:
+
+- Xeon 8573C: up to 11.7 % more for AES-128-GCM open of 16 KiB and 9.4 % more for CBC. Its clock may have changed
+  during the run.
+- Neoverse N2: 9 to 11 % more for IGE decryption of 16 bytes with AES-256, up to 6 % for other short messages.
+- EPYC 7763, 9V74 and 9V45: up to 5.7 % more in single runs, for AES-256-GCM seal of 1 KiB, not in others.
+- Apple M1: from 11 % less to 7.5 % more. CBC encryption of 256 bytes with AES-256 took 7 % more in
+  every run of that program. In another program, which encrypts 256 bytes with the key at twelve places in memory,
+  CBC took the same time before and after.

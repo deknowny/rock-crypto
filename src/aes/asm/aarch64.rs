@@ -220,7 +220,7 @@ impl Keys {
         blocks: &mut [[u8; 16]],
         next: Option<&mut [u8; 16]>,
     ) {
-        // Not a field of the key: that made the setup of every key slower, also for other modes.
+        // Not a field of the key: with one the setup of every key copied it once more.
         let eor3 = blocks.len() >= LANES && crate::cpu::eor3();
         #[cfg(test)]
         let eor3 = eor3 && !self.plain_ctr;

@@ -206,7 +206,7 @@ impl Keys {
         blocks: &mut [[u8; 16]],
         next: Option<&mut [u8; 16]>,
     ) {
-        // Not a field of the key: that made the setup of every key slower, also for other modes.
+        // Not a field of the key: with one the setup of every key copied it once more.
         let vaes = blocks.len() >= 2 * LANES && crate::cpu::vaes_ctr();
         #[cfg(test)]
         let vaes = vaes && !self.plain_ctr;
