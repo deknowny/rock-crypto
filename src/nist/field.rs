@@ -18,10 +18,10 @@
 //! pass through [`black_box`], and conditional operations take a [`Mask`].
 //! Inversion is Fermat's little theorem with the public exponent `m - 2`
 //! (fixed 4-bit window: the window values come from the public exponent,
-//! never from the element), or division steps (`divsteps`) where a field says so. Decoding reports whether the input was
-//! canonical; that bit is the only output that
-//! depends on the value, and callers treat it as public (it is the
-//! accept/reject result). See `audit/nist.md`.
+//! never from the element), or, for P-256, a fixed number of division steps
+//! (`divsteps`). Decoding reports whether the input was canonical; that bit is
+//! the only output that depends on the value, and callers treat it as public
+//! (it is the accept/reject result). See `audit/nist.md`.
 //!
 //! Constants (`-m^-1 mod 2^64`, `R mod m`, `R^2 mod m`, Montgomery forms of
 //! curve constants) are computed by `const fn`s at compile time from the
@@ -98,22 +98,6 @@ pub(super) const fn add_mod<const N: usize>(a: &[u64; N], b: &[u64; N], m: &[u64
         i += 1;
     }
     reduce_once(&s, carry, m)
-}
-
-/// `a / 2 mod m` for `a < m`: `(a + m) / 2` for odd `a`, which is below `m` too.
-#[inline(always)]
-pub(super) fn half_mod<const N: usize>(a: &[u64; N], m: &[u64; N]) -> [u64; N] {
-    let odd = Mask::from_bit(a[0] & 1);
-    let mut out = [0u64; N];
-    let mut carry = 0;
-    for ((out, a), m) in out.iter_mut().zip(a).zip(m) {
-        (*out, carry) = adc(*a, m & odd.0, carry);
-    }
-    for i in 0..N {
-        let above = if i + 1 < N { out[i + 1] } else { carry };
-        out[i] = (out[i] >> 1) | (above << 63);
-    }
-    out
 }
 
 /// `(a - b) mod m` for `a, b < m`: subtract, then add `m` under the borrow
@@ -269,12 +253,6 @@ pub(crate) trait FieldParams<const N: usize>: Copy + 'static {
     #[inline(always)]
     fn sub(a: &[u64; N], b: &[u64; N]) -> [u64; N] {
         sub_mod(a, b, &Self::MODULUS.m)
-    }
-
-    /// `a / 2 mod m` for `a < m`, below `m`, in constant time.
-    #[inline(always)]
-    fn half(a: &[u64; N]) -> [u64; N] {
-        half_mod(a, &Self::MODULUS.m)
     }
 
     /// The inverse of `x`, or 0 for 0, in constant time.
@@ -436,10 +414,20 @@ impl<F: FieldParams<N>, const N: usize> Elem<F, N> {
         self.add(self)
     }
 
-    /// `self / 2`.
+    /// `self / 2`: `(self + m) / 2` for odd limbs, which is below `m` too.
     #[inline]
     pub(crate) fn half(&self) -> Self {
-        Self::from_mont_limbs(F::half(&self.limbs))
+        let odd = Mask::from_bit(self.limbs[0] & 1);
+        let mut limbs = [0u64; N];
+        let mut carry = 0;
+        for ((out, a), m) in limbs.iter_mut().zip(&self.limbs).zip(&F::MODULUS.m) {
+            (*out, carry) = adc(*a, m & odd.0, carry);
+        }
+        for i in 0..N {
+            let above = if i + 1 < N { limbs[i + 1] } else { carry };
+            limbs[i] = (limbs[i] >> 1) | (above << 63);
+        }
+        Self::from_mont_limbs(limbs)
     }
 
     /// `self * rhs`.

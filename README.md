@@ -291,7 +291,7 @@ and strict DER form; RFC 6979 deterministic signing) are in `src/nist/`. The
 const-generic implementation, which P-384 uses, has Montgomery field and scalar
 arithmetic over `N` 64-bit limbs and the complete Renes-Costello-Batina
 group law. P-256 has its own field arithmetic, with assembly kernels, Jacobian
-formulas with a proof that no exceptional case occurs, and an 18 KiB table of
+formulas with a proof that no exceptional case occurs, and a 54 KiB table of
 multiples of the generator (`scripts/gen_p256_tables.py`). Secret-scalar paths
 (ECDH, public-key derivation, signing) use fixed windows with masked scans of
 all entries that a digit can select; verification is variable time. Accepted
