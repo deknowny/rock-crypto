@@ -79,8 +79,11 @@ fn profile() {
         black_box(v);
     });
     let fe = Fe::from_canonical_limbs(x);
-    time("invert_base", 300, || {
-        black_box(arith::invert_base(black_box(&fe)));
+    time("invert_base (field)", 300, || {
+        black_box(black_box(&fe).invert());
+    });
+    time("invert_base windows", 300, || {
+        black_box(black_box(&fe).invert_by_windows());
     });
     let scalar = Elem::<Scalar, 4>::from_canonical_limbs(y);
     time("invert_scalar (field)", 300, || {
@@ -138,13 +141,13 @@ fn profile() {
     time("add_from_row x100", 300, || {
         let mut v = black_box(j);
         for i in 0..100 {
-            v = add_from_row(&v, &BASE_TABLE[i % 32], (i % 17) as i8 - 8);
+            v = add_from_row(&v, &BASE_TABLE[i % BASE_TABLE.len()], (i % 17) as i8 - 8);
         }
         black_box(v.x);
     });
     time("signed_digits", 3000, || {
         let mut digits = [0i8; 64];
-        black_box(signed_digits(black_box(&k), &mut digits));
+        black_box(signed_digits::<4, 64>(black_box(&k), &mut digits));
         black_box(digits);
     });
     time("base_core", 300, || {
