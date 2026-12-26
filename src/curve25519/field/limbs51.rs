@@ -14,8 +14,9 @@
 //!
 //! [`Fe::add`] and [`Fe::sub`] do not carry: the next multiplication does. With `T` for a tight
 //! limb, a sum is at most the sum of its terms and a difference `x - y` at most `x + 2 T`, so the
-//! callers have to show that what they multiply stays below `8 T - 2^21 < 2^54`. The group
-//! formulas and the ladder reach `5 T`. Debug builds check the bounds of every multiplication.
+//! callers have to show that what they multiply is at most `8 T - 2^21 = 2^54`. The group
+//! formulas and the ladder reach `5 T`. Debug builds check the bounds of every multiplication and
+//! of every subtrahend.
 
 use super::Mask;
 
@@ -133,6 +134,10 @@ impl Fe {
     pub(crate) fn sub(&self, rhs: &Self) -> Self {
         const P2_0: u64 = 2 * ((1 << 51) - 19);
         const P2_N: u64 = 2 * ((1 << 51) - 1);
+        debug_assert!(
+            rhs.0[0] <= P2_0 && rhs.0[1..].iter().all(|&limb| limb <= P2_N),
+            "the subtrahend is above 2 p"
+        );
         let (a, b) = (&self.0, &rhs.0);
         Self([
             (a[0] + P2_0) - b[0],

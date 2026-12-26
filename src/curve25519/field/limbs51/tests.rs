@@ -105,3 +105,13 @@ fn boundary_limbs_match_bigint() {
         }
     }
 }
+
+/// A larger subtrahend is caught even where no limb underflows.
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "the subtrahend is above 2 p")]
+fn large_subtrahend() {
+    let mut limbs = TWICE_P;
+    limbs[4] += 1;
+    let _ = Fe([1; 5]).sub(&Fe(limbs));
+}

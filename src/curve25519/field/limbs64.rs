@@ -12,6 +12,7 @@
 //!   [`Fe::add`] and [`Fe::sub`] has to be tight. Then folding the carry or borrow once is enough:
 //!   `x + y - 2^256` is below `2^255 + 2^26`, so adding 38 does not carry again, and with a borrow
 //!   `x - y + 2^256` is above `2^255 - 2^26`, so subtracting 38 does not borrow again.
+//!   Debug builds check that operand.
 
 use super::Mask;
 
@@ -80,15 +81,24 @@ impl Fe {
         out
     }
 
+    /// Whether the value is below `2^255 + 2^26`, for the assertions of debug builds.
+    #[inline(always)]
+    fn is_tight(&self) -> bool {
+        let [w0, w1, w2, w3] = self.0;
+        w3 < 1 << 63 || (w3 == 1 << 63 && w2 == 0 && w1 == 0 && w0 < 1 << 26)
+    }
+
     /// `self + rhs` for a tight `rhs`; loose.
     #[inline(always)]
     pub(crate) fn add(&self, rhs: &Self) -> Self {
+        debug_assert!(rhs.is_tight(), "the second operand is not tight");
         Self(kernels::add(&self.0, &rhs.0))
     }
 
     /// `self - rhs` for a tight `rhs`; loose.
     #[inline(always)]
     pub(crate) fn sub(&self, rhs: &Self) -> Self {
+        debug_assert!(rhs.is_tight(), "the second operand is not tight");
         Self(kernels::sub(&self.0, &rhs.0))
     }
 

@@ -107,6 +107,21 @@ fn random_values_match_bigint() {
     }
 }
 
+/// Two loose operands can carry twice, which the kernel does not do. The callers must not get there.
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "the second operand is not tight")]
+fn loose_second_summand() {
+    let _ = Fe([u64::MAX; 4]).add(&Fe([u64::MAX; 4]));
+}
+
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "the second operand is not tight")]
+fn loose_subtrahend() {
+    let _ = Fe::ZERO.sub(&element(&tight_end()));
+}
+
 /// The constants are written as limbs of 51 bits.
 #[test]
 fn limbs_of_51_bits() {
