@@ -260,8 +260,9 @@ fn main() -> ExitCode {
     });
     let srp_group = srp::Group::from_dh_group(&group);
     // Six jumps, each on an outcome that ends the login or cannot happen: a = 0, A = 0,
-    // B = k v, and three times whether a value is below p, which it is by construction.
-    check("srp proof", 6, |s: &[u8; 272]| {
+    // B = k v, and three times whether a value is below p, which it is by construction. At level 1 two of
+    // these last outcomes are returned to the caller, which asks again.
+    check_between("srp proof", 6..=8, |s: &[u8; 272]| {
         let (a, password) = s.split_at(256);
         let a = dh::PrivateExponent::from_bytes(a.try_into().unwrap());
         srp::compute_proof(

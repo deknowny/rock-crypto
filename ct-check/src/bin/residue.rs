@@ -651,8 +651,9 @@ fn main() {
         out.extend_from_slice(shared.as_ref().unwrap().as_bytes());
     }
     check("dh agree", exponent, agree);
-    // The cleared area has 32 KiB.
-    check_depth("dh agree", exponent, 31 * 1024, agree);
+    // The cleared area has 56 or 24 KiB.
+    let cleared = if X86_64 { 55 * 1024 } else { 23 * 1024 };
+    check_depth("dh agree", exponent, cleared, agree);
     static SRP_GROUP: OnceLock<srp::Group> = OnceLock::new();
     SRP_GROUP.get_or_init(|| srp::Group::from_dh_group(GROUP.get().unwrap()));
     check("srp verifier", password_hash, |_, _| {
