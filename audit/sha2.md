@@ -29,8 +29,7 @@ Covers `src/sha2/` (SHA-256, SHA-384, SHA-512; FIPS 180-4) and the shared
 `std::arch::is_aarch64_feature_detected!("sha2" | "sha3")` is checked per
 compression call. It depends only on the CPU; on `aarch64-apple-darwin` both
 features are in the target baseline and the checks fold to constants. Without
-the feature, the portable function runs. x86_64 currently has no SHA-NI
-backend (portable only).
+the feature, the portable function runs.
 
 On x86_64 with `asm`, SHA-256 uses the SHA extensions (`src/sha2/shani.rs`)
 when CPUID reports `SHA` and `SSSE3`. The kernel follows the instruction
@@ -59,7 +58,8 @@ The kernel (`compress512_avx2`):
   took 4 to 15 % longer: the compiler reorders the additions and spills working variables.
   Miri, and x86_64 with 32-bit pointers, use the operations in Rust.
 
-Candidates for one block of a 16 KiB message, in ns, fastest of 30 passes in turn on one machine per column:
+Candidates for one block of a 16 KiB message, in ns, fastest of 30 passes in turn on one machine per column
+(runs 51873824252 and 51874547966):
 
 | | Xeon 8573C | Xeon 6973P | EPYC 7763 | EPYC 9V74 | EPYC 9V45 |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -72,7 +72,9 @@ Candidates for one block of a 16 KiB message, in ns, fastest of 30 passes in tur
 | YMM schedule for two blocks at a time | 191 | 154 | 183 | 160 | 108 |
 | XMM schedule with AVX-512VL | | 149 | not present | 148 | 103 |
 
-The first two columns are from virtual machines with other load, and differ by up to 8 % between passes.
+On the Xeon 6973P the kernel measured 5 % slower than the variant with an address per word at 16 KiB, but equal
+or faster at one to eight blocks; on the three AMD processors it is the faster one at 16 KiB.
+
 Not taken, and why:
 
 - Two blocks at a time: slower for two and three blocks on every AMD processor measured, and it keeps 1280
@@ -86,7 +88,7 @@ Not taken, and why:
   a kernel could not be tested.
 
 Whole operations before and after, and ring 0.17.14, in ns (fastest of 12 rounds in turn, one machine per
-column):
+column; run 51875224574):
 
 | | Xeon 8573C | EPYC 7763 | EPYC 9V45 |
 | --- | ---: | ---: | ---: |
@@ -98,6 +100,9 @@ column):
 | HMAC-SHA-512, 32 B | 865 → 513 (538) | 845 → 479 (572) | 482 → 274 (336) |
 | PBKDF2-HMAC-SHA-512, 100 iterations | 83919 → 52463 (55071) | 86020 → 48597 (58851) | 48340 → 28470 (34639) |
 | Ed25519 signature, 64 B | 14995 → 14512 | 15708 → 15141 | 9553 → 9362 |
+
+On the Xeon 8370C of the same run ring is still about 2 % faster for short inputs: 268 against 263 ns for 64 bytes,
+535 against 524 for HMAC of 32 bytes, 54626 against 53646 for PBKDF2.
 
 Sources: FIPS 180-4 for the algorithm; the Intel SDM, volume 2, for `RORX`, `ANDN`, `PALIGNR`, `PSHUFB`, the
 shifts and the CPUID bits (leaf 7, EBX: BMI1 is bit 3, AVX2 bit 5, BMI2 bit 8); Intel's list of instructions with

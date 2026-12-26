@@ -256,8 +256,9 @@ x86_64 without AVX2 the portable code runs. See `audit/chacha20-rfc.md`.
 
 ### SHA-2, HMAC, HKDF, ChaCha20-Poly1305
 
-`sha2` provides SHA-256/384/512 with a portable backend and, on AArch64 with
-default `asm`, kernels using the ARMv8 SHA-256 and SHA-512 instructions.
+`sha2` provides SHA-256/384/512 with a portable backend and, with default `asm`, kernels using the ARMv8
+SHA-256 and SHA-512 instructions on AArch64, and the SHA extensions (SHA-256) and AVX2 (SHA-384 and SHA-512)
+on x86_64.
 Dispatch uses runtime detection with `std` and target features without it.
 `hmac` and `hkdf` are generic over the
 sealed `hash::Hash` trait. `aead::chacha20poly1305` (RFC 8439)
