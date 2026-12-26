@@ -234,8 +234,8 @@ fn doubling_and_addition_at_the_identity() {
     let expected = vec![encoding(&P::generator()); 3];
     let sums = [
         identity.add_affine_vartime(&g),
-        identity.add_vartime(&lifted),
-        lifted.add_vartime(&identity),
+        identity.add_vartime(&Addend::new(lifted)),
+        lifted.add_vartime(&Addend::new(identity)),
     ];
     assert_eq!(sums.map(|sum| encoding(&sum.to_point())).to_vec(), expected);
 }
