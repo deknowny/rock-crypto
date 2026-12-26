@@ -11,6 +11,8 @@ before 1.0 a new minor version may change the interface.
   Opening is faster for some longer sizes too, because it makes the keystream for the end of a message first.
 - X25519 and Ed25519 are faster on all measured processors (x86_64 and AArch64), verification of signatures most of all. 32-bit targets,
   WebAssembly and s390x were not measured. AArch64 has assembly kernels for their field.
+- P-256 is faster on all measured processors (x86_64 and AArch64): signing and the public key most, then verification and
+  agreement. The table of the generator grows from 16 to 52 KiB. 32-bit targets, WebAssembly and s390x were not measured.
 
 ## 0.1.0 (2026-12-25)
 
