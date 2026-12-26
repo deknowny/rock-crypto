@@ -3,7 +3,7 @@ import os, pathlib, platform, statistics, subprocess, sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 VARIANTS = [line.split(None, 2) for line in (ROOT / "lab/variants.txt").read_text().splitlines() if line.strip() and line[0] != "#"]
-ROUNDS = int(os.environ.get("ROUNDS", "12"))
+ROUNDS = int(os.environ.get("ROUNDS", "24"))
 EXAMPLE = os.environ.get("EXAMPLE", "nist_bench")
 X86 = platform.machine() == "x86_64"
 
