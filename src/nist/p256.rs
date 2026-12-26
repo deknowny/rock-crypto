@@ -52,7 +52,7 @@ impl FieldParams<4> for Base {
     }
 
     fn invert(x: &Elem<Self, 4>) -> Elem<Self, 4> {
-        divsteps::invert(x)
+        divsteps::invert::<Self, 4, 5>(x)
     }
 }
 
@@ -75,7 +75,7 @@ impl FieldParams<4> for Scalar {
     }
 
     fn invert(x: &Elem<Self, 4>) -> Elem<Self, 4> {
-        divsteps::invert(x)
+        divsteps::invert::<Self, 4, 5>(x)
     }
 }
 

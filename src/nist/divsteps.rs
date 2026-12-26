@@ -1,11 +1,11 @@
-//! Inversion modulo a prime of 256 bits by division steps (Bernstein and Yang, "Fast
+//! Inversion modulo a prime of 256 or 384 bits by division steps (Bernstein and Yang, "Fast
 //! constant-time gcd computation and modular inversion", 2019, Theorem 11.2 and section 12).
 //!
 //! A division step maps `(delta, f, g)`, `f` odd, to `(1 - delta, g, (g - f) / 2)` if `delta > 0`
 //! and `g` is odd, and to `(1 + delta, f, (g + (g mod 2) f) / 2)` otherwise. From `(1, m, x)` with
-//! `|m|, |x| < 2^256`, Theorem 11.2 gives `g = 0` and `f = +-gcd(m, x)` after
-//! `floor((49 * 256 + 57) / 17) = 741` steps, and further steps change neither. Here there are
-//! 12 batches of 62 = 744. The decisions of 62 steps depend only on the lowest 62 bits of `f` and
+//! `|m|, |x| < 2^b`, Theorem 11.2 gives `g = 0` and `f = +-gcd(m, x)` after
+//! `floor((49 b + 57) / 17)` steps, 741 for `b = 256` and 1110 for `b = 384`, and further steps
+//! change neither. Here there are 12 batches of 62 = 744, or 18 = 1116. The decisions of 62 steps depend only on the lowest 62 bits of `f` and
 //! `g`, so each batch runs on single words and gives a matrix with
 //! `2^62 (f', g') = (u f + v g, q f + r g)`, which is then applied to the whole numbers.
 //!
@@ -15,8 +15,8 @@
 //! Montgomery form `x = a R` this is the Montgomery form of `1 / a`, without a multiplication.
 //! The inverse of 0 is 0, as with Fermat's method: `f` stays `m` and `d` stays 0.
 //!
-//! Numbers are five signed limbs of 62 bits, `sum of l[i] 2^(62 i)`, with `l[0..4]` in
-//! `[0, 2^62)` and a signed top limb; products go through `i128`. All 12 batches always run, and
+//! Numbers of `N` words are `L = N + 1` signed limbs of 62 bits, `sum of l[i] 2^(62 i)`, with all but
+//! the top one in `[0, 2^62)`; products go through `i128`. All batches always run, and
 //! selections use masks made by arithmetic.
 
 use super::field::{Elem, FieldParams};
@@ -24,42 +24,43 @@ use crate::zeroize;
 
 const BITS: u32 = 62;
 const LOW: i64 = (1 << BITS) - 1;
-const BATCHES: usize = 12;
-const _: () = assert!(BATCHES * BITS as usize >= (49 * 256 + 57) / 17);
 
-type Limbs = [i64; 5];
+/// Batches for numbers of `n` words: enough for the bound of the theorem.
+const fn batches(n: usize) -> usize {
+    ((49 * 64 * n + 57) / 17).div_ceil(BITS as usize)
+}
+const _: () = assert!(batches(4) == 12 && batches(6) == 18);
 
-/// Words below `2^256` as limbs.
-const fn from_words(w: &[u64; 4]) -> Limbs {
-    [
-        (w[0] & LOW as u64) as i64,
-        (((w[0] >> 62) | (w[1] << 2)) & LOW as u64) as i64,
-        (((w[1] >> 60) | (w[2] << 4)) & LOW as u64) as i64,
-        (((w[2] >> 58) | (w[3] << 6)) & LOW as u64) as i64,
-        (w[3] >> 56) as i64,
-    ]
+/// Words below `2^(64 N)` as `L = N + 1` limbs.
+#[inline(always)]
+const fn from_words<const N: usize, const L: usize>(w: &[u64; N]) -> [i64; L] {
+    const { assert!(L == N + 1 && 2 * N < BITS as usize) };
+    let mut out = [0; L];
+    out[0] = (w[0] & LOW as u64) as i64;
+    let mut i = 1;
+    while i < N {
+        out[i] = (((w[i - 1] >> (64 - 2 * i)) | (w[i] << (2 * i))) & LOW as u64) as i64;
+        i += 1;
+    }
+    out[N] = (w[N - 1] >> (64 - 2 * N)) as i64;
+    out
 }
 
-/// Limbs of a value in `[0, 2^256)` as words.
-fn to_words(l: &Limbs) -> [u64; 4] {
-    let l = l.map(|limb| limb as u64);
-    [
-        l[0] | (l[1] << 62),
-        (l[1] >> 2) | (l[2] << 60),
-        (l[2] >> 4) | (l[3] << 58),
-        (l[3] >> 6) | (l[4] << 56),
-    ]
+/// Limbs of a value in `[0, 2^(64 N))` as words.
+#[inline(always)]
+fn to_words<const N: usize, const L: usize>(l: &[i64; L]) -> [u64; N] {
+    core::array::from_fn(|i| (l[i] as u64 >> (2 * i)) | ((l[i + 1] as u64) << (62 - 2 * i)))
 }
 
 /// The modulus as limbs, `-1 / m mod 2^62` and `R^2 mod m` as limbs.
-struct Constants {
-    m: Limbs,
+struct Constants<const L: usize> {
+    m: [i64; L],
     minv: u64,
-    r2: Limbs,
+    r2: [i64; L],
 }
 
-impl Constants {
-    const fn of<F: FieldParams<4>>() -> Self {
+impl<const L: usize> Constants<L> {
+    const fn of<F: FieldParams<N>, const N: usize>() -> Self {
         Self {
             m: from_words(&F::MODULUS.m),
             minv: F::MODULUS.n0 & LOW as u64,
@@ -99,18 +100,18 @@ fn steps(mut zeta: i64, mut f: u64, mut g: u64) -> (i64, [i64; 4]) {
 
 /// `(a x + b y) / 2^62`, which the caller knows to be an integer.
 #[inline(always)]
-fn combine(a: i64, x: &Limbs, b: i64, y: &Limbs) -> Limbs {
+fn combine<const L: usize>(a: i64, x: &[i64; L], b: i64, y: &[i64; L]) -> [i64; L] {
     let (a, b) = (i128::from(a), i128::from(b));
     let mut sum = a * i128::from(x[0]) + b * i128::from(y[0]);
     debug_assert_eq!(sum as i64 & LOW, 0);
     sum >>= BITS;
-    let mut out = [0; 5];
-    for i in 1..5 {
+    let mut out = [0; L];
+    for i in 1..L {
         sum += a * i128::from(x[i]) + b * i128::from(y[i]);
         out[i - 1] = sum as i64 & LOW;
         sum >>= BITS;
     }
-    out[4] = sum as i64;
+    out[L - 1] = sum as i64;
     out
 }
 
@@ -119,57 +120,65 @@ fn combine(a: i64, x: &Limbs, b: i64, y: &Limbs) -> Limbs {
 /// `k` in `[-2^62, 0)` makes `a x + b y + k m` a multiple of `2^62`. That sum lies in
 /// `(-2^62 m - 2^62 m, 2^62 m)`. The products stay below `2^124` and the sums below `2^126`.
 #[inline(always)]
-fn combine_mod(a: i64, x: &Limbs, b: i64, y: &Limbs, c: &Constants) -> Limbs {
+fn combine_mod<const L: usize>(
+    a: i64,
+    x: &[i64; L],
+    b: i64,
+    y: &[i64; L],
+    c: &Constants<L>,
+) -> [i64; L] {
     let (a, b) = (i128::from(a), i128::from(b));
     let mut sum = a * i128::from(x[0]) + b * i128::from(y[0]);
     let k = i128::from(((sum as u64).wrapping_mul(c.minv) & LOW as u64) as i64 - (1 << BITS));
     sum += k * i128::from(c.m[0]);
     debug_assert_eq!(sum as i64 & LOW, 0);
     sum >>= BITS;
-    let mut out = [0; 5];
-    for i in 1..5 {
+    let mut out = [0; L];
+    for i in 1..L {
         sum += a * i128::from(x[i]) + b * i128::from(y[i]) + k * i128::from(c.m[i]);
         out[i - 1] = sum as i64 & LOW;
         sum >>= BITS;
     }
-    out[4] = sum as i64;
+    out[L - 1] = sum as i64;
     out
 }
 
 /// `x + m` if `x < 0`: from `(-2m, m)` into `(-m, m)`. Each sum of limbs stays below `2^63`.
 #[inline(always)]
-fn add_m_if_negative(x: &mut Limbs, m: &Limbs) {
-    let negative = x[4] >> 63;
+fn add_m_if_negative<const L: usize>(x: &mut [i64; L], m: &[i64; L]) {
+    let negative = x[L - 1] >> 63;
     let mut carry = 0;
-    for i in 0..4 {
+    for i in 0..L - 1 {
         let sum = x[i] + (m[i] & negative) + carry;
         x[i] = sum & LOW;
         carry = sum >> BITS;
     }
-    x[4] += (m[4] & negative) + carry;
+    x[L - 1] += (m[L - 1] & negative) + carry;
 }
 
 /// `-x` if `mask` is all ones, `x` if it is 0.
 #[inline(always)]
-fn negate_if(x: &mut Limbs, mask: i64) {
+fn negate_if<const L: usize>(x: &mut [i64; L], mask: i64) {
     let mut carry = 0;
-    for limb in x.iter_mut().take(4) {
+    for limb in x.iter_mut().take(L - 1) {
         let value = ((*limb ^ mask) - mask) + carry;
         *limb = value & LOW;
         carry = value >> BITS;
     }
-    x[4] = ((x[4] ^ mask) - mask) + carry;
+    x[L - 1] = ((x[L - 1] ^ mask) - mask) + carry;
 }
 
 /// `1 / x` in Montgomery form, or 0 for 0. Constant time.
-pub(super) fn invert<F: FieldParams<4>>(x: &Elem<F, 4>) -> Elem<F, 4> {
-    let c = const { Constants::of::<F>() };
+pub(super) fn invert<F: FieldParams<N>, const N: usize, const L: usize>(
+    x: &Elem<F, N>,
+) -> Elem<F, N> {
+    let c = const { Constants::<L>::of::<F, N>() };
     let (mut f, mut g) = (c.m, from_words(&x.mont_limbs()));
-    let (mut d, mut e) = ([0; 5], c.r2);
+    let (mut d, mut e) = ([0; L], c.r2);
     let mut zeta = -1;
     let mut matrix = [0; 4];
-    for _ in 0..BATCHES {
-        let low = |l: &Limbs| l[0] as u64 | ((l[1] as u64) << BITS);
+    for _ in 0..batches(N) {
+        let low = |l: &[i64; L]| l[0] as u64 | ((l[1] as u64) << BITS);
         (zeta, matrix) = steps(zeta, low(&f), low(&g));
         let [u, v, q, r] = matrix;
         (f, g) = (combine(u, &f, v, &g), combine(q, &f, r, &g));
@@ -177,10 +186,10 @@ pub(super) fn invert<F: FieldParams<4>>(x: &Elem<F, 4>) -> Elem<F, 4> {
         add_m_if_negative(&mut e, &c.m);
         (d, e) = (combine_mod(u, &d, v, &e, &c), combine_mod(q, &d, r, &e, &c));
     }
-    debug_assert_eq!(g, [0; 5]);
+    debug_assert_eq!(g, [0; L]);
     // f is m for x = 0, else 1 or -1.
     add_m_if_negative(&mut d, &c.m);
-    negate_if(&mut d, f[4] >> 63);
+    negate_if(&mut d, f[L - 1] >> 63);
     add_m_if_negative(&mut d, &c.m);
     let out = Elem::from_mont_limbs(to_words(&d));
     for limbs in [&mut f, &mut g, &mut d, &mut e] {
